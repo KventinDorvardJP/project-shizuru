@@ -6,7 +6,7 @@ Last updated 2026-12-03
 
 - **Stage.** The owner accepted Phase 1A for the tested Japanese CS3 build and dialogue cases on `b14ee56`, including the corrected control samples. [Issue #2 acceptance](https://github.com/KventinDorvardJP/project-shizuru/issues/2#issuecomment-7373376895)
 - **Application.** The prototype targets Japanese Steam Cold Steel III (app 991270, build 16668702, x64 executable v1.0.7) with x64 CPython 3.12 and Frida 17.30.1. See [setup and usage](README.md#building-and-running). Rewrite Reader and kiseki-texthooker remain working fallbacks.
-- **Native positioning.** For one fully revealed, three-line CS3 textbox at 1920 × 1080, native line origins and font advances mapped all 33 visible characters to the corresponding screen cells. The decoded page retained a hidden `#k` prefix. [Issue #3](https://github.com/KventinDorvardJP/project-shizuru/issues/3) is open for owner review. [Measurements and scope](docs/investigations/cs3-native-character-positioning.md)
+- **Native positioning.** Jessica’s three-line CS3 textbox passed the 1920 × 1080 screen check (33/33 characters) and the 1280 × 720 windowed desktop check (9/9 sampled characters). The windowed run needed a 2/3 scale on both axes plus the physical client origin. The native x origin moved, while font size, advances and line spacing matched the first run. [Issue #3](https://github.com/KventinDorvardJP/project-shizuru/issues/3) is open for owner review. [Measurements and scope](docs/investigations/cs3-native-character-positioning.md)
 - **Next milestone.** Prioritize usable in-game Yomitan lookup in Cold Steel III, then TITDB, a practical interface and statistics, and replacement of kiseki-texthooker. Rewrite+ and multi-game validation are deferred until Cold Steel III is useful for everyday play.
 
 ## Completed
@@ -37,6 +37,6 @@ The decoder now removes the reported inline forms using narrower patterns than A
 
 ## Pending
 
-- Test the positioning result at a second client resolution before choosing an overlay coordinate transform. The newly observed lowercase `#k` remains a decoder follow-up.
+- Mapping across automatic line wraps remains open. The hidden lowercase `#k` retained on Jessica’s page remains a decoder follow-up.
 
 See [ROADMAP.md](ROADMAP.md) for milestones and [ARCHITECTURE.md](ARCHITECTURE.md) for decisions and open technical questions.

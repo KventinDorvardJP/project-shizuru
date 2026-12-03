@@ -1,6 +1,6 @@
 # Cold Steel III native dialogue positioning
 
-**Feasible for one complete ordinary textbox.** On Jessica’s first repeatable camp textbox, the game supplied three text runs, a separate origin for each, and font metrics for all 33 visible characters. Cells reconstructed from those values contained the measured horizontal ink midpoint of the corresponding character in **33 of 33** cases at 1920 × 1080. The measurement supports a line-origin-plus-advance approach for this page. Individual glyph rectangles and a general overlay transform remain unverified. [Issue #3](https://github.com/KventinDorvardJP/project-shizuru/issues/3)
+**Feasible for one complete ordinary textbox at two 16:9 sizes.** Native line origins and font advances placed **33 of 33** visible characters in the expected horizontal cells at 1920 × 1080. At 1280 × 720 windowed, scaling both native axes by **2/3** and adding the physical client origin placed all **nine sampled characters** in their expected desktop cells on both axes. [Issue #3](https://github.com/KventinDorvardJP/project-shizuru/issues/3)
 
 ## Test conditions
 
@@ -36,10 +36,38 @@ For zero-based column `c = 0…10`, the source byte offset is the line’s first
 
 The independent reference was a 1920 × 1080 game-window image with top-left origin, x increasing rightward and y downward. To repeat the comparison, examine the white body text in `530 ≤ x < 900, 69 ≤ y < 206` for the same framing. Count pixels with each RGB channel at least 195 and a channel spread of at most 40. Rows with at least five qualifying pixels form the three bands above. Within each band, group consecutive occupied x columns. By inspection of the characters, join the two disconnected groups of ル and the three dots belonging to each … on the third line. This gives 11 ink spans per line independently of the predicted cell edges. Each span’s horizontal midpoint fell inside the corresponding predicted cell. All three ink bands fell between their native y origin and that origin plus the sampled size of 42. These are checks of visible placement. The precise interaction boundary in the empty space between lines is still a design choice.
 
+## Windowed repeat at 1280 × 720
+
+On 2026-12-03, from [3ca620f](https://github.com/KventinDorvardJP/project-shizuru/commit/3ca620f2d22f81d1619f210db7a6cb9b23fbd311), we reused the same fingerprint check, run probe, exact line matches and first Jessica textbox. The owner kept desktop resolution and DPI scaling unchanged. The probe matched all three lines in 11 visits, four after caller filtering. Each line contained 11 font indices and had a null transform pointer.
+
+| Measurement | 1920 × 1080 native | 1280 × 720 native | 1280 × 720 client pixels after scaling |
+| --- | ---: | ---: | ---: |
+| Line start x, all three lines | 540 | 569 | 379.33 |
+| Line start y, top to bottom | 75, 121, 167 | 75, 121, 167 | 50, 80.67, 111.33 |
+| Line spacing | 46 | 46 | 30.67 |
+| Font size | 42 | 42 | 28 |
+| Character advance | 32.375 | 32.375 | 21.5833 |
+
+The advance inputs were identical in both runs for all 33 characters (37 font units × size 42 × stretch 1 / font height 48). The native x origin moved **+29** between presentations. Use the origin reported for the current textbox. This replay does not isolate the cause of the horizontal movement.
+
+**Viewport and desktop geometry.** A per-monitor-DPI-aware thread measured a 1920 × 1080 primary desktop, window DPI of 96, and a 1280 × 720 client with physical desktop origin **(8, 31)** using `GetClientRect` and `ClientToScreen`. In a single desktop pixel copy of that visible client, scene content reached all four outermost edges. The measured visible viewport filled the client, with desktop bounds **[8, 1288) × [31, 751)**. This measures visible content extent independently of the game’s internal graphics API viewport state.
+
+For this configuration, use **desktop x = 8 + native x × 2/3** and **desktop y = 31 + native y × 2/3**. The factor comes from 1280/1920 and 720/1080, independently of the ink measurements. For columns 0, 5 and 10, add `column × 32.375` to the current native x before scaling. Their predicted desktop x intervals were **[387.33, 408.92)**, **[495.25, 516.83)** and **[603.17, 624.75)** respectively, rounded for display.
+
+| Line | Predicted desktop y interval | First character, ink midpoint (x, y) | Middle character, ink midpoint (x, y) | Last character, ink midpoint (x, y) |
+| --- | --- | --- | --- | --- |
+| 1 | [81, 109) | し (397.5, 94) | ル (505.5, 95) | の (613.5, 94.5) |
+| 2 | [111.67, 139.67) | ラ (397, 125) | リ (506, 125) | の (613.5, 125) |
+| 3 | [142.33, 170.33) | 同 (398, 155.5) | た (505, 154.5) | … (613.5, 155) |
+
+**Pixel check.** With the unobscured game at that origin, copy the client-sized rectangle from the physical desktop. In client coordinates inspect `375 ≤ x < 619, 45 ≤ y < 139`. Apply the earlier RGB threshold and count rows containing at least three qualifying pixels at this resolution. The resulting desktop ink bands were 85–104, 115–134 and 146–165 inclusive. Group occupied x columns as in the first experiment, then take the midpoint of each selected character’s min/max ink coordinates on each axis. All nine midpoints fell within the predicted cells. Even the first character of every line falls outside its predicted horizontal cell if native coordinates are used unscaled.
+
+**Cleanup.** The one-frame reader used GDI `CopyFromScreen` in a short-lived process. It disposed the graphics context and bitmap, restored thread DPI awareness, and exited. Pixel analysis used the local frame offline, which was then deleted. The Frida host unloaded its script, reported an application-requested detach without a crash, and exited. A host process check found zero matching diagnostic or Frida helper processes and CS3 still responding.
+
 ## Limits and next task
 
 - The live source provides a **run origin and font metrics**. Individual cell positions above are reconstructed and screen-checked. The full decoded string, a UTF-8 byte offset, a font index and a position in a rendered run each have different meanings. In particular, ignoring the hidden prefix would shift every lookup on the first line by two decoded characters.
 - Only this fully revealed, authored three-line page was tested. Automatic wrapping, ruby, variable advances, glyph substitutions, supplementary characters and progressive reveal could change alignment. The same text can recur on screen. This experiment used full-line equality on one paused page and does not establish a general run-to-page identity rule.
-- Native distances and origins agreed directly with pixels in this window capture. Other viewport scales, non-null transforms, letterboxing, client-to-desktop translation and overlay DPI scaling remain unmeasured. The image and geometry were used locally. The report contains only aggregate measurements and short identifying samples.
+- The two tested sizes support a 1920 × 1080 reference coordinate space for this page at 16:9. Only the windowed run verified physical desktop coordinates. Other aspect ratios, letterboxing, non-null transforms, changed DPI and overlay-local coordinates remain unmeasured.
 
-**Recommended next investigation.** Repeat this same textbox at one different client resolution. Record the viewport rectangle and client origin in physical desktop pixels, then compare first, middle and last characters on each line against the native predictions. This would distinguish direct pixel coordinates from resolution-scaled coordinates and supply the next measurement needed for an overlay. Track the lowercase `#k` as a separate decoder fidelity case. [Positioning requirements](../../ARCHITECTURE.md)
+**Recommended next investigation.** Check one ordinary textbox with an automatic visual wrap to see how native runs map to decoded indices across that break. Track the lowercase `#k` as a separate decoder fidelity case. [Positioning requirements](../../ARCHITECTURE.md)
