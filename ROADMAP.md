@@ -1,0 +1,619 @@
+# Project Shizuru — Development Roadmap
+
+## 1. Purpose
+
+This document establishes the preliminary development sequence, milestone objectives and acceptance criteria for Project Shizuru.
+
+Refer to:
+
+- `VISION.md` for product objectives and requirements.
+- `ARCHITECTURE.md` for architectural direction and technical decisions.
+- `AGENTS.md` for development instructions.
+- `STATUS.md` for current progress, active tasks and known limitations.
+
+The roadmap is intended to guide development rather than impose an irreversible implementation schedule.
+
+Development phases may be revised, divided, combined or reordered according to technical findings and project priorities.
+
+The existence of a milestone in this document does not constitute authorization to begin implementing it. Individual tasks will be assigned separately.
+
+## 2. Current development priorities
+
+The immediate priority is to establish independent Frida-based Japanese dialogue extraction.
+
+Advanced functionality should build upon a reliable text-hooking foundation.
+
+The initial target games are:
+
+- Rewrite+
+- 英雄伝説 閃の軌跡III (Trails of Cold Steel III)
+
+Existing applications should remain functional throughout development:
+
+- Rewrite Reader
+- kiseki-texthooker
+
+Shizuru does not need to replace both applications simultaneously.
+
+Individual features and supported games may become ready for everyday use at different stages of development.
+
+## 3. Phase 0 — Technical preparation
+
+### Objective
+
+Establish sufficient technical understanding to begin developing the independent text-hooking subsystem.
+
+### Investigation tasks
+
+- Inspect the relevant implementations in Rewrite Reader and kiseki-texthooker.
+- Investigate how Agent performs text extraction for the initial target games.
+- Identify applicable Agent game scripts and their dependencies.
+- Evaluate available Frida host integration approaches.
+- Evaluate the suitability of Rust and its Frida bindings.
+- Identify relevant Windows and game-process compatibility requirements.
+- Determine licensing considerations for reused or adapted code.
+- Recommend an initial backend technology stack.
+- Identify a practical starting game for the first prototype.
+
+Small experimental programs and diagnostic scripts may be used to establish feasibility.
+
+A comprehensive frontend, storage or overlay investigation is not required before beginning the first text-hooking prototype.
+
+### Deliverables
+
+- Technical investigation findings.
+- Recommended initial technology stack with supporting reasons.
+- Identified dependencies and technical constraints.
+- Proposed implementation approach for the first prototype.
+- Updated architectural documentation where decisions have been approved.
+
+### Acceptance criteria
+
+This phase is complete when:
+
+- A practical Frida integration approach has been identified.
+- The initial implementation technology has been selected.
+- Relevant existing hooks and reference implementations have been identified.
+- Known blockers and unresolved assumptions have been documented.
+- The project owner has approved proceeding with the initial prototype.
+
+## 4. Phase 1 — Independent text extraction
+
+### Objective
+
+Build a minimal standalone text-hooking host that extracts Japanese dialogue without requiring Agent to run separately.
+
+### Phase 1A — First supported game
+
+Select either Rewrite+ or Cold Steel III according to the findings of Phase 0.
+
+Implement the minimum functionality necessary to:
+
+- Identify the running game process.
+- Attach Frida to the process.
+- Load an appropriate game-specific hook.
+- Receive extracted Japanese dialogue.
+- Display extracted dialogue in the terminal.
+- Detach from the game process.
+
+### Phase 1B — Second supported game
+
+Extend the prototype to support the remaining initial target game.
+
+Identify opportunities for sharing host functionality and game-adapter infrastructure.
+
+Avoid duplicating the entire host application for the second game.
+
+### Phase 1C — Lifecycle reliability
+
+Establish and test appropriate behavior for:
+
+- Game startup.
+- Game termination.
+- Manual attachment and detachment.
+- Game restart.
+- Session interruption.
+- Reattachment.
+- Instrumentation initialization failure.
+
+The precise lifecycle policies should be based on observed game behavior and practical usage requirements.
+
+### Deliverables
+
+- Minimal standalone Frida host.
+- Working instrumentation for both initial target games.
+- Terminal-based dialogue output.
+- Setup and execution instructions.
+- Test results and documented limitations.
+
+### Acceptance criteria
+
+This phase is complete when:
+
+- Shizuru can independently extract complete Japanese dialogue from Rewrite+ and Cold Steel III.
+- Extracted Japanese text is sufficiently accurate for subsequent dictionary lookup and translation matching.
+- The host can distinguish supported game processes.
+- Appropriate game-specific hooks can be loaded.
+- Attachment, detachment and reconnection work reliably under tested conditions.
+- Agent is not required as a separate running application.
+- The prototype can be executed using documented instructions.
+
+### Outside the scope of this phase
+
+- Graphical application interface.
+- In-game dictionary overlays.
+- TITDB integration.
+- Reading statistics.
+- Persistent dialogue history.
+- Native glyph-coordinate extraction.
+- Advanced script metadata extraction.
+
+These features are not prerequisites for completing the initial text-hooking prototype.
+
+## 5. Phase 2 — Shared application infrastructure
+
+### Objective
+
+Establish reusable infrastructure upon which subsequent Shizuru functionality can be built.
+
+### Development tasks
+
+- Refine the shared application core.
+- Establish game-specific adapter boundaries.
+- Introduce individual game identifiers and configuration.
+- Define a practical unified dialogue event representation.
+- Establish communication between instrumentation and the host.
+- Preserve original extracted Japanese text.
+- Establish appropriate event-processing and routing mechanisms.
+- Improve lifecycle management and diagnostics where necessary.
+- Identify shared functionality between the initial game adapters.
+
+Determine dialogue identity and duplicate-handling requirements through observations of actual game behavior.
+
+Do not impose a universal event-processing algorithm without sufficient evidence.
+
+### Deliverables
+
+- Shared application infrastructure.
+- Game adapter implementation for both initial target games.
+- Documented dialogue event representation.
+- Basic game configuration mechanism.
+- Updated architectural documentation.
+
+### Acceptance criteria
+
+This phase is complete when:
+
+- Both initial games use the shared application infrastructure.
+- Game-specific behavior is appropriately separated from reusable functionality.
+- Extracted dialogue is available through a consistent application-level representation.
+- Optional metadata can be introduced without breaking basic text extraction.
+- Downstream functionality can consume dialogue events without interpreting raw game-process structures.
+- Adding another game does not inherently require duplicating the complete application.
+- Relevant Phase 1 functionality continues to work.
+
+The event model and adapter interfaces may continue to evolve during subsequent development.
+
+## 6. Phase 3 — Game metadata and rendering investigation
+
+### Objective
+
+Determine whether additional information can be extracted directly from the initial target games to improve dictionary lookup and translation matching.
+
+This phase primarily consists of technical investigations.
+
+Production implementation should be authorized separately where necessary.
+
+### Phase 3A — Native dialogue positioning
+
+Investigate Rewrite+ and Cold Steel III for potential sources of:
+
+- Dialogue box geometry.
+- Text-layout information.
+- Glyph or character positions.
+- Font metrics.
+- Character advances.
+- Line wrapping information.
+- Relevant rendering coordinates.
+
+Determine whether extracted Japanese text can be reliably associated with its visible representation.
+
+Investigate practical requirements involving:
+
+- Multiline dialogue.
+- Dynamically positioned dialogue boxes.
+- Resolution changes.
+- Window movement and resizing.
+- Relevant coordinate transformations.
+- Changes in dialogue visibility or presentation.
+
+Compare native positioning with existing alternative approaches:
+
+- Calibrated overlays in Rewrite Reader.
+- OCR-based positioning in kiseki-texthooker.
+
+### Phase 3B — Native script metadata
+
+Investigate whether Cold Steel III exposes useful dialogue context, including:
+
+- Active script filename or identifier.
+- Script function or equivalent execution context.
+- Speaker information.
+- Other metadata relevant to translation matching.
+
+Verify whether native script identifiers can be associated with TITDB's script identifiers.
+
+Investigate the practical value of additional script metadata without making it mandatory for basic text extraction.
+
+### Deliverables
+
+- Investigation reports.
+- Supporting diagnostic scripts or experimental prototypes where appropriate.
+- Verified findings and known limitations.
+- Recommended positioning approach for each initial game.
+- Recommended use of native script metadata.
+- Relevant architectural proposals.
+
+### Acceptance criteria
+
+This phase is complete when:
+
+- The feasibility of native dialogue-position extraction has been meaningfully evaluated.
+- A practical positioning approach has been identified for subsequent dictionary integration.
+- The availability and usefulness of native script identifiers have been evaluated.
+- Findings are supported by technical evidence.
+- Remaining uncertainties and limitations are documented.
+
+Successful native glyph-coordinate extraction is not mandatory for completing this investigation.
+
+If a proposed native extraction technique proves impractical, an evidence-supported alternative is an acceptable outcome.
+
+Unavailable script metadata must not indefinitely block translation integration.
+
+## 7. Phase 4 — Direct in-game Yomitan integration
+
+### Objective
+
+Provide reliable dictionary lookup directly over Japanese dialogue displayed inside supported games.
+
+### Development tasks
+
+- Evaluate existing Yomitan integration in Rewrite Reader and kiseki-texthooker.
+- Select an appropriate runtime and frontend approach.
+- Reuse or adapt existing window-tracking and overlay infrastructure.
+- Implement the selected screen-position mapping approach for each game.
+- Associate extracted Japanese text with visible character positions.
+- Integrate Yomitan lookup with the in-game interaction surface.
+- Establish appropriate overlay activation and visibility behavior.
+- Validate multiline dialogue support.
+- Test relevant game-window configurations.
+
+### Phase 4A — Rewrite+
+
+Restore the immersive dictionary lookup experience established by Rewrite Reader.
+
+Reuse the calibrated overlay approach where appropriate unless investigation demonstrates a better practical alternative.
+
+### Phase 4B — Cold Steel III
+
+Implement reliable direct in-game dictionary lookup for dynamically positioned dialogue.
+
+Address the multiline positioning limitations of the existing experimental kiseki-texthooker implementation.
+
+Use native positioning where feasible or an appropriate alternative where necessary.
+
+### Deliverables
+
+- Working Yomitan integration.
+- In-game dictionary interaction for both initial games.
+- Game-specific positioning configuration where required.
+- Documentation of supported configurations and known limitations.
+- Functional testing results.
+
+### Acceptance criteria
+
+This phase is complete when:
+
+- The user can invoke Yomitan directly over Japanese dialogue in both initial games.
+- Dictionary lookup does not require switching to a separate text-reading application.
+- Character selection reliably corresponds to the intended Japanese text under supported conditions.
+- Multiline dialogue is accessible.
+- The overlay remains appropriately aligned during tested gameplay.
+- Existing working dictionary functionality is preserved or improved.
+- Dictionary integration does not compromise independent text extraction.
+
+Exact positioning techniques may differ between games.
+
+Correctness and usability take priority over latency optimization.
+
+## 8. Phase 5 — English translation subsystem
+
+### Objective
+
+Establish reusable official English translation retrieval, initially using TITDB for supported Kiseki games.
+
+### Phase 5A — Shared translation infrastructure
+
+Implement the minimum shared functionality necessary to:
+
+- Associate a translation provider with a supported game.
+- Submit extracted dialogue and available context to the provider.
+- Receive and display translation results.
+- Operate normally when no provider is configured.
+- Handle unavailable translation results and provider failures.
+
+The architecture should accommodate additional providers without requiring their immediate implementation.
+
+### Phase 5B — TITDB provider
+
+Inspect and integrate the existing contextual matching functionality from kiseki-texthooker.
+
+Preserve its useful behavior rather than unnecessarily replacing the matching algorithm.
+
+Where reliable native script identifiers are available:
+
+- Use script metadata to narrow the translation search.
+- Resolve remaining ambiguity using appropriate contextual information.
+- Fall back to broader search behavior when metadata is unavailable or insufficient.
+
+Where native script metadata is unavailable, retain an appropriate contextual matching approach.
+
+### Deliverables
+
+- Shared translation infrastructure.
+- TITDB provider.
+- Translation retrieval for Cold Steel III.
+- Contextual matching functionality.
+- Relevant configuration and diagnostic capabilities.
+- Documentation and test results.
+
+### Acceptance criteria
+
+This phase is complete when:
+
+- Shizuru retrieves corresponding official English translations for supported Cold Steel III dialogue.
+- Ambiguous dialogue matches are handled using appropriate contextual information.
+- Reliable native script metadata is utilized where available.
+- Translation failures do not interrupt independent application functionality.
+- Rewrite+ remains fully usable without a translation provider.
+- The architecture accommodates future translation providers without requiring redesign of unrelated subsystems.
+- Existing translation functionality from kiseki-texthooker is preserved or improved under tested conditions.
+
+### Outside the scope of this phase
+
+- Construction of a Rewrite+ localization database.
+- Extraction of localization resources from English game releases.
+- Universal localization database formats.
+- Translation providers for every supported game.
+- Mandatory machine translation integration.
+
+These may be considered separately according to future requirements.
+
+## 9. Phase 6 — Reading statistics, persistent storage and application interface
+
+### Objective
+
+Develop the additional functionality required for Shizuru to become a practical unified application for everyday use.
+
+### Phase 6A — Reading statistics
+
+Evaluate useful concepts and implementations from Rewrite Reader and tomoyo.
+
+Develop appropriate mechanisms for collecting:
+
+- Japanese character counts.
+- Dialogue and sentence counts.
+- Reading time.
+- Reading speed.
+- Reading sessions.
+- Per-game statistics.
+- Historical statistics.
+
+Consider additional functionality such as idle detection, dictionary lookup statistics and reading goals according to practical requirements.
+
+Statistics should reflect reliably observable activity.
+
+Repeated extraction of identical text must not automatically be assumed to represent either a new reading event or a duplicate event without appropriate evidence.
+
+### Phase 6B — Persistent storage and dialogue history
+
+Select suitable persistent storage according to actual application requirements.
+
+Implement storage for relevant information, including:
+
+- Game profiles.
+- Application settings.
+- Overlay configuration.
+- Reading statistics.
+- Reading sessions.
+- Dialogue history.
+- Translation-provider configuration.
+
+Establish appropriate retention and retrieval behavior.
+
+### Phase 6C — Game library and graphical interface
+
+Develop a unified application interface providing access to:
+
+- Supported games.
+- Game selection and detection.
+- Capture status.
+- Dialogue history.
+- Translation results.
+- Reading statistics.
+- Game-specific settings.
+- General application settings.
+
+The exact interface design should be evaluated according to practical gameplay workflows.
+
+### Deliverables
+
+- Reading-statistics subsystem.
+- Persistent storage.
+- Dialogue history.
+- Game library.
+- Graphical application interface.
+- Configuration facilities.
+- Documentation and test results.
+
+### Acceptance criteria
+
+This phase is complete when:
+
+- Reading activity is collected automatically under supported conditions.
+- Statistics are associated with individual games.
+- Relevant information persists across application restarts.
+- Previously captured dialogue can be accessed.
+- Supported games can be selected or detected through the application.
+- Game-specific settings can be maintained.
+- Core language-assistance features remain accessible during normal gameplay.
+- Statistics collection does not require unnecessary manual interaction.
+
+Additional statistics and interface refinements may remain future enhancements.
+
+## 10. Phase 7 — Stabilization, optimization and replacement
+
+### Objective
+
+Establish sufficient reliability and usability for Shizuru to replace the everyday functionality of Rewrite Reader and kiseki-texthooker.
+
+### Development tasks
+
+- Conduct extended real gameplay testing.
+- Identify and resolve functional regressions.
+- Investigate crashes and lifecycle failures.
+- Validate dictionary lookup across representative dialogue scenarios.
+- Validate translation matching across representative dialogue scenarios.
+- Validate reading statistics against observable activity.
+- Establish meaningful performance baselines.
+- Identify actual performance bottlenecks.
+- Optimize demonstrated bottlenecks where justified.
+- Improve setup and usage documentation.
+- Resolve practical usability problems.
+
+Testing should evaluate the combined application rather than exclusively individual subsystems.
+
+### Deliverables
+
+- Stabilized application.
+- Documented gameplay testing results.
+- Performance measurements where relevant.
+- Known limitations and compatibility information.
+- Setup and usage instructions.
+- Assessment of readiness to replace existing applications.
+
+### Acceptance criteria
+
+This phase is complete when:
+
+- Shizuru is sufficiently reliable for everyday gameplay in both initial target games.
+- Established core requirements are satisfied.
+- Significant regressions relative to the existing applications have been resolved or explicitly accepted.
+- Known limitations are documented.
+- The project owner considers Shizuru ready for everyday use.
+
+Replacement readiness may be evaluated separately for Rewrite+ and Cold Steel III.
+
+Existing applications should not be removed merely because an equivalent Shizuru feature has been implemented.
+
+## 11. Future development
+
+After establishing the core application, potential development tasks include:
+
+### Additional game support
+
+- Subsequent Kiseki titles.
+- Additional visual novels.
+- Other Japanese games suitable for the application's language-immersion objectives.
+- Reusable engine-specific adapters where practical.
+
+### Additional translation providers
+
+- Local localization databases.
+- Official Japanese and English dialogue alignment.
+- Additional suitable remote localization sources.
+- Game-specific matching improvements.
+
+A local Rewrite+ localization database is a potential future extension rather than an initial development requirement.
+
+### Additional language-learning functionality
+
+- Expanded reading statistics.
+- Optional reading goals.
+- Improved historical analysis.
+- Additional dictionary-related statistics where compatible with Yomitan.
+
+### Application improvements
+
+- Improved game compatibility.
+- Additional overlay capabilities.
+- Usability refinements.
+- Packaging and distribution improvements.
+- Further performance optimization based on demonstrated needs.
+
+Future development priorities should be determined by actual usage and the project owner's requirements.
+
+## 12. Phase dependencies and flexibility
+
+The preliminary development sequence is:
+
+Phase 0: Technical preparation
+
+Phase 1: Independent text extraction
+
+Phase 2: Shared application infrastructure
+
+Phase 3: Game metadata and rendering investigation
+
+Phase 4: Direct in-game Yomitan integration
+
+Phase 5: English translation subsystem
+
+Phase 6: Reading statistics, persistent storage and application interface
+
+Phase 7: Stabilization, optimization and replacement
+
+This sequence expresses development priorities rather than strict dependencies between every individual task.
+
+For example:
+
+- Shared infrastructure may emerge naturally during the initial text-hooking prototype.
+- Script metadata investigation may proceed independently of rendering investigation.
+- TITDB integration may proceed before dictionary positioning is fully resolved.
+- Individual game implementations may progress at different rates.
+- Storage or interface components may be introduced earlier when required by an active development task.
+- Testing and documentation should occur throughout development.
+
+Do not postpone useful functionality solely because an unrelated task from an earlier phase remains unresolved.
+
+Do not introduce advanced functionality prematurely when it depends on an unverified foundation.
+
+The roadmap should be revised when technical findings justify a different development sequence.
+
+## 13. Milestone review
+
+At the completion of each development phase:
+
+- Evaluate the acceptance criteria.
+- Identify completed and incomplete objectives.
+- Document relevant technical findings.
+- Identify unresolved blockers and limitations.
+- Update `STATUS.md`.
+- Update `ARCHITECTURE.md` where approved decisions have changed.
+- Review whether subsequent roadmap phases require revision.
+
+A phase should not be marked complete solely because its planned code has been written.
+
+Completion should be supported by appropriate testing, investigation results or other evidence.
+
+## 14. Task authorization
+
+This roadmap establishes development direction but does not independently authorize implementation.
+
+Individual investigation, planning, implementation and review tasks should be assigned through the established development workflow.
+
+Agents must follow the scope and authorization rules defined in `AGENTS.md`.
+
+An investigation that identifies a viable implementation approach does not automatically authorize implementing that approach.
+
+An implementation task does not automatically authorize beginning the next roadmap phase.

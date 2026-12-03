@@ -1,0 +1,637 @@
+# Project Shizuru — Architecture
+
+## 1. Purpose and status
+
+This document describes the architectural direction of Project Shizuru and records established, proposed and unresolved technical decisions.
+
+Shizuru is currently in the architectural planning stage.
+
+The architecture described here represents intended responsibilities and component boundaries. It does not necessarily prescribe individual processes, packages, programming languages or communication protocols.
+
+Refer to `VISION.md` for product requirements and `ROADMAP.md` for development priorities.
+
+### Decision status
+
+Architectural decisions are classified as follows:
+
+- **Established:** An agreed requirement or architectural decision.
+- **Proposed:** A candidate approach requiring evaluation or approval.
+- **Undecided:** A technical question requiring further investigation.
+
+Proposed approaches must not be treated as established implementation requirements.
+
+## 2. Architectural foundations
+
+Status: Established
+
+Shizuru will establish its own text-hooking infrastructure using Frida rather than depend on Agent as an external runtime application.
+
+The architecture should separate reusable application functionality from game-specific behavior.
+
+The principal architectural responsibilities are:
+
+- Process detection and lifecycle management.
+- Frida instrumentation and hook management.
+- Game-specific and engine-specific adapters.
+- Dialogue event processing.
+- Screen-position mapping.
+- Overlay and Yomitan integration.
+- Translation retrieval.
+- Reading statistics and persistent storage.
+- Game library and application configuration.
+- User interface.
+
+These responsibilities define logical component boundaries. They do not require separate processes, packages or services.
+
+The initial implementation should remain minimal. Architectural extensibility should not require implementing abstractions for hypothetical requirements before they become relevant.
+
+## 3. Technology selection
+
+### 3.1. Frida
+
+Status: Established
+
+Frida will provide the underlying dynamic instrumentation infrastructure.
+
+Shizuru will develop its own host application, hook management, game adapters and dialogue-processing infrastructure around Frida.
+
+Agent and its publicly available game scripts may serve as technical references, subject to applicable licenses.
+
+Shizuru is not intended to implement a replacement for Frida itself.
+
+### 3.2. Native backend
+
+Status: Undecided
+
+Rust is a preferred candidate for the native backend.
+
+Potential responsibilities include:
+
+- Frida integration.
+- Game-process management.
+- Native Windows integration.
+- Event processing.
+- Overlay coordination.
+- Communication between application components.
+- Performance-sensitive functionality.
+
+The suitability of Rust and the available Frida bindings must be evaluated before committing to the backend implementation.
+
+Alternative technologies may be considered when they offer meaningful advantages in reliability, compatibility, maintainability or development effort.
+
+### 3.3. Instrumentation scripts
+
+Status: Proposed
+
+JavaScript or TypeScript may be used for Frida instrumentation scripts.
+
+Game instrumentation does not need to use the same programming language as the host application.
+
+The organization, loading mechanism and build requirements of instrumentation scripts remain undecided.
+
+### 3.4. Frontend
+
+Status: Undecided
+
+Potential approaches include:
+
+- Electron.
+- Tauri.
+- Reuse of existing web-based interface components.
+- Other suitable desktop interface technologies.
+
+Frontend selection should consider compatibility with Yomitan, external overlays, Windows integration and existing implementations.
+
+The frontend should not be selected solely because of its compatibility with a preferred backend language.
+
+### 3.5. Target platform
+
+Status: Established
+
+Windows PC gaming is the initial target environment.
+
+Cross-platform compatibility is not an initial requirement.
+
+Support for different Windows architectures, game executable architectures and distribution versions should be determined according to actual compatibility requirements.
+
+## 4. Text-hooking subsystem
+
+### 4.1. Responsibilities
+
+Status: Established
+
+The text-hooking subsystem is responsible for:
+
+- Identifying supported running game processes.
+- Establishing Frida sessions.
+- Loading appropriate instrumentation scripts.
+- Receiving extracted dialogue and associated metadata.
+- Managing attachment, detachment and reconnection.
+- Handling game termination and instrumentation failures.
+
+Core text extraction must operate independently of the graphical interface, dictionary system, translation providers and reading statistics.
+
+The initial prototype should be capable of printing extracted dialogue directly to the terminal.
+
+### 4.2. Host and instrumentation boundary
+
+Status: Proposed
+
+Game instrumentation should extract information available within the target process and communicate it to the Shizuru host.
+
+The host should perform reusable application-level processing, including event routing, persistent storage, translation retrieval and user interface coordination.
+
+Game-process instrumentation should avoid unrelated responsibilities that can be performed outside the game.
+
+The precise message format, communication mechanism and execution model remain undecided.
+
+### 4.3. Process lifecycle
+
+Status: Proposed
+
+The host should account for:
+
+- Games launched before Shizuru.
+- Games launched after Shizuru.
+- Game termination and restart.
+- Manual attachment and detachment.
+- Unexpected session interruption.
+- Instrumentation initialization failures.
+
+The initial implementation should establish reliable lifecycle behavior before advanced features depend on it.
+
+The exact automatic detection and reconnection policies will be determined during implementation.
+
+## 5. Game and engine adapters
+
+Status: Established
+
+Game-specific behavior must remain separate from reusable application infrastructure.
+
+Each supported game should have an individual identifier and configuration.
+
+Initial game identifiers are proposed as:
+
+- `rewrite` — Rewrite+
+- `sen3` — Trails of Cold Steel III
+
+Additional Kiseki titles should receive individual identifiers rather than share a single generic Kiseki profile.
+
+An adapter may define or provide:
+
+- Game-process identification.
+- Compatible executable versions.
+- Instrumentation scripts.
+- Dialogue extraction behavior.
+- Speaker and script metadata extraction.
+- Text normalization requirements.
+- Dialogue geometry and character-position mapping.
+- Other game-specific behavior.
+
+Games that use compatible engines or internal systems should be able to share relevant implementations.
+
+Engine-level abstractions should be introduced when actual supported games demonstrate opportunities for reuse.
+
+The initial adapter interface should be based on the requirements discovered while supporting Rewrite+ and Cold Steel III.
+
+## 6. Dialogue event model
+
+### 6.1. Unified representation
+
+Status: Established
+
+Shizuru should expose a shared representation of extracted dialogue to the rest of the application.
+
+Downstream components should not need to interpret raw Frida messages or game-specific memory structures.
+
+The shared event representation should preserve the original Japanese dialogue and support optional metadata.
+
+### 6.2. Candidate event fields
+
+Status: Proposed
+
+Potential fields include:
+
+| Field | Purpose |
+|---|---|
+| Game identifier | Identifies the originating game |
+| Japanese text | Extracted dialogue |
+| Speaker | Speaker information, when available |
+| Timestamp | Time associated with capture |
+| Script identifier | Originating dialogue script |
+| Script function | Function or equivalent script context |
+| Instruction offset | Position within script execution |
+| Dialogue geometry | Position and dimensions of the dialogue box |
+| Character positions | Character or glyph placement information |
+| Capture method | Indicates how the text was obtained |
+| Session identifier | Associates dialogue with a capture session |
+| Event identifier | Identifies an individual event where appropriate |
+
+These are candidate fields rather than a finalized schema.
+
+Not every capture method or game adapter will provide every field.
+
+Optional metadata must not become a mandatory dependency for basic dialogue extraction.
+
+### 6.3. Text preservation and normalization
+
+Status: Established
+
+The original extracted Japanese text should be preserved.
+
+Dictionary lookup, translation matching and reading statistics may require different forms of text processing.
+
+Normalization performed for one consumer should not unnecessarily alter the original dialogue or remove information required by another consumer.
+
+The exact normalization rules should be determined according to the requirements of each subsystem.
+
+### 6.4. Dialogue identity and lifecycle
+
+Status: Undecided
+
+Games may emit dialogue through different mechanisms and at different points during dialogue presentation.
+
+The architecture should account for the distinction between:
+
+- Dialogue extraction.
+- Dialogue presentation and replacement.
+- Repeated extraction of the same dialogue.
+- Genuine repetition of identical dialogue.
+- Changes to dialogue position or visibility.
+
+Identical text does not necessarily represent the same dialogue occurrence.
+
+The appropriate event identity, aggregation and duplicate-handling mechanisms must be determined through investigation of actual game behavior.
+
+No universal deduplication algorithm is established at this stage.
+
+## 7. Screen-position mapping and overlay
+
+### 7.1. Responsibilities
+
+Status: Established
+
+The positioning and overlay subsystem is responsible for associating extracted Japanese dialogue with its visible representation inside the game.
+
+Its primary purpose is to enable accurate direct in-game dictionary lookup through Yomitan.
+
+It should accommodate multiline dialogue and dynamically positioned dialogue boxes where applicable.
+
+### 7.2. Native positioning
+
+Status: Proposed
+
+Obtaining text-position information directly from the game is the preferred investigation direction.
+
+Potential sources include:
+
+- Text-layout functions.
+- Glyph-generation functions.
+- Dialogue-rendering functions.
+- Font metrics and character advances.
+- Dialogue box geometry.
+- Coordinate transformations.
+
+The feasibility of obtaining reliable character-position information has not yet been established for either initial target game.
+
+Native glyph coordinates should not be assumed to correspond directly to Japanese character indices without investigation.
+
+### 7.3. Alternative positioning methods
+
+Status: Established
+
+Alternative positioning methods may be used when native positioning is unavailable or unsuitable.
+
+Existing approaches include:
+
+- Calibrated external overlays, as implemented by Rewrite Reader.
+- OCR-based screen-position mapping, as investigated by kiseki-texthooker.
+
+The application should not require all supported games to use the same positioning method.
+
+The preferred method for each game should be determined by reliability and practical implementation requirements.
+
+### 7.4. Coordinate representation
+
+Status: Undecided
+
+The architecture must eventually establish how positioning information is represented and transformed between:
+
+- Game-internal coordinates.
+- Rendering or viewport coordinates.
+- Game-window coordinates.
+- Desktop screen coordinates.
+- Overlay coordinates.
+
+The appropriate coordinate representation and synchronization mechanisms depend on the findings of game-specific investigations.
+
+Position information may need to be updated independently of dialogue text when window geometry or dialogue presentation changes.
+
+## 8. Yomitan integration
+
+Status: Established
+
+Yomitan will remain the dictionary lookup interface.
+
+Shizuru should reuse or adapt the working Yomitan integration from Rewrite Reader and kiseki-texthooker where practical.
+
+The application is responsible for providing the appropriate Japanese text, interaction surface and character selection context to the dictionary integration.
+
+The positioning subsystem and dictionary integration should remain logically distinct.
+
+The exact embedding method, runtime environment and communication mechanism are undecided.
+
+Existing Yomitan compatibility must be considered during frontend technology selection.
+
+Shizuru should not replace Yomitan with a custom dictionary system merely to simplify integration or collect vocabulary statistics.
+
+## 9. Translation subsystem
+
+### 9.1. Shared translation infrastructure
+
+Status: Established
+
+English translation retrieval is a general application capability rather than a Kiseki-specific feature.
+
+The architecture should support translation providers associated with individual game configurations.
+
+Potential provider types include:
+
+- Remote localization databases.
+- Local localization databases.
+- Other compatible sources of official English dialogue.
+
+Translation functionality should remain inactive when no suitable provider or localization data is available for the selected game.
+
+Missing translation support or provider failures must not prevent normal text extraction, dictionary lookup or reading-statistics collection.
+
+The translation subsystem should remain separate from game instrumentation.
+
+### 9.2. Provider responsibilities
+
+Status: Proposed
+
+A translation provider may be responsible for:
+
+- Accessing a particular localization source.
+- Searching for corresponding localized dialogue.
+- Interpreting provider-specific identifiers.
+- Resolving ambiguous results using available context.
+- Returning translation results to the shared application.
+
+Reusable matching functionality may be shared between providers where actual requirements justify it.
+
+The exact provider interface and translation-result representation remain undecided.
+
+A universal localization database format is not an initial requirement.
+
+### 9.3. TITDB provider
+
+Status: Established
+
+Trails in the Database will be the initial translation provider for supported Kiseki games.
+
+The existing contextual matching implementation in kiseki-texthooker should be inspected and preserved or adapted rather than unnecessarily replaced.
+
+Status: Proposed
+
+Native script identifiers obtained from the game may improve TITDB matching.
+
+For Cold Steel III, the proposed relationship is:
+
+- Native script filename: `a2005.dat`
+- TITDB script identifier: `a2005`
+
+This relationship should be verified against actual game metadata and TITDB's extraction implementation.
+
+The proposed matching approach is:
+
+1. Extract Japanese dialogue and available script metadata.
+2. Search within the corresponding TITDB script when the identifier is available and reliable.
+3. Resolve remaining ambiguity using contextual matching.
+4. Fall back to the existing broader search approach when script metadata is unavailable or insufficient.
+
+The exact existing matching algorithm must be confirmed by inspecting kiseki-texthooker's source code.
+
+Native script instruction offsets must not be assumed to correspond directly to TITDB dialogue row numbers.
+
+### 9.4. Local localization providers
+
+Status: Established
+
+The architecture should accommodate locally stored localization databases.
+
+Rewrite+ is a potential future use case involving dialogue extracted from its official Japanese and English releases.
+
+Status: Undecided
+
+The following are not yet established:
+
+- Localization database format.
+- Resource extraction methodology.
+- Dialogue alignment methodology.
+- Local storage and retrieval mechanism.
+- Game-version compatibility requirements.
+
+Building the Rewrite+ localization database is not an initial development requirement.
+
+The translation subsystem should remain extensible without requiring premature implementation of these capabilities.
+
+## 10. Reading statistics and dialogue history
+
+Status: Established
+
+Reading statistics and dialogue history should consume information provided by the shared application core.
+
+Game adapters should not independently implement separate statistics systems.
+
+The statistics subsystem should support passive collection without requiring manual interaction with each dialogue line.
+
+Statistics should be derived from reliably observable events.
+
+The application must not assume that every captured dialogue event represents a distinct completed reading action.
+
+Status: Undecided
+
+The following require further design:
+
+- Character-counting rules.
+- Dialogue and sentence-counting rules.
+- Reading-time measurement.
+- Session boundaries.
+- Idle detection.
+- Handling repeated dialogue.
+- Handling incomplete capture.
+- Dictionary lookup statistics.
+- History retention policies.
+
+Existing implementations in Rewrite Reader and tomoyo should be evaluated when designing this subsystem.
+
+## 11. Persistent storage
+
+Status: Undecided
+
+Shizuru will eventually require persistent storage for information such as:
+
+- Game profiles.
+- Application settings.
+- Overlay configuration.
+- Dialogue history.
+- Reading statistics.
+- Reading sessions.
+- Optional translation-provider configuration.
+
+The storage technology and schema have not been selected.
+
+SQLite and other suitable storage mechanisms may be evaluated according to actual requirements.
+
+A database server or additional external infrastructure should not be introduced without a demonstrated need.
+
+The first text-hooking prototype does not require persistent storage.
+
+## 12. Game library and application configuration
+
+Status: Established
+
+Shizuru should maintain individual game profiles.
+
+A game profile may reference:
+
+- Game identity and display information.
+- Game-process detection configuration.
+- Applicable game or engine adapter.
+- Capture settings.
+- Positioning and overlay settings.
+- Available translation providers.
+- Other game-specific options.
+
+The exact representation of game profiles remains undecided.
+
+Game profiles should not require duplication of shared application functionality.
+
+A graphical game-selection interface is a long-term objective, not an initial prototype requirement.
+
+## 13. Application interface
+
+Status: Established
+
+The mature application should provide access to:
+
+- Game selection.
+- Application and capture status.
+- Dialogue history.
+- Translation results.
+- Reading statistics.
+- Game-specific settings.
+- General application settings.
+
+The external in-game dictionary overlay is distinct from the main application interface.
+
+The application core should not depend on a particular graphical interface for basic text extraction.
+
+Status: Undecided
+
+Frontend framework, process boundaries, interface layout and communication mechanisms will be determined after investigating existing implementations and technical requirements.
+
+## 14. Reuse of existing implementations
+
+Status: Established
+
+Rewrite Reader and kiseki-texthooker serve as reference implementations.
+
+Components that should be evaluated for reuse include:
+
+| Existing component | Reference |
+|---|---|
+| Window tracking | Both applications |
+| Electron runtime infrastructure | Both applications |
+| Yomitan integration | Both applications |
+| Calibrated overlay | Rewrite Reader |
+| Reading statistics | Rewrite Reader |
+| Contextual translation matching | kiseki-texthooker |
+| OCR-based positioning | kiseki-texthooker |
+
+The feasibility and extent of reuse must be established by inspecting the actual source code.
+
+Existing functionality may be reused directly, adapted or ported according to the selected architecture.
+
+Do not assume that an existing component requires rewriting merely because Shizuru introduces a new native backend.
+
+## 15. Failure handling and diagnostics
+
+Status: Proposed
+
+Failures should be contained within the affected subsystem wherever practical.
+
+Examples include:
+
+- An unavailable translation provider should not interrupt text extraction.
+- Missing position metadata should not prevent dialogue-history collection.
+- An instrumentation failure should be distinguishable from a game not being detected.
+- An unavailable dictionary interface should not disable independent application functionality.
+
+Diagnostic information should help identify the affected component and reproduce relevant failures.
+
+The precise logging format, diagnostic interface and error-recovery policies remain undecided.
+
+## 16. Outstanding architectural decisions
+
+The following decisions remain open:
+
+| Decision | Current direction |
+|---|---|
+| Native backend language | Rust is a preferred candidate |
+| Frida host integration | Requires investigation |
+| Instrumentation script organization | JavaScript or TypeScript considered |
+| Game adapter interface | Derive from initial game support |
+| Dialogue event schema | Preliminary candidate fields |
+| Dialogue identity and lifecycle | Investigate actual game behavior |
+| Native character-position extraction | Preferred where feasible |
+| Coordinate representation | Requires rendering investigation |
+| Native script identifier extraction | Investigate for Cold Steel III |
+| Frontend framework | Evaluate Electron, Tauri and alternatives |
+| Yomitan integration method | Evaluate existing implementations |
+| Translation provider interface | Derive from actual provider requirements |
+| Persistent storage | Undecided |
+| Component communication | Undecided |
+| Process and package boundaries | Undecided |
+
+These decisions should be resolved according to development priorities rather than necessarily before implementation begins.
+
+## 17. Initial architectural milestone
+
+Status: Established
+
+The immediate architectural objective is a minimal standalone Frida-based text-hooking host capable of supporting Rewrite+ and Cold Steel III.
+
+The prototype should establish:
+
+- Game-process detection.
+- Frida attachment.
+- Game-specific hook loading.
+- Complete Japanese dialogue extraction.
+- Terminal output.
+- Reliable detachment and reconnection.
+- Independence from Agent.
+
+Advanced metadata, graphical interfaces, overlays, translation providers and persistent storage are not prerequisites for this milestone.
+
+The prototype should provide practical evidence for subsequent architectural decisions.
+
+Detailed development milestones and acceptance criteria are maintained in `ROADMAP.md`.
+
+## 18. Architectural maintenance
+
+This document should evolve alongside the implementation.
+
+Established decisions should reflect actual approved requirements and verified technical constraints.
+
+Substantial architectural decisions may be documented separately in `docs/decisions/`.
+
+Technical investigations and their supporting evidence should be documented in `docs/investigations/`.
+
+Detailed subsystem specifications may be maintained in `docs/specifications/`.
+
+Do not retain obsolete architectural assumptions as current requirements after they have been superseded.
+
+Changes to architectural direction should be explicitly documented.
