@@ -65,15 +65,7 @@ Status: Undecided
 
 Rust is a preferred candidate for the native backend.
 
-Potential responsibilities include:
-
-- Frida integration.
-- Game-process management.
-- Native Windows integration.
-- Event processing.
-- Overlay coordination.
-- Communication between application components.
-- Performance-sensitive functionality.
+Evaluate the backend first against the prototype's needs for Frida integration, Windows process management and receipt of dialogue from the instrumentation. Assign any additional responsibilities as the corresponding features are designed.
 
 The suitability of Rust and the available Frida bindings must be evaluated before committing to the backend implementation.
 
@@ -137,11 +129,9 @@ The initial prototype should be capable of printing extracted dialogue directly 
 
 Status: Proposed
 
-Game instrumentation should extract information available within the target process and communicate it to the Shizuru host.
+Game instrumentation reads information from the target process and sends it to the Shizuru host. The host owns the attachment and session lifecycle. The game-specific adapter supplies the process identification rules, hook selection and any decoding the host needs to interpret the captured data.
 
-The host should perform reusable application-level processing, including event routing, persistent storage, translation retrieval and user interface coordination.
-
-Game-process instrumentation should avoid unrelated responsibilities that can be performed outside the game.
+Use a minimal hook-to-host message for the first game and refine it as the second game is added. Derive the shared, consumer-facing dialogue representation from both implementations. Event routing, storage, translation and user interaction run outside the target process as those features are added.
 
 The precise message format, communication mechanism and execution model remain undecided.
 
@@ -184,8 +174,8 @@ An adapter may define or provide:
 - Instrumentation scripts.
 - Dialogue extraction behavior.
 - Speaker and script metadata extraction.
-- Text normalization requirements.
-- Dialogue geometry and character-position mapping.
+- Game-specific decoding needed to recover the original Japanese text.
+- Game-specific layout or position inputs for screen-position mapping.
 - Other game-specific behavior.
 
 Games that use compatible engines or internal systems should be able to share relevant implementations.
@@ -227,11 +217,13 @@ Potential fields include:
 | Session identifier | Associates dialogue with a capture session |
 | Event identifier | Identifies an individual event where appropriate |
 
-These are candidate fields rather than a finalized schema.
+These fields are candidates for evaluation as features need them. Start with the originating game and original Japanese text for shared capture.
 
 Not every capture method or game adapter will provide every field.
 
 Optional metadata must not become a mandatory dependency for basic dialogue extraction.
+
+Geometry captured with a line describes that capture's presentation. The positioning subsystem owns the geometry and visibility used for current lookup, which may change without a new capture. Determine how to correlate those updates to active dialogue from observed game behavior.
 
 ### 6.3. Text preservation and normalization
 
@@ -241,7 +233,7 @@ The original extracted Japanese text should be preserved.
 
 Dictionary lookup, translation matching and reading statistics may require different forms of text processing.
 
-Normalization performed for one consumer should not unnecessarily alter the original dialogue or remove information required by another consumer.
+Consumers derive the forms they need from the original dialogue and keep the captured text intact.
 
 The exact normalization rules should be determined according to the requirements of each subsystem.
 

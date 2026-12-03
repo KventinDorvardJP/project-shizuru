@@ -52,8 +52,8 @@ Establish sufficient technical understanding to begin developing the independent
 - Evaluate the suitability of Rust and its Frida bindings.
 - Identify relevant Windows and game-process compatibility requirements.
 - Determine licensing considerations for reused or adapted code.
-- Recommend an initial backend technology stack.
-- Identify a practical starting game for the first prototype.
+- Assess the available backend options and recommend one if the evidence supports it.
+- Evaluate which game would be a practical starting point for the first prototype.
 
 Small experimental programs and diagnostic scripts may be used to establish feasibility.
 
@@ -61,21 +61,17 @@ A comprehensive frontend, storage or overlay investigation is not required befor
 
 ### Deliverables
 
-- Technical investigation findings.
-- Recommended initial technology stack with supporting reasons.
-- Identified dependencies and technical constraints.
-- Proposed implementation approach for the first prototype.
+- Technical investigation findings, including dependencies, constraints, known blockers and limitations.
+- A recommendation for the starting game, backend and prototype approach when supported by the findings. If no viable approach is established, record why and identify any further investigation needed.
 - Updated architectural documentation where decisions have been approved.
 
-### Acceptance criteria
+### Investigation completion
 
-This phase is complete when:
+An assigned investigation is complete when its report addresses the assigned questions and records the relevant source or test evidence, limitations and a conclusion. A finding of infeasibility or insufficient evidence can close the investigation. Record unresolved questions and any follow-up needed.
 
-- A practical Frida integration approach has been identified.
-- The initial implementation technology has been selected.
-- Relevant existing hooks and reference implementations have been identified.
-- Known blockers and unresolved assumptions have been documented.
-- The project owner has approved proceeding with the initial prototype.
+### Phase 1 approval
+
+Phase 1 begins after the project owner records approval of the starting game, the scope for which feasibility evidence was gathered, and the backend and Frida integration approach, then authorizes a prototype task. If the evidence is insufficient to approve a viable approach, keep implementation pending while the owner decides whether to commission further investigation or revise the scope.
 
 ## 4. Phase 1 — Independent text extraction
 
@@ -85,14 +81,14 @@ Build a minimal standalone text-hooking host that extracts Japanese dialogue wit
 
 ### Phase 1A — First supported game
 
-Select either Rewrite+ or Cold Steel III according to the findings of Phase 0.
+Start with the game the project owner approved based on the Phase 0 findings.
 
 Implement the minimum functionality necessary to:
 
 - Identify the running game process.
 - Attach Frida to the process.
 - Load an appropriate game-specific hook.
-- Receive extracted Japanese dialogue.
+- Receive extracted Japanese dialogue through a minimal hook-to-host message.
 - Display extracted dialogue in the terminal.
 - Detach from the game process.
 
@@ -159,10 +155,10 @@ Establish reusable infrastructure upon which subsequent Shizuru functionality ca
 ### Development tasks
 
 - Refine the shared application core.
-- Establish game-specific adapter boundaries.
-- Introduce individual game identifiers and configuration.
+- Refine game-specific adapter boundaries using both Phase 1 implementations.
+- Refine game identification and introduce shared game configuration.
 - Define a practical unified dialogue event representation.
-- Establish communication between instrumentation and the host.
+- Refine the instrumentation-to-host message established in Phase 1 as needed to support both games.
 - Preserve original extracted Japanese text.
 - Establish appropriate event-processing and routing mechanisms.
 - Improve lifecycle management and diagnostics where necessary.
@@ -202,7 +198,7 @@ Determine whether additional information can be extracted directly from the init
 
 This phase primarily consists of technical investigations.
 
-Production implementation should be authorized separately where necessary.
+Production changes require an authorized implementation task.
 
 ### Phase 3A — Native dialogue positioning
 
@@ -245,36 +241,20 @@ Verify whether native script identifiers can be associated with TITDB's script i
 
 Investigate the practical value of additional script metadata without making it mandatory for basic text extraction.
 
-### Deliverables
+### Investigation deliverables and acceptance
 
-- Investigation reports.
-- Supporting diagnostic scripts or experimental prototypes where appropriate.
-- Verified findings and known limitations.
-- Recommended positioning approach for each initial game.
-- Recommended use of native script metadata.
-- Relevant architectural proposals.
+- **Phase 3A.** Report the positioning methods evaluated for each game, the evidence and limitations, and a recommended mapping approach where viable. The report may establish that native positioning is impractical and recommend an alternative. If no viable mapping is established for a game, record what remains open for Phase 4.
+- **Phase 3B.** Report whether usable Cold Steel III script metadata is available, how it relates to TITDB identifiers where verified, and what it contributes to matching. Phase 5 can proceed with contextual matching when metadata is absent or inconclusive.
 
-### Acceptance criteria
-
-This phase is complete when:
-
-- The feasibility of native dialogue-position extraction has been meaningfully evaluated.
-- A practical positioning approach has been identified for subsequent dictionary integration.
-- The availability and usefulness of native script identifiers have been evaluated.
-- Findings are supported by technical evidence.
-- Remaining uncertainties and limitations are documented.
-
-Successful native glyph-coordinate extraction is not mandatory for completing this investigation.
-
-If a proposed native extraction technique proves impractical, an evidence-supported alternative is an acceptable outcome.
-
-Unavailable script metadata must not indefinitely block translation integration.
+Each investigation is evaluated independently against its assigned questions and evidence. Include supporting diagnostics or experimental prototypes where appropriate. A viable positioning approach for a given game informs that game's Phase 4 work, and usable script metadata informs Phase 5 when available.
 
 ## 7. Phase 4 — Direct in-game Yomitan integration
 
 ### Objective
 
 Provide reliable dictionary lookup directly over Japanese dialogue displayed inside supported games.
+
+For each game, integration depends on a usable dialogue stream and a viable way to map it to visible text. Deliver the lookup interaction surface and any positioning configuration it needs. The main application interface and persistent settings are covered in Phase 6.
 
 ### Development tasks
 
@@ -331,6 +311,8 @@ Correctness and usability take priority over latency optimization.
 ### Objective
 
 Establish reusable official English translation retrieval, initially using TITDB for supported Kiseki games.
+
+Integration depends on a usable dialogue stream and access to the applicable provider. Use a minimal way to request and display a result with any configuration needed to exercise the provider. The full translation view and persistent configuration are covered in Phase 6.
 
 ### Phase 5A — Shared translation infrastructure
 
@@ -555,42 +537,19 @@ Future development priorities should be determined by actual usage and the proje
 
 ## 12. Phase dependencies and flexibility
 
-The preliminary development sequence is:
+Phase numbers describe priorities. Schedule authorized tasks according to the evidence and interfaces they need.
 
-Phase 0: Technical preparation
+- Phase 1 starts after the owner records the Phase 0 decisions and authorizes a prototype task. Start with the approved game and reuse the host for the second. Phase 2 can refine the shared capture infrastructure and dialogue representation as the prototype evolves, with validation against both games before Phase 2 is complete.
+- Phase 3A positioning and Phase 3B script metadata are separate investigations. Each can proceed when its test inputs are available. Phase 4 dictionary integration needs captured dialogue and a viable mapping approach for the game being integrated.
+- Phase 5 translation can proceed when a usable dialogue stream and a provider are available. Contextual matching provides a path while script metadata is unavailable. Schedule translation and dictionary integration independently.
+- Phases 4 and 5 can use minimal interaction and configuration surfaces. Phase 6 builds the full game library, interface and persistence. Reading statistics depend on capture events that support the intended measurements.
+- Phase 7 evaluates the integrated features and lifecycle for each game under real gameplay. Record readiness per game even when the full two-game milestone remains open.
 
-Phase 1: Independent text extraction
-
-Phase 2: Shared application infrastructure
-
-Phase 3: Game metadata and rendering investigation
-
-Phase 4: Direct in-game Yomitan integration
-
-Phase 5: English translation subsystem
-
-Phase 6: Reading statistics, persistent storage and application interface
-
-Phase 7: Stabilization, optimization and replacement
-
-This sequence expresses development priorities rather than strict dependencies between every individual task.
-
-For example:
-
-- Shared infrastructure may emerge naturally during the initial text-hooking prototype.
-- Script metadata investigation may proceed independently of rendering investigation.
-- TITDB integration may proceed before dictionary positioning is fully resolved.
-- Individual game implementations may progress at different rates.
-- Storage or interface components may be introduced earlier when required by an active development task.
-- Testing and documentation should occur throughout development.
-
-Do not postpone useful functionality solely because an unrelated task from an earlier phase remains unresolved.
-
-Do not introduce advanced functionality prematurely when it depends on an unverified foundation.
-
-The roadmap should be revised when technical findings justify a different development sequence.
+Test and document throughout development. Revise the sequence when technical findings change the dependencies.
 
 ## 13. Milestone review
+
+Define observable acceptance scenarios and expected results when assigning development tasks, using the relevant game builds and supported conditions. Use the milestone criteria to assess the combined results.
 
 At the completion of each development phase:
 
