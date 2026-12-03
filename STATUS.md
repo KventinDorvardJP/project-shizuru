@@ -4,9 +4,10 @@ Last updated 2026-12-03
 
 ## Current state
 
-- **Stage.** Phase 1A console prototype implemented from `ee0e94097339d533b326679779c7b0d07e71dc92`. The owner validated basic capture and lifecycle on `0807a78`. Text fidelity and coverage remain under review. [Owner validation](https://github.com/KventinDorvardJP/project-shizuru/issues/2#issuecomment-7372477804)
+- **Stage.** The owner accepted Phase 1A for the tested Japanese CS3 build and dialogue cases on `b14ee56`, including the corrected control samples. [Issue #2 acceptance](https://github.com/KventinDorvardJP/project-shizuru/issues/2#issuecomment-7373376895)
 - **Application.** The prototype targets Japanese Steam Cold Steel III (app 991270, build 16668702, x64 executable v1.0.7) with x64 CPython 3.12 and Frida 17.30.1. See [setup and usage](README.md#building-and-running). Rewrite Reader and kiseki-texthooker remain working fallbacks.
-- **Next milestone.** After standalone capture is reliable, prioritize usable in-game Yomitan lookup in Cold Steel III, then TITDB, a practical interface and statistics, and replacement of kiseki-texthooker. Rewrite+ and multi-game validation are deferred until Cold Steel III is useful for everyday play.
+- **Native positioning.** For one fully revealed, three-line CS3 textbox at 1920 × 1080, native line origins and font advances mapped all 33 visible characters to the corresponding screen cells. The decoded page retained a hidden `#k` prefix. [Issue #3](https://github.com/KventinDorvardJP/project-shizuru/issues/3) is open for owner review. [Measurements and scope](docs/investigations/cs3-native-character-positioning.md)
+- **Next milestone.** Prioritize usable in-game Yomitan lookup in Cold Steel III, then TITDB, a practical interface and statistics, and replacement of kiseki-texthooker. Rewrite+ and multi-game validation are deferred until Cold Steel III is useful for everyday play.
 
 ## Completed
 
@@ -36,6 +37,6 @@ The decoder now removes the reported inline forms using narrower patterns than A
 
 ## Pending
 
-- Confirm the inline tags are absent from the originally reported dialogue during an owner review pass.
+- Test the positioning result at a second client resolution before choosing an overlay coordinate transform. The newly observed lowercase `#k` remains a decoder follow-up.
 
 See [ROADMAP.md](ROADMAP.md) for milestones and [ARCHITECTURE.md](ARCHITECTURE.md) for decisions and open technical questions.
