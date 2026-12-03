@@ -37,6 +37,7 @@ The decoder now removes the reported inline forms using narrower patterns than A
 
 ## Pending
 
-- Mapping across automatic line wraps remains open. The hidden lowercase `#k` retained on Jessica’s page remains a decoder follow-up.
+- The first [issue #4](https://github.com/KventinDorvardJP/project-shizuru/issues/4) checkpoint removes the observed lowercase `#k` and adds offline character cells and a physical coordinate transform for a known full-client 16:9 viewport. Fixtures replay the measured 1080p and 720p geometry. Capture continues through the existing hooks.
+- The proposed next implementation step, pending authorization, is to feed sampled fixed-advance runs from one known ordinary page into the helper using explicit decoded code-point indices, then check alignment across one automatic visual wrap. Run identity across arbitrary pages, progressive reveal, letterboxing and changed DPI remain open.
 
 See [ROADMAP.md](ROADMAP.md) for milestones and [ARCHITECTURE.md](ARCHITECTURE.md) for decisions and open technical questions.

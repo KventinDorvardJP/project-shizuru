@@ -39,6 +39,11 @@ test("removes reported inline tags while preserving literal punctuation and iden
     assert.equal(takeDisplayedPage(pages, pages[0].end), null);
 });
 
+test("removes standalone lowercase #k and preserves longer literal hashtags", () => {
+    const address = pointer(["#k日本語", [1], "𠮷 #keep #k_1 #8k #u ＃k", [0]]);
+    assert.equal(decodePages(address)[0].text, "日本語\n𠮷 #keep #k_1 #8k #u ＃k");
+});
+
 test("only emits the displayed byte interval and allows a newly prepared identical line", () => {
     const address = pointer(["同じ。", [2], "同じ。", [0]]);
     const pages = decodePages(address);

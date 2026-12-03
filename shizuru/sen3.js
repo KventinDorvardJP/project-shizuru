@@ -21,7 +21,7 @@ function decodePages(address) {
         // bracketed text or underscores as the Agent cleanup does.
         const body = text
             .replace(/#[0-9]+R[^#]+#/g, "")
-            .replace(/#(?:E\[[0-9]+\]|(?:[0-9]*[KU]|[EMB]_[0-9]+)(?![A-Za-z0-9_]))/g, "")
+            .replace(/#(?:E\[[0-9]+\]|(?:k|[0-9]*[KU]|[EMB]_[0-9]+)(?![A-Za-z0-9_]))/g, "")
             .replace(/\\n/g, "\n");
         if (body.trim()) {
             pages.push({ start: address.add(start), end: address.add(offset), text: body, sent: false });
