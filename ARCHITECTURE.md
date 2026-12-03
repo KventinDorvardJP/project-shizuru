@@ -4,7 +4,7 @@
 
 This document describes the architectural direction of Project Shizuru and records established, proposed and unresolved technical decisions.
 
-Shizuru is currently in the architectural planning stage.
+Shizuru is developing its first standalone capture prototype.
 
 The architecture described here represents intended responsibilities and component boundaries. It does not necessarily prescribe individual processes, packages, programming languages or communication protocols.
 
@@ -24,14 +24,14 @@ Proposed approaches must not be treated as established implementation requiremen
 
 Status: Established
 
-Shizuru will establish its own text-hooking infrastructure using Frida rather than depend on Agent as an external runtime application.
+Shizuru will own its game-specific capture infrastructure and run independently of Agent.
 
 The architecture should separate reusable application functionality from game-specific behavior.
 
 The principal architectural responsibilities are:
 
 - Process detection and lifecycle management.
-- Frida instrumentation and hook management.
+- Capture instrumentation and hook management.
 - Game-specific and engine-specific adapters.
 - Dialogue event processing.
 - Screen-position mapping.
@@ -51,7 +51,7 @@ The initial implementation should remain minimal. Architectural extensibility sh
 
 Status: Established
 
-Frida will provide the underlying dynamic instrumentation infrastructure.
+Frida is the initial preferred instrumentation technology. Other capture mechanisms, including LunaHook and Textractor, may be evaluated for future games subject to feasibility and licensing.
 
 Shizuru will develop its own host application, hook management, game adapters and dialogue-processing infrastructure around Frida.
 
@@ -66,6 +66,8 @@ Status: Undecided
 Rust is a preferred candidate for the native backend.
 
 Evaluate the backend first against the prototype's needs for Frida integration, Windows process management and receipt of dialogue from the instrumentation. Assign any additional responsibilities as the corresponding features are designed.
+
+The approved Phase 1A prototype uses x64 CPython 3.12 and official Frida 17.30.1. Its scope is the fingerprinted Japanese Steam Cold Steel III x64 build 16668702. See [issue #2](https://github.com/KventinDorvardJP/project-shizuru/issues/2) and [STATUS.md](STATUS.md).
 
 The suitability of Rust and the available Frida bindings must be evaluated before committing to the backend implementation.
 
@@ -115,7 +117,7 @@ Status: Established
 The text-hooking subsystem is responsible for:
 
 - Identifying supported running game processes.
-- Establishing Frida sessions.
+- Establishing capture sessions.
 - Loading appropriate instrumentation scripts.
 - Receiving extracted dialogue and associated metadata.
 - Managing attachment, detachment and reconnection.
@@ -131,7 +133,7 @@ Status: Proposed
 
 Game instrumentation reads information from the target process and sends it to the Shizuru host. The host owns the attachment and session lifecycle. The game-specific adapter supplies the process identification rules, hook selection and any decoding the host needs to interpret the captured data.
 
-Use a minimal hook-to-host message for the first game and refine it as the second game is added. Derive the shared, consumer-facing dialogue representation from both implementations. Event routing, storage, translation and user interaction run outside the target process as those features are added.
+Use a minimal message for the first game. Phase 1A sends a game identifier and original Japanese dialogue body on display. Refine shared interfaces as consumers and additional games need them. Event routing, storage, translation and user interaction run outside the target process as those features are added.
 
 The precise message format, communication mechanism and execution model remain undecided.
 
@@ -573,7 +575,7 @@ The following decisions remain open:
 | Decision | Current direction |
 |---|---|
 | Native backend language | Rust is a preferred candidate |
-| Frida host integration | Requires investigation |
+| Frida host integration | Python binding approved for Phase 1A |
 | Instrumentation script organization | JavaScript or TypeScript considered |
 | Game adapter interface | Derive from initial game support |
 | Dialogue event schema | Preliminary candidate fields |
@@ -594,7 +596,7 @@ These decisions should be resolved according to development priorities rather th
 
 Status: Established
 
-The immediate architectural objective is a minimal standalone Frida-based text-hooking host capable of supporting Rewrite+ and Cold Steel III.
+The immediate architectural objective is standalone Cold Steel III capture. Reliable in-game Yomitan lookup for that game follows capture. Rewrite+ remains a later target.
 
 The prototype should establish:
 

@@ -1,0 +1,129 @@
+// Adapted from PC_Steam_Sen_no_Kiseki_III.js at e65473c7b616749924aa0a9af0bcaeb244f35361:
+// https://github.com/KventinDorvardJP/agent-scripts/blob/e65473c7b616749924aa0a9af0bcaeb244f35361/PC_Steam_Sen_no_Kiseki_III.js
+// Tom (tomrock645), readString based on Koukdw's version, modified by Kventin Dorvard.
+// MIT license and copyright notice in licenses/agent-scripts-MIT.txt.
+"use strict";
+
+const BUFFER_LIMIT = 4096;
+const PREPARE = "e8 ?? ?? ?? ?? eb ?? ?? 8d 05 ?? ?? ?? ?? ba 00 04 00 00 ?? 8d 4c ?? 30 e8 ?? ?? ?? ?? ?? 0f";
+const DISPLAY = "0f b6 0e 80 f9 20 0f 83 ?? ?? ?? ?? 0f b6 c1 48 ff c6 83 f8 16";
+
+function decodePages(address) {
+    const pages = [];
+    let start = 0;
+    let offset = 0;
+    let text = "";
+
+    function finishPage() {
+        const body = text.replace(/#[0-9]+R[^#]+#/g, "").replace(/\\n/g, "\n");
+        if (body.trim()) {
+            pages.push({ start: address.add(start), end: address.add(offset), text: body, sent: false });
+        }
+    }
+
+    while (offset < BUFFER_LIMIT) {
+        const byte = address.add(offset).readU8();
+        if (byte >= 0x20) {
+            const run = offset++;
+            while (offset < BUFFER_LIMIT && address.add(offset).readU8() >= 0x20) {
+                offset++;
+            }
+            if (offset < BUFFER_LIMIT) {
+                text += address.add(run).readUtf8String(offset - run);
+            }
+            continue;
+        }
+        switch (byte) {
+            case 0:
+                finishPage();
+                return pages;
+            case 0x01:
+                text += "\n";
+                offset++;
+                break;
+            case 0x02:
+            case 0x03:
+                finishPage();
+                start = ++offset;
+                text = "";
+                break;
+            case 0x04:
+            case 0x06:
+            case 0x07:
+            case 0x08:
+            case 0x0b:
+            case 0x0c:
+            case 0x10:
+            case 0x18:
+            case 0x19:
+                offset++;
+                break;
+            case 0x0e:
+                offset += 3;
+                break;
+            case 0x11:
+                offset += 5;
+                break;
+            default:
+                throw new Error(`unknown control 0x${byte.toString(16).padStart(2, "0")} at byte ${offset}`);
+        }
+    }
+    throw new Error(`dialogue has no terminator within ${BUFFER_LIMIT} bytes`);
+}
+
+function takeDisplayedPage(pages, address) {
+    for (const page of pages) {
+        if (!page.sent && address.compare(page.start) >= 0 && address.compare(page.end) < 0) {
+            page.sent = true;
+            return page.text;
+        }
+    }
+    return null;
+}
+
+function findHook(ranges, label, signature, scan) {
+    const matches = ranges.flatMap(range => scan(range.base, range.size, signature));
+    if (matches.length !== 1) {
+        throw new Error(`${label} signature: expected exactly one executable-memory match, found ${matches.length}`);
+    }
+    return matches[0].address;
+}
+
+function installHooks() {
+    const image = Process.mainModule;
+    if (Process.arch !== "x64" || image.name.toLowerCase() !== "ed8_3_pc_jp.exe") {
+        throw new Error("expected the x64 Japanese Cold Steel III executable");
+    }
+    const ranges = image.enumerateRanges("--x");
+    const prepare = findHook(ranges, "dialogue preparation", PREPARE, Memory.scanSync);
+    const display = findHook(ranges, "textbox display", DISPLAY, Memory.scanSync);
+
+    let pages = [];
+    const preparationHook = Interceptor.attach(prepare, function () {
+        pages = [];
+        try {
+            pages = decodePages(this.context.r8);
+        } catch (error) {
+            send({ type: "decode-error", detail: error.message });
+        }
+    });
+    try {
+        Interceptor.attach(display, function () {
+            const text = takeDisplayedPage(pages, this.context.rsi);
+            if (text !== null) {
+                send({ type: "dialogue", game: "sen3", text });
+            }
+        });
+        Interceptor.flush();
+    } catch (error) {
+        preparationHook.detach();
+        throw error;
+    }
+    send({ type: "ready" });
+}
+
+if (typeof module !== "undefined" && module.exports) {
+    module.exports = { decodePages, takeDisplayedPage, findHook };
+} else {
+    installHooks();
+}

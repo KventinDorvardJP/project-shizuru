@@ -19,14 +19,9 @@ The existence of a milestone in this document does not constitute authorization 
 
 ## 2. Current development priorities
 
-The immediate priority is to establish independent Frida-based Japanese dialogue extraction.
+The immediate priority is independent Japanese dialogue capture for Cold Steel III using the approved Frida prototype. Next establish reliable in-game Yomitan lookup, then add TITDB, a practical interface and statistics, and replace kiseki-texthooker for everyday use. External browser lookup in kiseki-texthooker works for the owner. Its current in-game lookup is unusable for the owner.
 
-Advanced functionality should build upon a reliable text-hooking foundation.
-
-The initial target games are:
-
-- Rewrite+
-- 英雄伝説 閃の軌跡III (Trails of Cold Steel III)
+Rewrite Reader already meets the owner's current needs. Defer Rewrite+ and multi-game validation until Cold Steel III is useful for everyday play.
 
 Existing applications should remain functional throughout development:
 
@@ -81,7 +76,7 @@ Build a minimal standalone text-hooking host that extracts Japanese dialogue wit
 
 ### Phase 1A — First supported game
 
-Start with the game the project owner approved based on the Phase 0 findings.
+The owner approved the fingerprinted Japanese Steam build of Cold Steel III and an x64 Python 3.12 and Frida 17.30.1 console prototype in [issue #2](https://github.com/KventinDorvardJP/project-shizuru/issues/2).
 
 Implement the minimum functionality necessary to:
 
@@ -94,7 +89,7 @@ Implement the minimum functionality necessary to:
 
 ### Phase 1B — Second supported game
 
-Extend the prototype to support the remaining initial target game.
+Extend capture to Rewrite+ after the Cold Steel III workflow is useful for everyday play. Evaluate the capture mechanism when that work is assigned.
 
 Identify opportunities for sharing host functionality and game-adapter infrastructure.
 
@@ -117,16 +112,16 @@ The precise lifecycle policies should be based on observed game behavior and pra
 ### Deliverables
 
 - Minimal standalone Frida host.
-- Working instrumentation for both initial target games.
+- Working instrumentation for each game evaluated at its own milestone.
 - Terminal-based dialogue output.
 - Setup and execution instructions.
 - Test results and documented limitations.
 
 ### Acceptance criteria
 
-This phase is complete when:
+Evaluate these criteria independently for each game:
 
-- Shizuru can independently extract complete Japanese dialogue from Rewrite+ and Cold Steel III.
+- Shizuru can independently extract complete Japanese dialogue from the supported build.
 - Extracted Japanese text is sufficiently accurate for subsequent dictionary lookup and translation matching.
 - The host can distinguish supported game processes.
 - Appropriate game-specific hooks can be loaded.
@@ -155,14 +150,14 @@ Establish reusable infrastructure upon which subsequent Shizuru functionality ca
 ### Development tasks
 
 - Refine the shared application core.
-- Refine game-specific adapter boundaries using both Phase 1 implementations.
+- Refine game-specific adapter boundaries as each game is added.
 - Refine game identification and introduce shared game configuration.
 - Define a practical unified dialogue event representation.
-- Refine the instrumentation-to-host message established in Phase 1 as needed to support both games.
+- Refine the instrumentation-to-host message as actual consumers and games need it.
 - Preserve original extracted Japanese text.
 - Establish appropriate event-processing and routing mechanisms.
 - Improve lifecycle management and diagnostics where necessary.
-- Identify shared functionality between the initial game adapters.
+- Identify shared functionality when adding the second game.
 
 Determine dialogue identity and duplicate-handling requirements through observations of actual game behavior.
 
@@ -171,7 +166,7 @@ Do not impose a universal event-processing algorithm without sufficient evidence
 ### Deliverables
 
 - Shared application infrastructure.
-- Game adapter implementation for both initial target games.
+- Game adapter implementation for each supported game.
 - Documented dialogue event representation.
 - Basic game configuration mechanism.
 - Updated architectural documentation.
@@ -180,7 +175,7 @@ Do not impose a universal event-processing algorithm without sufficient evidence
 
 This phase is complete when:
 
-- Both initial games use the shared application infrastructure.
+- The supported game uses the shared application infrastructure.
 - Game-specific behavior is appropriately separated from reusable functionality.
 - Extracted dialogue is available through a consistent application-level representation.
 - Optional metadata can be introduced without breaking basic text extraction.
@@ -268,12 +263,6 @@ For each game, integration depends on a usable dialogue stream and a viable way 
 - Validate multiline dialogue support.
 - Test relevant game-window configurations.
 
-### Phase 4A — Rewrite+
-
-Restore the immersive dictionary lookup experience established by Rewrite Reader.
-
-Reuse the calibrated overlay approach where appropriate unless investigation demonstrates a better practical alternative.
-
 ### Phase 4B — Cold Steel III
 
 Implement reliable direct in-game dictionary lookup for dynamically positioned dialogue.
@@ -282,19 +271,25 @@ Address the multiline positioning limitations of the existing experimental kisek
 
 Use native positioning where feasible or an appropriate alternative where necessary.
 
+### Phase 4A — Rewrite+ (deferred)
+
+Restore the immersive dictionary lookup experience established by Rewrite Reader.
+
+Reuse the calibrated overlay approach where appropriate unless investigation demonstrates a better practical alternative.
+
 ### Deliverables
 
 - Working Yomitan integration.
-- In-game dictionary interaction for both initial games.
+- In-game dictionary interaction for the game being integrated.
 - Game-specific positioning configuration where required.
 - Documentation of supported configurations and known limitations.
 - Functional testing results.
 
 ### Acceptance criteria
 
-This phase is complete when:
+Evaluate these criteria independently for each game:
 
-- The user can invoke Yomitan directly over Japanese dialogue in both initial games.
+- The user can invoke Yomitan directly over Japanese dialogue in the supported game.
 - Dictionary lookup does not require switching to a separate text-reading application.
 - Character selection reliably corresponds to the intended Japanese text under supported conditions.
 - Multiline dialogue is accessible.
@@ -488,7 +483,7 @@ Testing should evaluate the combined application rather than exclusively individ
 
 This phase is complete when:
 
-- Shizuru is sufficiently reliable for everyday gameplay in both initial target games.
+- Shizuru is sufficiently reliable for everyday gameplay in the game being evaluated.
 - Established core requirements are satisfied.
 - Significant regressions relative to the existing applications have been resolved or explicitly accepted.
 - Known limitations are documented.
@@ -539,11 +534,11 @@ Future development priorities should be determined by actual usage and the proje
 
 Phase numbers describe priorities. Schedule authorized tasks according to the evidence and interfaces they need.
 
-- Phase 1 starts after the owner records the Phase 0 decisions and authorizes a prototype task. Start with the approved game and reuse the host for the second. Phase 2 can refine the shared capture infrastructure and dialogue representation as the prototype evolves, with validation against both games before Phase 2 is complete.
+- Phase 1 starts after the owner records the Phase 0 decisions and authorizes a prototype task. Phase 2 can refine the capture infrastructure and dialogue representation as Cold Steel III needs them. Validate shared behavior across games when Rewrite+ is added.
 - Phase 3A positioning and Phase 3B script metadata are separate investigations. Each can proceed when its test inputs are available. Phase 4 dictionary integration needs captured dialogue and a viable mapping approach for the game being integrated.
-- Phase 5 translation can proceed when a usable dialogue stream and a provider are available. Contextual matching provides a path while script metadata is unavailable. Schedule translation and dictionary integration independently.
+- For Cold Steel III, prioritize reliable in-game dictionary lookup before TITDB. Translation needs a usable dialogue stream and a provider. Contextual matching provides a path while script metadata is unavailable.
 - Phases 4 and 5 can use minimal interaction and configuration surfaces. Phase 6 builds the full game library, interface and persistence. Reading statistics depend on capture events that support the intended measurements.
-- Phase 7 evaluates the integrated features and lifecycle for each game under real gameplay. Record readiness per game even when the full two-game milestone remains open.
+- Phase 7 evaluates the integrated features and lifecycle under real gameplay. Assess Cold Steel III replacement readiness independently before taking up Rewrite+.
 
 Test and document throughout development. Revise the sequence when technical findings change the dependencies.
 

@@ -6,7 +6,7 @@ Named after Shizuru from Rewrite, the project aims to integrate language assista
 
 ## Planned features
 
-- Independent Frida-based Japanese dialogue extraction.
+- Independent game-specific Japanese dialogue extraction.
 - Direct in-game dictionary lookup through Yomitan.
 - Extensible official English translation retrieval, initially supporting Trails in the Database (TITDB).
 - Passive reading statistics.
@@ -16,11 +16,9 @@ Named after Shizuru from Rewrite, the project aims to integrate language assista
 
 ## Project status
 
-**Early development — architectural planning and technical preparation.**
+**Early development — Cold Steel III console capture prototype.**
 
-Shizuru is currently establishing the foundations of its independent text-hooking subsystem.
-
-No usable application release is available yet.
+The next Cold Steel III priority after reliable standalone capture is in-game Yomitan lookup.
 
 See `STATUS.md` for current development progress.
 
@@ -28,8 +26,8 @@ See `STATUS.md` for current development progress.
 
 | Game | Status |
 |---|---|
-| Rewrite+ | Planned |
-| 英雄伝説 閃の軌跡III (Trails of Cold Steel III) | Planned |
+| 英雄伝説 閃の軌跡III (Trails of Cold Steel III) | Phase 1A console prototype |
+| Rewrite+ | Planned after Cold Steel III is useful for everyday play |
 
 Additional games will be supported as development progresses.
 
@@ -40,7 +38,7 @@ Shizuru builds upon the experience and existing functionality of two application
 - **[Rewrite Reader](https://github.com/KventinDorvardJP/rewrite-reader)** — Immersive in-game dictionary lookup and reading statistics.
 - **[kiseki-texthooker](https://github.com/KventinDorvardJP/kiseki-texthooker)** — Japanese dialogue extraction, Yomitan integration and official English translation retrieval.
 
-Shizuru aims to unify their functionality around a new, independent Frida-based foundation while preserving proven components and algorithms.
+Shizuru aims to unify their functionality around independent game-specific capture while preserving proven components and algorithms. The initial prototype uses Frida.
 
 ## Documentation
 
@@ -65,4 +63,25 @@ The final technology stack has not yet been selected.
 
 ## Building and running
 
-Build, installation and usage instructions will be added once a working prototype becomes available.
+From the repository root in PowerShell, with x64 CPython 3.12 installed:
+
+```powershell
+py -3.12-64 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --only-binary=:all: --require-hashes -r requirements.txt
+.\.venv\Scripts\python.exe -m shizuru
+```
+
+If the Python launcher is unavailable, use the full path to your x64 Python 3.12 executable for the first command.
+
+Start the Japanese Steam executable `ed8_3_PC_JP.exe` for app 991270, build 16668702, version 1.0.7. Keep Agent closed. Wait for the ready message and start a fresh conversation. Japanese dialogue goes to standard output in UTF-8. The terminal separates textboxes with a blank line and prints diagnostics to standard error.
+
+Press Ctrl+C to detach. Run the same command again to reattach to the running game. If the game exits normally while capture is running, Shizuru waits for a new instance. An unsupported executable, multiple Japanese instances or a failed hook check stops capture with a diagnostic.
+
+Run the host tests with the project Python and the decoder fixtures with Node.js:
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+node --test tests/sen3.test.cjs
+```
+
+See [STATUS.md](STATUS.md) for validation coverage. The adapted adapter is distributed with its [MIT notice](licenses/agent-scripts-MIT.txt).

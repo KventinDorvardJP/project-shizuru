@@ -1,0 +1,57 @@
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const { decodePages, takeDisplayedPage, findHook } = require("../shizuru/sen3.js");
+
+function pointer(parts) {
+    const bytes = Buffer.concat(parts.map(part => Buffer.from(part)));
+    const utf8 = new TextDecoder("utf-8", { fatal: true });
+    function at(offset) {
+        return {
+            offset,
+            add: count => at(offset + count),
+            compare: other => offset - other.offset,
+            readU8: () => bytes.readUInt8(offset),
+            readUtf8String: length => utf8.decode(bytes.subarray(offset, offset + length)),
+        };
+    }
+    return at(0);
+}
+
+test("preserves Japanese, supplementary characters, whitespace and authored newlines", () => {
+    const address = pointer([" 日本語……", [1, 0x0e, 0, 2], "𠮷！ ", [2], "次。", [3],
+        "漢#1Rかん#字", [0x11, 0, 0, 0, 0], "。", [0]]);
+    const pages = decodePages(address);
+    assert.deepEqual(pages.map(page => page.text), [" 日本語……\n𠮷！ ", "次。", "漢字。"]);
+    assert.equal(pages[1].start.offset, pages[0].end.offset + 1);
+});
+
+test("only emits the displayed byte interval and allows a newly prepared identical line", () => {
+    const address = pointer(["同じ。", [2], "同じ。", [0]]);
+    const pages = decodePages(address);
+    assert.equal(takeDisplayedPage(pages, pages[0].start), "同じ。");
+    assert.equal(takeDisplayedPage(pages, pages[0].start), null);
+    assert.equal(takeDisplayedPage(pages, pages[0].end), null);
+    assert.equal(takeDisplayedPage(pages, pages[1].start), "同じ。");
+    assert.equal(takeDisplayedPage(pages, pages[1].start), null);
+    assert.equal(takeDisplayedPage(decodePages(address), address), "同じ。");
+});
+
+test("rejects the entire buffer for unknown controls or malformed UTF-8", () => {
+    assert.throws(() => decodePages(pointer(["先。", [2, 0x05, 0]])), /unknown control 0x05/);
+    assert.throws(() => decodePages(pointer([[0xc0, 0]])), /encoded data/);
+});
+
+test("requires a terminator within 4096 bytes, including after control arguments", () => {
+    assert.equal(decodePages(pointer(["a".repeat(4095), [0]]))[0].text.length, 4095);
+    assert.throws(() => decodePages(pointer(["a".repeat(4096), [0]])), /4096 bytes/);
+    assert.throws(() => decodePages(pointer(["a".repeat(4095), [0x11]])), /4096 bytes/);
+});
+
+test("requires exactly one signature across all executable ranges", () => {
+    const ranges = [{ base: 1, size: 50 }, { base: 2, size: 100 }];
+    assert.equal(findHook(ranges, "display", "pattern", base =>
+        base === 2 ? [{ address: 21 }] : []), 21);
+    assert.throws(() => findHook(ranges, "prepare", "pattern", () => []), /prepare.*found 0/);
+    assert.throws(() => findHook(ranges, "display", "pattern", base =>
+        [{ address: base }]), /display.*found 2/);
+});

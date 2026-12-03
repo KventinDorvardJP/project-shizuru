@@ -1,0 +1,1 @@
+frida==17.30.1 --hash=sha256:6bc870624b7abcf4d7a7d641e28e8baa3467c0c79d044d3d106dff687fe1d34d

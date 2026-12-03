@@ -10,7 +10,7 @@ Shizuru aims to integrate language-learning assistance directly into the gaming 
 
 Its three primary functions are:
 
-- Independent Frida-based text extraction.
+- Independent game-specific text extraction.
 - Direct in-game dictionary lookup through Yomitan.
 - Official English translation retrieval through an extensible translation subsystem, initially supporting Trails in the Database (TITDB).
 
@@ -32,7 +32,7 @@ kiseki-texthooker provides Japanese dialogue extraction through Agent or OCR, Yo
 
 Its contextual dialogue-matching system allows ambiguous dialogue searches to be resolved using information obtained from previous successful matches.
 
-Its experimental in-game dictionary lookup demonstrates the potential of direct dictionary interaction in games with dynamically positioned dialogue, but currently suffers from character-position mapping and multiline dialogue limitations.
+Its experimental in-game dictionary lookup is unusable for the owner in Cold Steel III because of character-position mapping and multiline dialogue limitations. External browser lookup works.
 
 ### Why a new application?
 
@@ -40,7 +40,7 @@ Both applications contain useful functionality and share substantial portions of
 
 However, their existing foundations limit further development, particularly when additional information must be obtained directly from the game.
 
-Rather than simply merging these applications, Shizuru will establish a new foundation around its own Frida-based text-hooking subsystem.
+Shizuru will establish its own game-specific capture subsystem.
 
 Proven algorithms and components from both applications should be reused or adapted where appropriate.
 
@@ -66,11 +66,7 @@ The game itself should remain the primary reading environment.
 
 ## 4. Independent text extraction
 
-Shizuru will use its own text-hooking subsystem built around Frida.
-
-The objective is to eliminate Agent as a required external runtime dependency while retaining the benefits of Frida-based instrumentation.
-
-Shizuru is not intended to replace Frida itself.
+Shizuru will own its game-specific capture path and operate independently of Agent. Frida is the initial preferred technology. Other mechanisms, including LunaHook or Textractor, may be evaluated for future games based on feasibility and licensing.
 
 Independent text hooking should provide greater control over the information extracted from supported games.
 
@@ -230,10 +226,7 @@ Game profiles should accommodate the availability or absence of optional transla
 
 ## 9. Initial game support
 
-The initial target games are:
-
-- Rewrite+
-- 英雄伝説 閃の軌跡III (Trails of Cold Steel III)
+英雄伝説 閃の軌跡III (Trails of Cold Steel III) comes first. After standalone capture, prioritize reliable in-game Yomitan lookup, then TITDB, a practical interface and reading statistics, and replacement of kiseki-texthooker. Rewrite Reader already meets the owner's current needs. Rewrite+ remains planned after Cold Steel III is useful for everyday play.
 
 These games represent the two primary use cases established by the existing applications:
 
