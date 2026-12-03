@@ -89,3 +89,34 @@ class ViewportTransform:
         if not all(map(isfinite, point)):
             raise ValueError("desktop point must be finite")
         return point
+
+    def to_native(self, x: float, y: float) -> tuple[float, float]:
+        """Convert a physical desktop point to native units without clipping."""
+        if not all(map(isfinite, (x, y))):
+            raise ValueError("desktop point must be finite")
+        left, top = self.client_origin
+        scale = self.client_size[0] / 1920
+        point = (x - left) / scale, (y - top) / scale
+        if not all(map(isfinite, point)):
+            raise ValueError("native point must be finite")
+        return point
+
+    def hit_test(self, cells: Sequence[CharacterCell], x: float, y: float) -> int | None:
+        """Return the unique cell's decoded index at a physical desktop point."""
+        if not all(map(isfinite, (x, y))):
+            raise ValueError("desktop point must be finite")
+        client_left, client_top = self.client_origin
+        width, height = self.client_size
+        if not (client_left <= x < client_left + width and client_top <= y < client_top + height):
+            return None
+
+        match = None
+        for cell in cells:
+            # Compare in desktop space so an exact projected edge stays half-open.
+            left, top = self.to_desktop(cell.left, cell.top)
+            right, bottom = self.to_desktop(cell.right, cell.bottom)
+            if left <= x < right and top <= y < bottom:
+                if match is not None:
+                    return None
+                match = cell.char_index
+        return match

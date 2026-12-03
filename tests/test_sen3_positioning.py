@@ -1,6 +1,6 @@
 import unittest
 
-from shizuru.sen3_positioning import ViewportTransform, character_cells
+from shizuru.sen3_positioning import CharacterCell, ViewportTransform, character_cells
 
 
 class Sen3PositioningTests(unittest.TestCase):
@@ -27,6 +27,8 @@ class Sen3PositioningTests(unittest.TestCase):
             self.assertEqual(full.to_client(native[-1].right, native[-1].bottom), (896.125, y + 42))
             self.assertLessEqual(native[0].top, ink_rows[line][0])
             self.assertLess(ink_rows[line][1], native[0].bottom)
+            self.assertEqual(full.to_native(540, y), (540, y))
+            self.assertEqual(full.hit_test(native, 572.375, y), indices[1])
 
             smaller = character_cells(
                 page, origin=(569, y), advances=[32.375] * 11, height=42,
@@ -43,6 +45,46 @@ class Sen3PositioningTests(unittest.TestCase):
                 self.assertAlmostEqual(right - left, 21.5833333333)
                 self.assertAlmostEqual(bottom - top, 28)
                 self.assertTrue(left <= midpoint[0] < right and top <= midpoint[1] < bottom)
+                x, native_y = window.to_native(left, top)
+                self.assertAlmostEqual(x, cell.left)
+                self.assertAlmostEqual(native_y, cell.top)
+                self.assertEqual(window.hit_test(smaller, *midpoint), cell.char_index)
+                self.assertEqual(window.hit_test(smaller, left, top), cell.char_index)
+
+    def test_desktop_hit_test_gaps_client_edges_and_overlaps(self):
+        viewport = ViewportTransform((1280, 720), (-1280, -31), full_client=True)
+        page = "字字\n次"
+        first = character_cells(page, origin=(569, 75), advances=(32.375, 32.375),
+                                height=42, char_indices=(0, 1))
+        second = character_cells(page, origin=(569, 121), advances=(32.375,),
+                                 height=42, char_indices=(3,))
+        cells = first + second
+        self.assertEqual(viewport.to_native(-1280, -31), (0, 0))
+        for point, expected in (
+            ((569, 75), 0), ((601.375, 75), 1), ((633.75, 75), None),
+            ((569, 117), None), ((569, 119), None), ((569, 121), 3),
+        ):
+            with self.subTest(point=point):
+                self.assertEqual(viewport.hit_test(cells, *viewport.to_desktop(*point)), expected)
+
+        edge_cells = (CharacterCell(0, -1, -1, 1921, 1081),)
+        self.assertEqual(viewport.hit_test(edge_cells, -1280, -31), 0)
+        for x, y in ((-1281, 0), (0, 0), (-100, -32), (-100, 689)):
+            self.assertIsNone(viewport.hit_test(edge_cells, x, y))
+
+        overlap = CharacterCell(4, 580, 80, 590, 90)
+        desktop_overlap = viewport.to_desktop(585, 85)
+        self.assertIsNone(viewport.hit_test(cells + (overlap,), *desktop_overlap))
+        self.assertIsNone(viewport.hit_test((overlap,) + cells, *desktop_overlap))
+
+    def test_inverse_and_hit_test_reject_nonfinite_desktop_points(self):
+        viewport = ViewportTransform((1280, 720), (8, 31), full_client=True)
+        for point in ((float("nan"), 0), (0, float("inf")), (float("-inf"), 0)):
+            with self.subTest(point=point):
+                with self.assertRaises(ValueError):
+                    viewport.to_native(*point)
+                with self.assertRaises(ValueError):
+                    viewport.hit_test((), *point)
 
     def test_indices_are_code_points_in_the_decoded_page(self):
         page = "𠮷字\n次"
