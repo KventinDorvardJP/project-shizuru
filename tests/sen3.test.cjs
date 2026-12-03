@@ -1,5 +1,7 @@
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
 const test = require("node:test");
+const vm = require("node:vm");
 const { decodePages, takeDisplayedPage, findHook } = require("../shizuru/sen3.js");
 
 function pointer(parts) {
@@ -46,6 +48,45 @@ test("only emits the displayed byte interval and allows a newly prepared identic
     assert.equal(takeDisplayedPage(pages, pages[1].start), "同じ。");
     assert.equal(takeDisplayedPage(pages, pages[1].start), null);
     assert.equal(takeDisplayedPage(decodePages(address), address), "同じ。");
+});
+
+test("system textbox preparation shares display timing and repeated-dialogue behavior", () => {
+    const callbacks = new Map();
+    const events = [];
+    vm.runInNewContext(fs.readFileSync(require.resolve("../shizuru/sen3.js"), "utf8"), {
+        Process: {
+            arch: "x64",
+            mainModule: { name: "ed8_3_PC_JP.exe", enumerateRanges: () => [{ base: 0, size: 1 }] },
+        },
+        Memory: {
+            scanSync: (base, size, pattern) => {
+                if (pattern.startsWith("0f b6")) return [{ address: "display" }];
+                return [{ address: pattern.endsWith("2b") ? "system" : "dialogue" }];
+            },
+        },
+        Interceptor: {
+            attach: (address, callback) => callbacks.set(address, callback),
+            flush: () => {},
+        },
+        send: event => events.push(event),
+    });
+
+    const buffer = pointer([[0x0b], "緑の説明。", [1], "二行目。", [2], "次の箱。", [0]]);
+    const nextPage = buffer.add(3 + Buffer.byteLength("緑の説明。二行目。"));
+    function fire(hook, context) {
+        callbacks.get(hook).call({ context });
+    }
+    fire("system", { r8: buffer });
+    assert.deepEqual(events.map(event => event.type), ["ready"]);
+    fire("display", { rsi: buffer.add(1) });
+    fire("display", { rsi: buffer.add(1) });
+    assert.deepEqual(events.slice(1).map(event => event.text), ["緑の説明。\n二行目。"]);
+    fire("display", { rsi: nextPage });
+    fire("dialogue", { r8: buffer });
+    fire("display", { rsi: buffer.add(1) });
+    assert.deepEqual(events.slice(1).map(event => event.text), [
+        "緑の説明。\n二行目。", "次の箱。", "緑の説明。\n二行目。",
+    ]);
 });
 
 test("rejects the entire buffer for unknown controls or malformed UTF-8", () => {

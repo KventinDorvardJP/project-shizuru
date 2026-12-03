@@ -6,6 +6,8 @@
 
 const BUFFER_LIMIT = 4096;
 const PREPARE = "e8 ?? ?? ?? ?? eb ?? ?? 8d 05 ?? ?? ?? ?? ba 00 04 00 00 ?? 8d 4c ?? 30 e8 ?? ?? ?? ?? ?? 0f";
+// Agent's first system-message site calls the same textbox preparation function.
+const SYSTEM_PREPARE = "e8 ?? ?? ?? ?? ?? 8b 7c ?? ?? 2b";
 const DISPLAY = "0f b6 0e 80 f9 20 0f 83 ?? ?? ?? ?? 0f b6 c1 48 ff c6 83 f8 16";
 
 function decodePages(address) {
@@ -101,27 +103,32 @@ function installHooks() {
     }
     const ranges = image.enumerateRanges("--x");
     const prepare = findHook(ranges, "dialogue preparation", PREPARE, Memory.scanSync);
+    const systemPrepare = findHook(ranges, "system textbox preparation", SYSTEM_PREPARE, Memory.scanSync);
     const display = findHook(ranges, "textbox display", DISPLAY, Memory.scanSync);
 
     let pages = [];
-    const preparationHook = Interceptor.attach(prepare, function () {
+    function collectPages() {
         pages = [];
         try {
             pages = decodePages(this.context.r8);
         } catch (error) {
             send({ type: "decode-error", detail: error.message });
         }
-    });
+    }
+
+    const listeners = [];
     try {
-        Interceptor.attach(display, function () {
+        listeners.push(Interceptor.attach(prepare, collectPages));
+        listeners.push(Interceptor.attach(systemPrepare, collectPages));
+        listeners.push(Interceptor.attach(display, function () {
             const text = takeDisplayedPage(pages, this.context.rsi);
             if (text !== null) {
                 send({ type: "dialogue", game: "sen3", text });
             }
-        });
+        }));
         Interceptor.flush();
     } catch (error) {
-        preparationHook.detach();
+        for (const listener of listeners) listener.detach();
         throw error;
     }
     send({ type: "ready" });
