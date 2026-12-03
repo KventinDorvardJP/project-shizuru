@@ -25,6 +25,18 @@ test("preserves Japanese, supplementary characters, whitespace and authored newl
     assert.equal(pages[1].start.offset, pages[0].end.offset + 1);
 });
 
+test("removes reported inline tags while preserving literal punctuation and identifiers", () => {
+    const address = pointer(["#K「台詞」#8K", [1], "#4K#1U次の行。#E[1]#M_2", [2],
+        "#E_2#M_2#B_0［注］[1] file_name #Key #8KHz #M_2suffix／＃K", [0]]);
+    const pages = decodePages(address);
+    assert.deepEqual(pages.map(page => page.text), [
+        "「台詞」\n次の行。",
+        "［注］[1] file_name #Key #8KHz #M_2suffix／＃K",
+    ]);
+    assert.equal(takeDisplayedPage(pages, pages[0].start), "「台詞」\n次の行。");
+    assert.equal(takeDisplayedPage(pages, pages[0].end), null);
+});
+
 test("only emits the displayed byte interval and allows a newly prepared identical line", () => {
     const address = pointer(["同じ。", [2], "同じ。", [0]]);
     const pages = decodePages(address);
