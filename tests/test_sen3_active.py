@@ -61,7 +61,7 @@ class ActivePageTests(unittest.TestCase):
         events = Queue()
         for payload in (
             {"type": "ready"}, dialogue(1), {**sample(1), "runs": sample(1)["runs"][:1]},
-            dialogue(2), {"type": "page-invalidated", "pageId": 2}, sample(2),
+            dialogue(2), {"type": "page-invalidated", "pageId": 2, "reason": "native-close"}, sample(2),
         ):
             events.put(("message", {"type": "send", "payload": payload}))
         events.put(("detached", ("process-terminated", None)))
@@ -72,6 +72,8 @@ class ActivePageTests(unittest.TestCase):
         self.assertEqual([row["state"] for row in updates], [
             "pending", "unavailable", "invalidated", "pending", "invalidated",
         ])
+        self.assertEqual(updates[-1]["reason"], "native-close")
+        self.assertEqual(updates[-1]["page_id"], 2)
         self.assertTrue(all(row["cells"] == [] for row in updates))
 
     def test_detach_invalidates_cells_and_discards_queued_geometry(self):

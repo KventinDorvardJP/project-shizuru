@@ -1,6 +1,63 @@
 "use strict";
 
-function samplePageWindow(image, sites, sample, observe, finish) {
+function installTextboxDismissal(image, invalidate) {
+    const vtable = image.base.add(0x814de8);
+    const retainsType = object => !object.isNull() && object.readPointer().equals(vtable);
+    const sites = [
+        { rva: 0x489239, bytes: [0x89, 0x83, 0xb0, 0, 0, 0], reason: "native-close",
+            writesState: context => (context.rax.toInt32() & 4) !== 0 },
+        { rva: 0x48a2a0, bytes: [0x89, 0xbb, 0xb0, 0, 0, 0], reason: "native-reset",
+            writesState: context => context.rdi.toInt32() === 0 },
+    ];
+    const parserCaller = image.base.add(0x3019c5);
+    const bodyCaller = image.base.add(0x48ca09);
+    const drawCaller = image.base.add(0x48a7ac);
+    for (const site of sites) {
+        const bytes = new Uint8Array(image.base.add(site.rva).readByteArray(site.bytes.length));
+        if (!site.bytes.every((byte, index) => bytes[index] === byte)) {
+            throw new Error("textbox lifecycle site mismatch");
+        }
+    }
+    const listeners = [];
+    try {
+        for (const site of sites) {
+            listeners.push(Interceptor.attach(image.base.add(site.rva), function () {
+                const context = this.context;
+                if (site.writesState(context)) invalidate(context.rbx, site.reason, retainsType);
+            }));
+        }
+    } catch (error) {
+        for (const listener of listeners) listener.detach();
+        throw error;
+    }
+
+    return {
+        textbox(context, page, parserQualified) {
+            // The display parser saves the body renderer's RBX at entry.
+            // Verify all three returns before reading any object fields.
+            const frame = context.rbp;
+            // Frida can replace the parser's stack return when onLeave is installed.
+            if ((!parserQualified && !frame.add(0x488).readPointer().equals(parserCaller)) ||
+                !frame.add(0x588).readPointer().equals(bodyCaller) ||
+                !frame.add(0x6b8).readPointer().equals(drawCaller)) return null;
+            const object = frame.add(0x478).readPointer();
+            if (!retainsType(object)) return null;
+            const flags = object.add(0xb0).readU32();
+            if ((flags & 5) !== 1) return null;
+            let source = object.add(0x7b8).readPointer();
+            if (source.isNull()) source = object.add(0x178);
+            const offset = object.add(0x7c8).readU64().toNumber();
+            if (!Number.isInteger(offset) || offset < 0 || offset >= 4096) return null;
+            const start = source.add(offset);
+            return start.compare(page.start) >= 0 && start.compare(page.end) < 0 ? object : null;
+        },
+        detach() {
+            for (const listener of listeners) listener.detach();
+        },
+    };
+}
+
+function samplePageWindow(image, sites, sample, bind, observe, finish) {
     // The observed body caller enters this parser synchronously. At its first
     // display callback RSI is the source cursor after applying the page offset.
     const frames = new Map();
@@ -28,10 +85,10 @@ function samplePageWindow(image, sites, sample, observe, finish) {
                 else frames.delete(this.threadId);
                 const frame = this.frame;
                 if (!frame?.matches || frame.runs.length !== sample.lines.length) return;
-                if (candidate && JSON.stringify(candidate) !== JSON.stringify(frame.runs)) {
+                if (candidate && JSON.stringify(candidate.runs) !== JSON.stringify(frame.runs)) {
                     stop("matching page drawn with conflicting geometry");
-                } else {
-                    candidate = frame.runs;
+                } else if (!candidate?.bound) {
+                    candidate = { runs: frame.runs, bound: frame.bound };
                 }
             },
         }));
@@ -47,11 +104,13 @@ function samplePageWindow(image, sites, sample, observe, finish) {
                 cleanup();
                 finish(error, candidate, visits);
             });
-        observe((threadId, cursor) => {
+        observe((threadId, context) => {
             const frame = frames.get(threadId);
             if (frame && !frame.seenCursor) {
                 frame.seenCursor = true;
-                frame.matches = cursor.equals(sample.start);
+                frame.bound = bind(sample, context, true);
+                frame.matches = sample.geometry && context.rsi.equals(sample.page.start) &&
+                    (frame.bound || !sample.textbox);
             }
         });
         return stop;
@@ -66,7 +125,9 @@ function samplePageWindow(image, sites, sample, observe, finish) {
 }
 
 function createActiveSampler(image) {
+    let active = null;
     let sites;
+    let dismissal;
     let setupError;
     try {
         sites = nativeRunSites(image);
@@ -74,6 +135,10 @@ function createActiveSampler(image) {
             throw new Error("dialogue parser site mismatch");
         }
         sites.parserCaller = image.base.add(0x3019c5);
+        dismissal = installTextboxDismissal(image, (object, reason, retainsType) => {
+            if (!active?.textbox?.equals(object)) return;
+            if (retainsType(object)) clear(reason);
+        });
     } catch (error) {
         setupError = error.message;
     }
@@ -81,7 +146,6 @@ function createActiveSampler(image) {
     // Allow ordinary reveal to finish, using a finite number of short windows
     // with no native watcher between them.
     const retryDelays = [0, 300, 700, 1400, 2300];
-    let active = null;
     let observeCursor = null;
 
     function retire() {
@@ -94,23 +158,43 @@ function createActiveSampler(image) {
         return previous;
     }
 
-    function report(pageId, error, runs = [], visits = 0) {
-        send({ type: "page-runs", pageId, error, runs, visits });
+    function report(pageId, error, runs = [], visits = 0, dismissalBound = false) {
+        send({ type: "page-runs", pageId, error, runs, visits, dismissalBound });
+    }
+
+    function clear(reason) {
+        const previous = retire();
+        if (previous) send({ type: "page-invalidated", pageId: previous.id, reason });
+    }
+
+    function bind(sample, context, parserQualified = false) {
+        const { rsi } = context;
+        if (rsi.compare(sample.page.start) < 0 || rsi.compare(sample.page.end) >= 0) return false;
+        try {
+            const object = dismissal.textbox(context, sample.page, parserQualified);
+            if (!object) return false;
+            sample.textbox ??= object;
+            return sample.textbox.equals(object);
+        } catch (_) {
+            // Unqualified frames cannot establish a lifecycle binding.
+            return false;
+        }
     }
 
     function schedule(sample, attempt) {
         sample.timer = setTimeout(() => {
             if (active !== sample) return;
-            sample.stop = samplePageWindow(image, sites, sample, handler => { observeCursor = handler; },
-                (error, runs, visits) => {
+            sample.stop = samplePageWindow(image, sites, sample, bind, handler => { observeCursor = handler; },
+                (error, candidate, visits) => {
                     if (active !== sample) return;
                     sample.stop = null;
                     sample.visits += visits;
-                    if (error || runs) {
-                        report(sample.id, error, error ? [] : runs, sample.visits);
+                    if (!sample.geometry && (sample.textbox || error)) return;
+                    if (error || candidate) {
+                        report(sample.id, error, error ? [] : candidate.runs, sample.visits, candidate?.bound);
                     } else if (attempt + 1 < retryDelays.length) {
                         schedule(sample, attempt + 1);
-                    } else {
+                    } else if (sample.geometry) {
                         report(sample.id, "no complete corresponding body draw", [], sample.visits);
                     }
                 });
@@ -118,21 +202,29 @@ function createActiveSampler(image) {
     }
 
     return {
-        observeCursor(threadId, cursor) {
-            observeCursor?.(threadId, cursor);
+        observeCursor(threadId, context) {
+            observeCursor?.(threadId, context);
         },
-        clear() {
-            const previous = retire();
-            if (previous) send({ type: "page-invalidated", pageId: previous.id });
+        clear,
+        detach() {
+            retire();
+            dismissal?.detach();
         },
-        showPage(id, page) {
+        showPage(id, page, context) {
             retire();
             const lines = page.text.split("\n");
-            active = { id, start: page.start, lines, visits: 0 };
-            if (setupError || !page.ordinary || lines.length > 128 ||
-                lines.includes("") || new Set(lines).size !== lines.length) {
-                report(id, setupError || "unsupported or ambiguous decoded lines");
+            if (setupError) {
+                active = { id };
+                report(id, setupError);
                 return;
+            }
+            const geometry = page.ordinary && lines.length <= 128 &&
+                !lines.includes("") && new Set(lines).size === lines.length;
+            active = { id, page, lines, visits: 0, geometry };
+            bind(active, context);
+            if (!geometry) {
+                report(id, "unsupported or ambiguous decoded lines");
+                if (active.textbox) return;
             }
             schedule(active, 0);
         },

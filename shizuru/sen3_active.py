@@ -28,9 +28,9 @@ class ActivePageDiagnostics:
             "cells": [asdict(cell) for cell in cells], **detail,
         }, ensure_ascii=False, allow_nan=False))
 
-    def clear(self):
+    def clear(self, reason=None):
         if self.page_id is not None:
-            self.publish("invalidated")
+            self.publish("invalidated", **({"reason": reason} if reason else {}))
             self.page_id = None
             self.text = None
 
@@ -50,7 +50,7 @@ class ActivePageDiagnostics:
         if page_id != self.page_id:
             return
         if kind == "page-invalidated":
-            self.clear()
+            self.clear(payload.get("reason"))
         elif kind == "page-runs":
             error = payload.get("error")
             visits = payload.get("visits")
@@ -60,6 +60,7 @@ class ActivePageDiagnostics:
                 except (KeyError, TypeError, ValueError, OverflowError) as mapping_error:
                     error = str(mapping_error)
                 else:
-                    self.publish("sampled", cells, visits=visits)
+                    self.publish("sampled", cells, visits=visits,
+                                 dismissal_bound=payload.get("dismissalBound") is True)
                     return
             self.publish("unavailable", detail=error, visits=visits)

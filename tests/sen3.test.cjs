@@ -172,8 +172,25 @@ function activeCapture({ runSite = "movss" } = {}) {
     const events = [];
     let nextTimer = 0;
     function instruction(offset) {
-        return { offset, equals: other => offset === other.offset };
+        return {
+            offset, equals: other => offset === other.offset,
+            readByteArray: () => Uint8Array.from([0x89, offset === 0x489239 ? 0x83 : 0xbb, 0xb0, 0, 0, 0]).buffer,
+        };
     }
+    let sourceCursor;
+    function textbox(identity, type = 0x814de8) {
+        return {
+            identity, equals: other => identity === other.identity,
+            isNull: () => false,
+            readPointer: () => instruction(type),
+            add: offset => ({
+                readU32: () => 1,
+                readPointer: () => ({ ...sourceCursor, isNull: () => false }),
+                readU64: () => ({ compare: () => -1, toNumber: () => 0 }),
+            }),
+        };
+    }
+    const activeTextbox = textbox(1);
     const source = ["sen3_sample", "sen3_active", "sen3"].map(name =>
         fs.readFileSync(require.resolve("../shizuru/" + name + ".js"), "utf8")).join("\n");
     vm.runInNewContext(source + "\nreadFixedRun = (context, text) => ({text, x: context.x});", {
@@ -205,8 +222,15 @@ function activeCapture({ runSite = "movss" } = {}) {
         send: event => events.push(JSON.parse(JSON.stringify(event))),
     });
 
-    function display(rsi, threadId = 1) {
-        callbacks.get("display").call({ context: { rsi }, threadId });
+    function display(rsi, threadId = 1, body = true) {
+        sourceCursor = rsi;
+        const pointers = new Map([
+            [0x488, instruction(callbacks.has(parser) ? 0 : 0x3019c5)],
+            [0x588, instruction(body ? 0x48ca09 : 0)],
+            [0x6b8, instruction(0x48a7ac)], [0x478, activeTextbox],
+        ]);
+        const rbp = { add: offset => ({ readPointer: () => pointers.get(offset) }) };
+        callbacks.get("display").call({ context: { rsi, rbp }, threadId });
     }
     function render(text, { x = 40, threadId = 1, eligible = true } = {}) {
         callbacks.get(draw)?.call({ threadId, context: {
@@ -219,11 +243,11 @@ function activeCapture({ runSite = "movss" } = {}) {
             rdi: { readUtf8String: () => text },
         } });
     }
-    function parse(cursor, renders, { caller = 0x3019c5, threadId = 1 } = {}) {
+    function parse(cursor, renders, { caller = 0x3019c5, threadId = 1, body = true } = {}) {
         const callback = callbacks.get(parser);
         const invocation = { threadId, returnAddress: instruction(caller) };
         callback?.onEnter.call(invocation);
-        display(cursor, threadId);
+        display(cursor, threadId, body);
         renders();
         callback?.onLeave.call(invocation);
     }
@@ -236,6 +260,12 @@ function activeCapture({ runSite = "movss" } = {}) {
     return {
         events, timers, callbacks, display, render, parse, tick,
         prepare: r8 => callbacks.get("prepare").call({ context: { r8 } }),
+        dismiss(site, { object = activeTextbox, value = 4 } = {}) {
+            callbacks.get(site).call({ context: {
+                rbx: object, rax: { toInt32: () => value }, rdi: { toInt32: () => value },
+            } });
+        },
+        textbox,
     };
 }
 
@@ -244,7 +274,7 @@ test("active sampling requires the page start, caller and thread in one parser i
     const page = pointer(["#k𠮷", [1], "次", [0]]);
     const body = () => { capture.render("𠮷"); capture.render("次"); };
     capture.prepare(page);
-    capture.display(page);
+    capture.display(page, 1, false);
     assert.equal(capture.tick(), 0);
     capture.parse(page.add(1), body); // Same text, different effective cursor.
     capture.parse(page, body, { caller: 0x30182a });
@@ -262,11 +292,11 @@ test("active sampling requires the page start, caller and thread in one parser i
     });
     assert.equal(capture.tick(), 400);
     assert.deepEqual(capture.events.at(-1), {
-        type: "page-runs", pageId: 1, error: null, visits: 14,
+        type: "page-runs", pageId: 1, error: null, visits: 14, dismissalBound: true,
         runs: [{ text: "𠮷", x: 40 }, { text: "次", x: 40 }],
     });
     assert.equal(capture.events.filter(event => event.type === "dialogue").length, 1);
-    assert.equal(capture.callbacks.size, 3);
+    assert.equal(capture.callbacks.size, 5);
     assert.equal(capture.timers.size, 0);
 });
 
@@ -311,7 +341,7 @@ test("conflicting complete draws fail without stopping later text capture", () =
     assert.match(capture.events.at(-1).error, /conflicting geometry/);
     assert.deepEqual(capture.events.at(-1).runs, []);
     assert.equal(capture.timers.size, 0);
-    assert.equal(capture.callbacks.size, 3);
+    assert.equal(capture.callbacks.size, 5);
     capture.prepare(page);
     capture.display(page);
     assert.equal(capture.events.at(-1).text, "一\n二");
@@ -329,11 +359,56 @@ test("sampling exhausts a bounded budget and an unsupported setup preserves text
     assert.match(capture.events.at(-1).error, /no complete/);
     assert.equal(capture.events.at(-1).visits, 640);
     assert.equal(capture.timers.size, 0);
-    assert.equal(capture.callbacks.size, 3);
+    assert.equal(capture.callbacks.size, 5);
 
     const unavailable = activeCapture({ runSite: "nop" });
     unavailable.prepare(page);
     unavailable.display(page);
     assert.deepEqual(unavailable.events.map(event => event.type), ["ready", "dialogue", "page-runs"]);
     assert.match(unavailable.events.at(-1).error, /run site mismatch/);
+});
+
+test("only the bound instance can dismiss a page, and reopen samples a new occurrence", () => {
+    const capture = activeCapture();
+    const page = pointer(["一", [1], "二", [0]]);
+    const render = () => { capture.render("一"); capture.render("二"); };
+    capture.prepare(page);
+    capture.display(page);
+    capture.tick();
+    capture.parse(page, render);
+    const stale = [...capture.timers.values()][0].callback;
+    capture.dismiss(0x489239, { object: capture.textbox(2) });
+    capture.dismiss(0x489239, { object: capture.textbox(1, 0x123) });
+    capture.dismiss(0x489239, { value: 0 });
+    assert.equal(capture.events.at(-1).type, "dialogue");
+    capture.dismiss(0x489239);
+    stale();
+    capture.dismiss(0x48a2a0, { value: 0 });
+    assert.deepEqual(capture.events.at(-1), { type: "page-invalidated", pageId: 1, reason: "native-close" });
+    assert.equal(capture.events.filter(event => event.type === "page-runs").length, 0);
+    assert.equal(capture.timers.size, 0);
+
+    capture.prepare(page);
+    capture.display(page);
+    capture.tick();
+    capture.parse(page, render);
+    capture.tick();
+    assert.equal(capture.events.at(-1).pageId, 2);
+    assert.equal(capture.events.at(-1).runs.length, 2);
+    capture.dismiss(0x48a2a0, { value: 0 });
+    assert.deepEqual(capture.events.at(-1), { type: "page-invalidated", pageId: 2, reason: "native-reset" });
+});
+
+test("geometry remains diagnostic when the textbox instance cannot be bound", () => {
+    const capture = activeCapture();
+    const page = pointer(["一", [1], "二", [0]]);
+    capture.prepare(page);
+    capture.display(page, 1, false);
+    capture.tick();
+    capture.parse(page, () => { capture.render("一"); capture.render("二"); }, { body: false });
+    capture.tick();
+    assert.equal(capture.events.at(-1).runs.length, 2);
+    assert.equal(capture.events.at(-1).dismissalBound, false);
+    capture.dismiss(0x489239);
+    assert.equal(capture.events.at(-1).type, "page-runs");
 });

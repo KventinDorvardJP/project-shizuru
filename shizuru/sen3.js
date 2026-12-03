@@ -133,16 +133,17 @@ function installHooks() {
         listeners.push(Interceptor.attach(systemPrepare, collectPages));
         listeners.push(Interceptor.attach(display, function () {
             const cursor = this.context.rsi;
-            positioning?.observeCursor(this.threadId, cursor);
+            positioning?.observeCursor(this.threadId, this.context);
             const page = takeDisplayedPage(pages, cursor);
             if (page !== null) {
                 const id = ++pageId;
                 send({ type: "dialogue", game: "sen3", text: page.text, pageId: id });
-                positioning?.showPage(id, page);
+                positioning?.showPage(id, page, this.context);
             }
         }));
         Interceptor.flush();
     } catch (error) {
+        positioning?.detach();
         for (const listener of listeners) listener.detach();
         throw error;
     }
