@@ -113,3 +113,51 @@ test("requires exactly one signature across all executable ranges", () => {
     assert.throws(() => findHook(ranges, "display", "pattern", base =>
         [{ address: base }]), /display.*found 2/);
 });
+
+test("native sampler requires an ordered page and rejects conflicting repeats", () => {
+    function sample(draws) {
+        let visit;
+        let expire;
+        let detached = 0;
+        const events = [];
+        const source = fs.readFileSync(require.resolve("../shizuru/sen3_sample.js"), "utf8");
+        vm.runInNewContext(source + `
+            readFixedRun = (context, text) => ({text, x: context.x});
+            sampleRuns(["一", "二"]);
+        `, {
+            Process: { arch: "x64", mainModule: { name: "ed8_3_PC_JP.exe", base: { add: n => n } } },
+            Instruction: { parse: () => ({ mnemonic: "movss" }) },
+            Interceptor: {
+                attach: (_, callback) => {
+                    visit = callback;
+                    return { detach: () => detached++ };
+                },
+            },
+            setTimeout: (callback, ms) => {
+                assert.equal(ms, 400);
+                expire = callback;
+            },
+            clearTimeout: () => {},
+            send: event => events.push(JSON.parse(JSON.stringify(event))),
+        });
+        for (const [text, x, eligible = true] of draws) {
+            visit.call({ context: {
+                x,
+                r11: {
+                    readPointer: () => ({ equals: () => eligible }),
+                    add: () => ({ readPointer: () => ({ equals: () => true }) }),
+                },
+                rbx: { toInt32: () => 3 },
+                rdi: { readUtf8String: () => text },
+            } });
+        }
+        expire();
+        assert.equal(detached, 1);
+        assert.equal(events.length, 1);
+        return events[0];
+    }
+    assert.deepEqual(sample([["一", 1], ["別", 1], ["二", 1]]).runs, []);
+    assert.equal(sample([["一", 1], ["別", 1, false], ["二", 1]]).runs.length, 2);
+    assert.match(sample([["一", 1], ["二", 1], ["一", 2]]).error, /conflicting geometry/);
+    assert.equal(sample(Array.from({ length: 129 }, () => ["別", 1])).visits, 128);
+});

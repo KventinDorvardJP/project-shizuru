@@ -6,7 +6,7 @@ Last updated 2026-12-03
 
 - **Stage.** The owner accepted Phase 1A for the tested Japanese CS3 build and dialogue cases on `b14ee56`, including the corrected control samples. [Issue #2 acceptance](https://github.com/KventinDorvardJP/project-shizuru/issues/2#issuecomment-7373376895)
 - **Application.** The prototype targets Japanese Steam Cold Steel III (app 991270, build 16668702, x64 executable v1.0.7) with x64 CPython 3.12 and Frida 17.30.1. See [setup and usage](README.md#building-and-running). Rewrite Reader and kiseki-texthooker remain working fallbacks.
-- **Native positioning.** Jessica’s three-line CS3 textbox passed the 1920 × 1080 screen check (33/33 characters) and the 1280 × 720 windowed desktop check (9/9 sampled characters). The windowed run needed a 2/3 scale on both axes plus the physical client origin. The native x origin moved, while font size, advances and line spacing matched the first run. [Issue #3](https://github.com/KventinDorvardJP/project-shizuru/issues/3) is open for owner review. [Measurements and scope](docs/investigations/cs3-native-character-positioning.md)
+- **Native positioning.** Jessica’s three-line CS3 textbox passed the 1920 × 1080 screen check (33/33 characters) and the 1280 × 720 windowed desktop check (9/9 sampled characters). The windowed run needed a 2/3 scale on both axes plus the physical client origin. The native x origin moved, while font size, advances and line spacing matched the first run. The owner accepted and closed [issue #3](https://github.com/KventinDorvardJP/project-shizuru/issues/3). [Measurements and scope](docs/investigations/cs3-native-character-positioning.md)
 - **Next milestone.** Prioritize usable in-game Yomitan lookup in Cold Steel III, then TITDB, a practical interface and statistics, and replacement of kiseki-texthooker. Rewrite+ and multi-game validation are deferred until Cold Steel III is useful for everyday play.
 
 ## Completed
@@ -35,9 +35,11 @@ The decoder now removes the reported inline forms using narrower patterns than A
 - On the approved Japanese build, the pinned Agent script's first system-message signature matched once in executable memory at RVA `0x3d96e1`. That site and ordinary preparation at `0x3e0408` both call `0x345ff0` and take the text pointer in `r8`. Shizuru now uses both sites to prepare pages and still emits them through the existing display hook.
 - Windows logged a game crash during a diagnostic session, with exception `0xc0000409`. The cause is unconfirmed. After relaunch, the corrected console attached with its three production hooks and captured the green toy narration once while paused. Both lines and the authored newline matched the owner's report.
 
-## Pending
+## Native positioning checkpoint
 
-- The first [issue #4](https://github.com/KventinDorvardJP/project-shizuru/issues/4) checkpoint removes the observed lowercase `#k` and adds offline character cells and a physical coordinate transform for a known full-client 16:9 viewport. Fixtures replay the measured 1080p and 720p geometry. Capture continues through the existing hooks.
-- The proposed next implementation step, pending authorization, is to feed sampled fixed-advance runs from one known ordinary page into the helper using explicit decoded code-point indices, then check alignment across one automatic visual wrap. Run identity across arbitrary pages, progressive reveal, letterboxing and changed DPI remain open.
+- The first [issue #4](https://github.com/KventinDorvardJP/project-shizuru/issues/4) checkpoint removes the observed lowercase `#k` and adds offline character cells and a physical coordinate transform for a known full-client 16:9 viewport.
+- The second checkpoint adds an opt-in one-shot sampler. On the hash-qualified build, it returned 33 cells from Jessica’s fully revealed textbox, with native line origins (569, 75), (569, 121), and (569, 167), advance 32.375, and height 42. Indices 11 and 23 were authored newlines and received no cells. The sample reached its 128-visit limit, exited, and the game was still responding. This run used native geometry without a new screen capture. [Run instructions](README.md#one-shot-native-positioning-diagnostic)
+- Nine Node tests and twelve Python tests passed, covering the existing capture regressions, ordered-run sampling, rejection of incomplete or conflicting geometry, code-point alignment, and sampler cleanup.
+- The diagnostic uses the operator-supplied page and one exact, ordered sequence of eligible body draws. General page identity, automatic wrapping, variable advances, progressive reveal, letterboxing, and changed DPI remain open.
 
 See [ROADMAP.md](ROADMAP.md) for milestones and [ARCHITECTURE.md](ARCHITECTURE.md) for decisions and open technical questions.

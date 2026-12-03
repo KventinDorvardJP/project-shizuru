@@ -85,3 +85,13 @@ node --test tests/sen3.test.cjs
 ```
 
 See [STATUS.md](STATUS.md) for validation coverage. The adapted adapter is distributed with its [MIT notice](licenses/agent-scripts-MIT.txt).
+
+### One-shot native positioning diagnostic
+
+On the supported build, fully reveal Jessica’s first textbox at the 4/23 field exercise camp and leave it visible. Save its exact decoded text locally as UTF-8 with one authored line per row. You can capture the text with the usual Shizuru command, then detach with Ctrl+C before taking the sample.
+
+```powershell
+.\.venv\Scripts\python.exe -m shizuru.sen3_sample .local\page.txt
+```
+
+The diagnostic writes one JSON result containing native rectangles indexed by zero-based Unicode code point in the supplied page. Authored newlines have no cells. It requires distinct lines and exact full-line matches from consecutive body draws in page order. Sampling stops after 128 visits or 400 ms and detaches. The diagnostic is scoped to a fully revealed ordinary textbox with one fixed-advance run per authored line.
