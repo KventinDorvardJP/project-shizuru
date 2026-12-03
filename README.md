@@ -86,6 +86,16 @@ node --test tests/sen3.test.cjs
 
 See [STATUS.md](STATUS.md) for validation coverage. The adapted adapter is distributed with its [MIT notice](licenses/agent-scripts-MIT.txt).
 
+### Automatic native positioning diagnostic
+
+Run this on the same supported Japanese build and start a fresh conversation after the ready message. At the 4/23 field exercise camp, fully reveal Jessica’s first textbox and hold it for about seven seconds. Advance to the second page, then repeat the conversation to see separate page IDs for the identical first page.
+
+```powershell
+.\.venv\Scripts\python.exe -m shizuru --native-positioning
+```
+
+The capture command still writes dialogue to stdout. Stderr includes JSON lines with a session ID, page ID, decoded text, state, and any native cells. Indices are zero-based Unicode code points. Authored newlines have no cells. Keep each sampled result tied to its session and page ID, and discard it when that page is invalidated or capture ends. Visibility is unverified and a result can outlive the on-screen textbox. The diagnostic covers ordinary, fully revealed, fixed-advance body draws with one run per authored line. See [the live checks and limits](docs/investigations/cs3-native-character-positioning.md#automatic-association-issue-5).
+
 ### One-shot native positioning diagnostic
 
 On the supported build, fully reveal Jessica’s first textbox at the 4/23 field exercise camp and leave it visible. Save its exact decoded text locally as UTF-8 with one authored line per row. You can capture the text with the usual Shizuru command, then detach with Ctrl+C before taking the sample.

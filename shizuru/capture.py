@@ -2,6 +2,7 @@ import hashlib
 import sys
 from pathlib import Path
 from queue import Empty, Queue
+from threading import Event
 from time import monotonic, sleep
 
 
@@ -38,7 +39,7 @@ def verify_image(path, adapter):
                            f"Expected {adapter.IMAGE_SHA256}.")
 
 
-def receive(events, game_id):
+def receive(events, game_id, diagnostics=None, detached=None):
     deadline = monotonic() + 10
     ready = False
     while True:
@@ -53,6 +54,9 @@ def receive(events, game_id):
         except Empty:
             continue
 
+        ended = kind == "detached" or (detached is not None and detached.is_set())
+        if diagnostics is not None and ended:
+            diagnostics.clear()
         if kind == "detached":
             reason, crash = value
             if reason == "process-terminated" and crash is None:
@@ -72,6 +76,8 @@ def receive(events, game_id):
         payload = value.get("payload")
         if not isinstance(payload, dict):
             continue
+        if ready and diagnostics is not None and not ended:
+            diagnostics.handle(payload)
         if payload.get("type") == "ready" and not ready:
             ready = True
             status(f"{game_id}: ready. Open a fresh conversation. Ctrl+C detaches.")
@@ -83,16 +89,22 @@ def receive(events, game_id):
                 print(text, end="\n\n", flush=True)
 
 
-def capture_session(frida, device, process, adapter, source):
+def capture_session(frida, device, process, adapter, source, diagnostics=None):
     path = image_path(process, adapter)
     verify_image(path, adapter)
     events = Queue()
+    detached = Event()
     session = None
     script = None
+
+    def on_detached(reason, crash):
+        detached.set()
+        events.put(("detached", (reason, crash)))
+
     try:
         status(f"Attaching to {adapter.IMAGE_NAME} (PID {process.pid}).")
         session = device.attach(process.pid)
-        session.on("detached", lambda reason, crash: events.put(("detached", (reason, crash))))
+        session.on("detached", on_detached)
         # Recheck the process after attach in case it exited during fingerprinting.
         current = select_target(device.enumerate_processes(scope="full"), adapter)
         if current is None or current.pid != process.pid:
@@ -103,28 +115,33 @@ def capture_session(frida, device, process, adapter, source):
         script = session.create_script(source, name=adapter.GAME_ID, runtime="qjs")
         script.on("message", lambda message, data: events.put(("message", message)))
         script.load()
-        receive(events, adapter.GAME_ID)
+        receive(events, adapter.GAME_ID, diagnostics, detached)
     except frida.ProcessNotFoundError:
         status("Game exited during attachment.")
     except frida.InvalidOperationError as error:
         if session is None or not session.is_detached:
             raise CaptureError(f"Instrumentation setup failure: {error}") from error
         # A detach during script creation/load may be reported through both APIs.
-        receive(events, adapter.GAME_ID)
+        receive(events, adapter.GAME_ID, diagnostics, detached)
     finally:
         try:
-            if script is not None:
-                try:
-                    script.unload()
-                except frida.InvalidOperationError:
-                    pass  # The script can already be destroyed after a target exit.
+            if diagnostics is not None:
+                diagnostics.clear()
         finally:
-            if session is not None:
-                session.detach()
+            try:
+                if script is not None:
+                    try:
+                        script.unload()
+                    except frida.InvalidOperationError:
+                        pass  # The script can already be destroyed after a target exit.
+            finally:
+                if session is not None:
+                    session.detach()
 
 
-def run_capture(frida, adapter):
-    source = adapter.SCRIPT.read_text(encoding="utf-8")
+def run_capture(frida, adapter, *, source=None, diagnostics_factory=None):
+    if source is None:
+        source = adapter.SCRIPT.read_text(encoding="utf-8")
     device = frida.get_local_device()
     waiting = False
     while True:
@@ -136,5 +153,6 @@ def run_capture(frida, adapter):
             sleep(1)
             continue
         waiting = False
-        capture_session(frida, device, target, adapter, source)
+        diagnostics = diagnostics_factory() if diagnostics_factory is not None else None
+        capture_session(frida, device, target, adapter, source, diagnostics)
         sleep(1)

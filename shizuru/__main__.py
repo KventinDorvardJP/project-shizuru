@@ -4,11 +4,14 @@ import sys
 
 from . import sen3
 from .capture import CaptureError, run_capture
+from .sen3_active import ActivePageDiagnostics, positioning_source
 
 
 def main():
     parser = argparse.ArgumentParser(description="Capture Japanese Cold Steel III dialogue.")
-    parser.parse_args()
+    parser.add_argument("--native-positioning", action="store_true",
+                        help="write experimental active-page geometry as JSON on stderr")
+    args = parser.parse_args()
     if sys.platform != "win32" or sys.version_info[:2] != (3, 12) or struct.calcsize("P") != 8:
         parser.exit(1, "Shizuru requires Windows and x64 CPython 3.12.\n")
 
@@ -24,7 +27,10 @@ def main():
         parser.exit(1, "Shizuru requires frida==17.30.1. Install requirements.txt.\n")
 
     try:
-        run_capture(frida, sen3)
+        if args.native_positioning:
+            run_capture(frida, sen3, source=positioning_source(), diagnostics_factory=ActivePageDiagnostics)
+        else:
+            run_capture(frida, sen3)
     except KeyboardInterrupt:
         print("Capture stopped.", file=sys.stderr)
     except (

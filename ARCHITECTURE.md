@@ -85,18 +85,9 @@ The organization, loading mechanism and build requirements of instrumentation sc
 
 ### 3.4. Frontend
 
-Status: Undecided
+Status: Established initial Cold Steel III direction, pending integration validation
 
-Potential approaches include:
-
-- Electron.
-- Tauri.
-- Reuse of existing web-based interface components.
-- Other suitable desktop interface technologies.
-
-Frontend selection should consider compatibility with Yomitan, external overlays, Windows integration and existing implementations.
-
-The frontend should not be selected solely because of its compatibility with a preferred backend language.
+Retain the Python/Frida capture backend for the initial lookup implementation. Pursue Electron with the existing native presenter and Yomitan integration, subject to dependency and license verification and live tests. Kiseki-texthooker renders Electron content offscreen and uses Rewrite Reader’s click-through Win32 layered presenter. Adapt existing code under a separate implementation assignment. Backend selection for the long term remains undecided. [Issue #5](https://github.com/KventinDorvardJP/project-shizuru/issues/5)
 
 ### 3.5. Target platform
 
@@ -259,6 +250,8 @@ The appropriate event identity, aggregation and duplicate-handling mechanisms mu
 
 No universal deduplication algorithm is established at this stage.
 
+Cold Steel III numbers decoded page occurrences within each attachment. The existing display hook emits each prepared page once on the first matching source cursor. A later preparation can emit the same text again with a new ID. The optional positioning diagnostic tracks geometry separately and clears the prior snapshot on a new preparation, a displayed replacement or session termination. This identity tracks captured pages. Screen visibility remains unverified.
+
 ## 7. Screen-position mapping and overlay
 
 ### 7.1. Responsibilities
@@ -286,9 +279,7 @@ Potential sources include:
 - Dialogue box geometry.
 - Coordinate transformations.
 
-The feasibility of obtaining reliable character-position information has not yet been established for either initial target game.
-
-Native glyph coordinates should not be assumed to correspond directly to Japanese character indices without investigation.
+Cold Steel III has a verified native layout for Jessica’s ordinary authored multiline textbox. The automatic diagnostic ties a bounded sample to the effective source cursor of the captured page within one parser invocation, then checks the ordered body runs and fixed metrics. Character cells use decoded Unicode code-point indices. Visibility, other layout cases and interactive readiness remain open. See [the positioning evidence](docs/investigations/cs3-native-character-positioning.md).
 
 ### 7.3. Alternative positioning methods
 
@@ -333,9 +324,11 @@ The application is responsible for providing the appropriate Japanese text, inte
 
 The positioning subsystem and dictionary integration should remain logically distinct.
 
-The exact embedding method, runtime environment and communication mechanism are undecided.
+For initial Cold Steel III lookup, replace OCR-dependent selection geometry with native cells. Keep decoded Unicode code-point indices inside Shizuru and convert to UTF-16 offsets at the JavaScript/DOM boundary. The existing Yomitan bridge's `lookupGlyph` uses text, a UTF-16 offset and a box, an invisible DOM range and GSM’s lookup point. Verify that these contracts work with the initial frontend. The exact embedding and communication mechanism remain open.
 
-Existing Yomitan compatibility must be considered during frontend technology selection.
+Hold Shift by default to activate lookup. Left and Right move the selected character in reading order. Release Shift or lose game focus to stop lookup input and dismiss lookup. With a dictionary popup visible, Up and Down scroll it without changing the selected character or relying on cursor placement. Support key repeat for scrolling where practical. With no visible popup, Up and Down do not scroll. Verify that controls avoid unintended gameplay input where feasible. Keep modifier configuration a candidate and defer native mouse unlocking.
+
+The existing kiseki-texthooker keyboard pointer keeps the Windows cursor locked, polls arrow edges with `GetAsyncKeyState`, steps by text offset and draws a selection ring. In the owner-supplied review, key events could reach the game, short taps could be missed, modifier state depended on cursor polling, and cursor lock could interfere with wheel scrolling. These cases need live integration checks. [Issue #5 keyboard requirements](https://github.com/KventinDorvardJP/project-shizuru/issues/5#issuecomment-7380626526)
 
 Shizuru should not replace Yomitan with a custom dictionary system merely to simplify integration or collect vocabulary statistics.
 
@@ -583,7 +576,7 @@ The following decisions remain open:
 | Native character-position extraction | Preferred where feasible |
 | Coordinate representation | Requires rendering investigation |
 | Native script identifier extraction | Investigate for Cold Steel III |
-| Frontend framework | Evaluate Electron, Tauri and alternatives |
+| Frontend validation | Verify Electron, the native presenter and Yomitan together for initial Cold Steel III lookup |
 | Yomitan integration method | Evaluate existing implementations |
 | Translation provider interface | Derive from actual provider requirements |
 | Persistent storage | Undecided |

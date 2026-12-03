@@ -53,6 +53,45 @@ def character_cells(
     return tuple(cells)
 
 
+def page_lines(page):
+    lines = page.split("\n")
+    if len(lines) > 128 or len(set(lines)) != len(lines) or any(
+        not line or len(line.encode("utf-8")) > 96
+        or any(category(char) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for char in line)
+        for line in lines
+    ):
+        raise ValueError("expected distinct nonempty decoded lines of at most 96 UTF-8 bytes")
+    return lines
+
+
+def map_page(page, runs):
+    lines = page_lines(page)
+    by_text = {run["text"]: run for run in runs}
+    if len(by_text) != len(runs) or set(by_text) != set(lines):
+        raise ValueError("expected exactly one sampled geometry for every page line")
+
+    cells = []
+    offset = 0
+    previous = None
+    for line in lines:
+        run = by_text[line]
+        advances = run["advances"]
+        if len(advances) != len(line) or any(width != advances[0] for width in advances):
+            raise ValueError("expected one fixed advance per decoded code point")
+        if previous is not None and (
+            run["x"] != previous["x"] or run["y"] < previous["y"] + previous["height"]
+            or run["height"] != previous["height"] or advances[0] != previous["advances"][0]
+        ):
+            raise ValueError("sampled lines do not form one ordered fixed-advance textbox")
+        cells.extend(character_cells(
+            page, origin=(run["x"], run["y"]), advances=advances, height=run["height"],
+            char_indices=range(offset, offset + len(line)),
+        ))
+        offset += len(line) + 1  # Skip the authored newline.
+        previous = run
+    return tuple(cells)
+
+
 @dataclass(frozen=True)
 class ViewportTransform:
     """Map native points using caller-verified full-client 16:9 physical geometry.

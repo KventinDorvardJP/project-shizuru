@@ -1,0 +1,65 @@
+"""Host diagnostics for bounded native positioning during CS3 capture."""
+
+import json
+from dataclasses import asdict
+from uuid import uuid4
+
+from . import sen3
+from .capture import status
+from .sen3_positioning import map_page
+
+
+def positioning_source():
+    scripts = (sen3.SCRIPT.with_name("sen3_sample.js"), sen3.SCRIPT.with_name("sen3_active.js"), sen3.SCRIPT)
+    return "\n".join(script.read_text(encoding="utf-8") for script in scripts)
+
+
+class ActivePageDiagnostics:
+    def __init__(self):
+        self.session_id = uuid4().hex
+        self.last_id = 0
+        self.page_id = None
+        self.text = None
+
+    def publish(self, state, cells=(), **detail):
+        status(json.dumps({
+            "type": "active-page", "session_id": self.session_id, "page_id": self.page_id,
+            "text": self.text, "state": state, "visibility": "unverified",
+            "cells": [asdict(cell) for cell in cells], **detail,
+        }, ensure_ascii=False, allow_nan=False))
+
+    def clear(self):
+        if self.page_id is not None:
+            self.publish("invalidated")
+            self.page_id = None
+            self.text = None
+
+    def handle(self, payload):
+        kind = payload.get("type")
+        page_id = payload.get("pageId")
+        if type(page_id) is not int:
+            return
+        if kind == "dialogue":
+            text = payload.get("text")
+            if page_id > self.last_id and payload.get("game") == sen3.GAME_ID and isinstance(text, str):
+                self.clear()
+                self.last_id = self.page_id = page_id
+                self.text = text
+                self.publish("pending")
+            return
+        if page_id != self.page_id:
+            return
+        if kind == "page-invalidated":
+            self.clear()
+        elif kind == "page-runs":
+            error = payload.get("error")
+            visits = payload.get("visits")
+            if not error:
+                try:
+                    cells = map_page(self.text, payload["runs"])
+                except (KeyError, TypeError, ValueError, OverflowError) as mapping_error:
+                    error = str(mapping_error)
+                else:
+                    self.publish("sampled", cells, visits=visits)
+                    return
+            self.publish("unavailable", detail=error, visits=visits)

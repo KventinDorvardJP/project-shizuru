@@ -12,6 +12,7 @@ function pointer(parts) {
             offset,
             add: count => at(offset + count),
             compare: other => offset - other.offset,
+            equals: other => offset === other.offset,
             readU8: () => bytes.readUInt8(offset),
             readUtf8String: length => utf8.decode(bytes.subarray(offset, offset + length)),
         };
@@ -35,7 +36,7 @@ test("removes reported inline tags while preserving literal punctuation and iden
         "「台詞」\n次の行。",
         "［注］[1] file_name #Key #8KHz #M_2suffix／＃K",
     ]);
-    assert.equal(takeDisplayedPage(pages, pages[0].start), "「台詞」\n次の行。");
+    assert.equal(takeDisplayedPage(pages, pages[0].start).text, "「台詞」\n次の行。");
     assert.equal(takeDisplayedPage(pages, pages[0].end), null);
 });
 
@@ -47,12 +48,12 @@ test("removes standalone lowercase #k and preserves longer literal hashtags", ()
 test("only emits the displayed byte interval and allows a newly prepared identical line", () => {
     const address = pointer(["同じ。", [2], "同じ。", [0]]);
     const pages = decodePages(address);
-    assert.equal(takeDisplayedPage(pages, pages[0].start), "同じ。");
+    assert.equal(takeDisplayedPage(pages, pages[0].start), pages[0]);
     assert.equal(takeDisplayedPage(pages, pages[0].start), null);
     assert.equal(takeDisplayedPage(pages, pages[0].end), null);
-    assert.equal(takeDisplayedPage(pages, pages[1].start), "同じ。");
+    assert.equal(takeDisplayedPage(pages, pages[1].start), pages[1]);
     assert.equal(takeDisplayedPage(pages, pages[1].start), null);
-    assert.equal(takeDisplayedPage(decodePages(address), address), "同じ。");
+    assert.equal(takeDisplayedPage(decodePages(address), address).text, "同じ。");
 });
 
 test("system textbox preparation shares display timing and repeated-dialogue behavior", () => {
@@ -92,6 +93,7 @@ test("system textbox preparation shares display timing and repeated-dialogue beh
     assert.deepEqual(events.slice(1).map(event => event.text), [
         "緑の説明。\n二行目。", "次の箱。", "緑の説明。\n二行目。",
     ]);
+    assert.deepEqual(events.slice(1).map(event => event.pageId), [1, 2, 3]);
 });
 
 test("rejects the entire buffer for unknown controls or malformed UTF-8", () => {
@@ -160,4 +162,178 @@ test("native sampler requires an ordered page and rejects conflicting repeats", 
     assert.equal(sample([["一", 1], ["別", 1, false], ["二", 1]]).runs.length, 2);
     assert.match(sample([["一", 1], ["二", 1], ["一", 2]]).error, /conflicting geometry/);
     assert.equal(sample(Array.from({ length: 129 }, () => ["別", 1])).visits, 128);
+});
+
+function activeCapture({ runSite = "movss" } = {}) {
+    const parser = 0x301b20;
+    const draw = 0x29d8b6;
+    const callbacks = new Map();
+    const timers = new Map();
+    const events = [];
+    let nextTimer = 0;
+    function instruction(offset) {
+        return { offset, equals: other => offset === other.offset };
+    }
+    const source = ["sen3_sample", "sen3_active", "sen3"].map(name =>
+        fs.readFileSync(require.resolve("../shizuru/" + name + ".js"), "utf8")).join("\n");
+    vm.runInNewContext(source + "\nreadFixedRun = (context, text) => ({text, x: context.x});", {
+        Process: {
+            arch: "x64",
+            mainModule: {
+                name: "ed8_3_PC_JP.exe", base: { add: instruction },
+                enumerateRanges: () => [{ base: 0, size: 1 }],
+            },
+        },
+        Memory: { scanSync: (_, __, pattern) => [{
+            address: pattern.startsWith("0f b6") ? "display" :
+                pattern.endsWith("2b") ? "system" : "prepare",
+        }] },
+        Instruction: { parse: site => ({ mnemonic: site.offset === parser ? "mov" : runSite }) },
+        Interceptor: {
+            attach(address, callback) {
+                const key = address.offset ?? address;
+                callbacks.set(key, callback);
+                return { detach: () => callbacks.delete(key) };
+            },
+            flush() {},
+        },
+        setTimeout(callback, delay) {
+            timers.set(++nextTimer, { callback, delay });
+            return nextTimer;
+        },
+        clearTimeout: id => timers.delete(id),
+        send: event => events.push(JSON.parse(JSON.stringify(event))),
+    });
+
+    function display(rsi, threadId = 1) {
+        callbacks.get("display").call({ context: { rsi }, threadId });
+    }
+    function render(text, { x = 40, threadId = 1, eligible = true } = {}) {
+        callbacks.get(draw)?.call({ threadId, context: {
+            x,
+            r11: {
+                readPointer: () => instruction(eligible ? 0x29e9e3 : 0),
+                add: () => ({ readPointer: () => instruction(0x305ddd) }),
+            },
+            rbx: { toInt32: () => Buffer.byteLength(text) },
+            rdi: { readUtf8String: () => text },
+        } });
+    }
+    function parse(cursor, renders, { caller = 0x3019c5, threadId = 1 } = {}) {
+        const callback = callbacks.get(parser);
+        const invocation = { threadId, returnAddress: instruction(caller) };
+        callback?.onEnter.call(invocation);
+        display(cursor, threadId);
+        renders();
+        callback?.onLeave.call(invocation);
+    }
+    function tick() {
+        const [id, timer] = timers.entries().next().value;
+        timers.delete(id);
+        timer.callback();
+        return timer.delay;
+    }
+    return {
+        events, timers, callbacks, display, render, parse, tick,
+        prepare: r8 => callbacks.get("prepare").call({ context: { r8 } }),
+    };
+}
+
+test("active sampling requires the page start, caller and thread in one parser invocation", () => {
+    const capture = activeCapture();
+    const page = pointer(["#k𠮷", [1], "次", [0]]);
+    const body = () => { capture.render("𠮷"); capture.render("次"); };
+    capture.prepare(page);
+    capture.display(page);
+    assert.equal(capture.tick(), 0);
+    capture.parse(page.add(1), body); // Same text, different effective cursor.
+    capture.parse(page, body, { caller: 0x30182a });
+    capture.parse(page, () => { capture.render("𠮷", { threadId: 2 }); capture.render("次"); });
+    capture.parse(page, () => capture.render("𠮷"));
+    capture.parse(page, () => capture.render("次"));
+    capture.parse(page, () => { body(); capture.render("余分"); });
+    assert.equal(capture.tick(), 400);
+    assert.equal(capture.events.filter(event => event.type === "page-runs").length, 0);
+    assert.equal(capture.tick(), 300);
+    capture.parse(page, () => {
+        capture.render("𠮷");
+        capture.render("影", { eligible: false });
+        capture.render("次");
+    });
+    assert.equal(capture.tick(), 400);
+    assert.deepEqual(capture.events.at(-1), {
+        type: "page-runs", pageId: 1, error: null, visits: 14,
+        runs: [{ text: "𠮷", x: 40 }, { text: "次", x: 40 }],
+    });
+    assert.equal(capture.events.filter(event => event.type === "dialogue").length, 1);
+    assert.equal(capture.callbacks.size, 3);
+    assert.equal(capture.timers.size, 0);
+});
+
+test("page replacement cancels old windows even for identical text and addresses", () => {
+    const capture = activeCapture();
+    const buffer = pointer(["一", [1], "二", [2], "一", [1], "二", [0]]);
+    const second = buffer.add(Buffer.byteLength("一\n二") + 1);
+    const body = x => { capture.render("一", { x }); capture.render("二", { x }); };
+    capture.prepare(buffer);
+    capture.display(buffer);
+    capture.tick();
+    capture.parse(buffer, () => body(40));
+    const stale = [...capture.timers.values()][0].callback;
+    capture.display(second);
+    stale();
+    assert.deepEqual(capture.events.map(event => event.type), ["ready", "dialogue", "dialogue"]);
+    capture.tick();
+    capture.parse(second, () => body(80));
+    capture.tick();
+    capture.prepare(buffer);
+    capture.display(buffer);
+    capture.tick();
+    capture.parse(buffer, () => body(100));
+    capture.tick();
+    assert.deepEqual(capture.events.filter(event => event.type === "dialogue").map(event => event.pageId),
+        [1, 2, 3]);
+    assert.deepEqual(capture.events.filter(event => event.type === "page-runs").map(event =>
+        [event.pageId, event.runs[0].x]), [[2, 80], [3, 100]]);
+    assert.deepEqual(capture.events.filter(event => event.type === "page-invalidated"),
+        [{ type: "page-invalidated", pageId: 2 }]);
+});
+
+test("conflicting complete draws fail without stopping later text capture", () => {
+    const capture = activeCapture();
+    const page = pointer(["一", [1], "二", [0]]);
+    capture.prepare(page);
+    capture.display(page);
+    capture.tick();
+    for (const x of [40, 80]) {
+        capture.parse(page, () => { capture.render("一", { x }); capture.render("二", { x }); });
+    }
+    assert.match(capture.events.at(-1).error, /conflicting geometry/);
+    assert.deepEqual(capture.events.at(-1).runs, []);
+    assert.equal(capture.timers.size, 0);
+    assert.equal(capture.callbacks.size, 3);
+    capture.prepare(page);
+    capture.display(page);
+    assert.equal(capture.events.at(-1).text, "一\n二");
+});
+
+test("sampling exhausts a bounded budget and an unsupported setup preserves text", () => {
+    const capture = activeCapture();
+    const page = pointer(["一", [1], "二", [0]]);
+    capture.prepare(page);
+    capture.display(page);
+    for (const delay of [0, 300, 700, 1400, 2300]) {
+        assert.equal(capture.tick(), delay);
+        for (let i = 0; i < 128; i++) capture.render("別");
+    }
+    assert.match(capture.events.at(-1).error, /no complete/);
+    assert.equal(capture.events.at(-1).visits, 640);
+    assert.equal(capture.timers.size, 0);
+    assert.equal(capture.callbacks.size, 3);
+
+    const unavailable = activeCapture({ runSite: "nop" });
+    unavailable.prepare(page);
+    unavailable.display(page);
+    assert.deepEqual(unavailable.events.map(event => event.type), ["ready", "dialogue", "page-runs"]);
+    assert.match(unavailable.events.at(-1).error, /run site mismatch/);
 });

@@ -271,6 +271,12 @@ Address the multiline positioning limitations of the existing experimental kisek
 
 Use native positioning where feasible or an appropriate alternative where necessary.
 
+Keep Python/Frida capture and validate Electron with the existing Win32 layered presenter and Yomitan bridge. Check dependency and license compatibility. Use native cells for selection and convert code-point indices to UTF-16 offsets at the JavaScript/DOM boundary.
+
+Start with hold-Shift lookup and Left/Right character navigation in reading order. Release Shift or lose game focus to stop lookup input and dismiss it. Up/Down scroll a visible dictionary popup without moving selection or depending on the locked mouse cursor. Verify held-key scrolling where practical, behavior with the popup hidden, and unintended gameplay input. Keep modifier configuration a candidate and defer native mouse unlocking. [Issue #5 keyboard requirements](https://github.com/KventinDorvardJP/project-shizuru/issues/5#issuecomment-7380626526)
+
+Before using the active-page diagnostic for lookup, verify a reliable signal for textbox dismissal and changes to visibility.
+
 ### Phase 4A — Rewrite+ (deferred)
 
 Restore the immersive dictionary lookup experience established by Rewrite Reader.

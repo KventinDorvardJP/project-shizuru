@@ -67,13 +67,46 @@ class CaptureTests(unittest.TestCase):
         device.enumerate_processes.return_value = [game]
         session = device.attach.return_value
         script = session.create_script.return_value
+        diagnostics = [Mock(), Mock()]
         with patch.object(capture, "image_path", return_value=Path(__file__)), \
                 patch.object(capture, "verify_image"), \
                 patch.object(capture, "receive", side_effect=KeyboardInterrupt) as receive, \
                 redirect_stderr(io.StringIO()):
-            for _ in range(2):
+            for diagnostic in diagnostics:
                 with self.assertRaises(KeyboardInterrupt):
-                    capture.capture_session(frida, device, game, sen3, "source")
+                    capture.capture_session(frida, device, game, sen3, "source", diagnostic)
         self.assertEqual(script.unload.call_count, 2)
         self.assertEqual(session.detach.call_count, 2)
         self.assertIsNot(receive.call_args_list[0].args[0], receive.call_args_list[1].args[0])
+        for diagnostic in diagnostics:
+            diagnostic.clear.assert_called_once_with()
+
+    def test_run_capture_recovers_with_new_diagnostics_after_target_exit(self):
+        device = Mock()
+        frida = SimpleNamespace(get_local_device=lambda: device,
+                                ProcessNotFoundError=ProcessLookupError,
+                                InvalidOperationError=RuntimeError)
+        first, second = process(2), process(3)
+        device.enumerate_processes.side_effect = [[first], [first], [], [second], [second]]
+        previous, current = Mock(), Mock()
+        device.attach.side_effect = [previous, current]
+        previous.create_script.return_value.load.side_effect = (
+            lambda: previous.on.call_args.args[1]("process-terminated", None)
+        )
+        current.create_script.return_value.load.side_effect = KeyboardInterrupt
+        diagnostics = [Mock(), Mock()]
+        factory = Mock(side_effect=diagnostics)
+        with patch.object(capture, "image_path", return_value=Path(__file__)), \
+                patch.object(capture, "verify_image"), patch.object(capture, "sleep"), \
+                redirect_stderr(io.StringIO()) as err:
+            with self.assertRaises(KeyboardInterrupt):
+                capture.run_capture(frida, sen3, source="source", diagnostics_factory=factory)
+        self.assertIn("Game exited.", err.getvalue())
+        self.assertIn("Waiting for", err.getvalue())
+        self.assertIn("PID 3", err.getvalue())
+        self.assertEqual(factory.call_count, 2)
+        for session, diagnostic in zip((previous, current), diagnostics):
+            session.create_script.return_value.unload.assert_called_once_with()
+            session.detach.assert_called_once_with()
+            diagnostic.handle.assert_not_called()
+            self.assertTrue(diagnostic.clear.called)

@@ -1,0 +1,90 @@
+import io
+import json
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from queue import Queue
+from threading import Event
+
+from shizuru import capture, sen3
+from shizuru.sen3_active import ActivePageDiagnostics
+
+
+TEXT = "𠮷字\n次"
+
+
+def dialogue(page_id):
+    return {"type": "dialogue", "game": sen3.GAME_ID, "text": TEXT, "pageId": page_id}
+
+
+def sample(page_id, x=40):
+    return {
+        "type": "page-runs", "pageId": page_id, "visits": 14, "error": None,
+        "runs": [
+            {"text": "𠮷字", "x": x, "y": 25, "height": 20, "advances": [10, 10]},
+            {"text": "次", "x": x, "y": 50, "height": 20, "advances": [10]},
+        ],
+    }
+
+
+def reports(stream):
+    return [json.loads(line) for line in stream.getvalue().splitlines() if line.startswith("{")]
+
+
+class ActivePageTests(unittest.TestCase):
+    def test_unicode_alignment_and_stale_results_for_identical_text(self):
+        active = ActivePageDiagnostics()
+        with redirect_stderr(io.StringIO()) as err:
+            active.handle(dialogue(1))
+            active.handle(sample(1))
+            active.handle(dialogue(2))
+            active.handle(sample(1, x=99))
+            active.handle({"type": "page-invalidated", "pageId": 1})
+            active.handle(sample(2, x=80))
+            active.clear()
+            active.handle(sample(2))
+        updates = reports(err)
+        self.assertEqual([(row["page_id"], row["state"]) for row in updates], [
+            (1, "pending"), (1, "sampled"), (1, "invalidated"),
+            (2, "pending"), (2, "sampled"), (2, "invalidated"),
+        ])
+        self.assertTrue(all(row["text"] == TEXT and row["visibility"] == "unverified" for row in updates))
+        self.assertEqual({row["session_id"] for row in updates}, {active.session_id})
+        self.assertNotEqual(active.session_id, ActivePageDiagnostics().session_id)
+        for index, x in [(1, 40), (4, 80)]:
+            cells = updates[index]["cells"]
+            self.assertEqual([cell["char_index"] for cell in cells], [0, 1, 3])
+            self.assertEqual([cell["left"] for cell in cells], [x, x + 10, x])
+        self.assertEqual(updates[2]["cells"], [])
+        self.assertEqual(updates[5]["cells"], [])
+
+    def test_bad_geometry_cannot_interrupt_existing_stdout_capture(self):
+        events = Queue()
+        for payload in (
+            {"type": "ready"}, dialogue(1), {**sample(1), "runs": sample(1)["runs"][:1]},
+            dialogue(2), {"type": "page-invalidated", "pageId": 2}, sample(2),
+        ):
+            events.put(("message", {"type": "send", "payload": payload}))
+        events.put(("detached", ("process-terminated", None)))
+        with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+            capture.receive(events, sen3.GAME_ID, ActivePageDiagnostics(), Event())
+        self.assertEqual(out.getvalue(), f"{TEXT}\n\n{TEXT}\n\n")
+        updates = reports(err)
+        self.assertEqual([row["state"] for row in updates], [
+            "pending", "unavailable", "invalidated", "pending", "invalidated",
+        ])
+        self.assertTrue(all(row["cells"] == [] for row in updates))
+
+    def test_detach_invalidates_cells_and_discards_queued_geometry(self):
+        active = ActivePageDiagnostics()
+        detached = Event()
+        events = Queue()
+        for payload in ({"type": "ready"}, sample(1, x=99)):
+            events.put(("message", {"type": "send", "payload": payload}))
+        events.put(("detached", ("process-terminated", None)))
+        with redirect_stderr(io.StringIO()) as err:
+            active.handle(dialogue(1))
+            active.handle(sample(1))
+            detached.set()
+            capture.receive(events, sen3.GAME_ID, active, detached)
+        self.assertEqual([row["state"] for row in reports(err)], ["pending", "sampled", "invalidated"])
+        self.assertIsNone(active.page_id)

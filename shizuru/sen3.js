@@ -15,6 +15,7 @@ function decodePages(address) {
     let start = 0;
     let offset = 0;
     let text = "";
+    let ordinary = true;
 
     function finishPage() {
         // Match the observed command forms without removing literal hashtags,
@@ -24,7 +25,10 @@ function decodePages(address) {
             .replace(/#(?:E\[[0-9]+\]|(?:k|[0-9]*[KU]|[EMB]_[0-9]+)(?![A-Za-z0-9_]))/g, "")
             .replace(/\\n/g, "\n");
         if (body.trim()) {
-            pages.push({ start: address.add(start), end: address.add(offset), text: body, sent: false });
+            pages.push({
+                start: address.add(start), end: address.add(offset), text: body, sent: false,
+                ordinary: ordinary && (text === body || text === "#k" + body),
+            });
         }
     }
 
@@ -53,6 +57,7 @@ function decodePages(address) {
                 finishPage();
                 start = ++offset;
                 text = "";
+                ordinary = true;
                 break;
             case 0x04:
             case 0x06:
@@ -63,12 +68,15 @@ function decodePages(address) {
             case 0x10:
             case 0x18:
             case 0x19:
+                ordinary = false;
                 offset++;
                 break;
             case 0x0e:
+                ordinary = false;
                 offset += 3;
                 break;
             case 0x11:
+                ordinary = false;
                 offset += 5;
                 break;
             default:
@@ -82,7 +90,7 @@ function takeDisplayedPage(pages, address) {
     for (const page of pages) {
         if (!page.sent && address.compare(page.start) >= 0 && address.compare(page.end) < 0) {
             page.sent = true;
-            return page.text;
+            return page;
         }
     }
     return null;
@@ -107,7 +115,10 @@ function installHooks() {
     const display = findHook(ranges, "textbox display", DISPLAY, Memory.scanSync);
 
     let pages = [];
+    let pageId = 0;
+    const positioning = typeof createActiveSampler === "function" ? createActiveSampler(image) : null;
     function collectPages() {
+        positioning?.clear();
         pages = [];
         try {
             pages = decodePages(this.context.r8);
@@ -121,9 +132,13 @@ function installHooks() {
         listeners.push(Interceptor.attach(prepare, collectPages));
         listeners.push(Interceptor.attach(systemPrepare, collectPages));
         listeners.push(Interceptor.attach(display, function () {
-            const text = takeDisplayedPage(pages, this.context.rsi);
-            if (text !== null) {
-                send({ type: "dialogue", game: "sen3", text });
+            const cursor = this.context.rsi;
+            positioning?.observeCursor(this.threadId, cursor);
+            const page = takeDisplayedPage(pages, cursor);
+            if (page !== null) {
+                const id = ++pageId;
+                send({ type: "dialogue", game: "sen3", text: page.text, pageId: id });
+                positioning?.showPage(id, page);
             }
         }));
         Interceptor.flush();

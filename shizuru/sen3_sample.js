@@ -1,24 +1,24 @@
 "use strict";
 
-// Called only by the one-shot host after it verifies the exact executable hash.
-function sampleRuns(lines) {
-    const image = Process.mainModule;
+// Both hosts verify the exact executable hash before loading this code.
+function nativeRunSites(image) {
     if (Process.arch !== "x64" || image.name.toLowerCase() !== "ed8_3_pc_jp.exe") {
         throw new Error("image mismatch");
     }
     // Qualified by issue #3. Sample the unshifted body-text draw, outside the byte loop.
-    const site = image.base.add(0x29d8b6);
-    const innerCaller = image.base.add(0x29e9e3);
-    const outerCaller = image.base.add(0x305ddd);
-    if (Instruction.parse(site).mnemonic !== "movss") {
+    const draw = image.base.add(0x29d8b6);
+    if (Instruction.parse(draw).mnemonic !== "movss") {
         throw new Error("native run site mismatch");
     }
+    return {
+        draw,
+        innerCaller: image.base.add(0x29e9e3),
+        outerCaller: image.base.add(0x305ddd),
+    };
+}
 
-    const runs = new Map();
-    const expected = new Set(lines);
+function watchNativeRuns(sites, accepts, onRun, onStop) {
     let visits = 0;
-    let nextLine = 0;
-    let completePage = false;
     let done = false;
     let timer;
     function stop(error) {
@@ -26,31 +26,19 @@ function sampleRuns(lines) {
         done = true;
         clearTimeout(timer);
         listener.detach();
-        send({ type: "native-runs", error, runs: completePage ? [...runs.values()] : [], visits });
+        onStop(error, visits);
     }
 
-    const listener = Interceptor.attach(site, function () {
+    const listener = Interceptor.attach(sites.draw, function () {
         if (done) return;
         visits++;
         try {
             const c = this.context;
-            if (!c.r11.readPointer().equals(innerCaller) ||
-                !c.r11.add(0x4c0).readPointer().equals(outerCaller)) return;
+            if (!accepts(this.threadId) || !c.r11.readPointer().equals(sites.innerCaller) ||
+                !c.r11.add(0x4c0).readPointer().equals(sites.outerCaller)) return;
             const length = c.rbx.toInt32();
             const text = length >= 1 && length <= 96 ? c.rdi.readUtf8String(length) : null;
-            // Require a complete ordered sequence of body draws for the known page.
-            nextLine = text === lines[nextLine] ? nextLine + 1 : Number(text === lines[0]);
-            if (nextLine === lines.length) {
-                completePage = true;
-                nextLine = 0;
-            }
-            if (!expected.has(text)) return;
-            const run = readFixedRun(c, text);
-            const previous = runs.get(text);
-            if (previous && JSON.stringify(previous) !== JSON.stringify(run)) {
-                throw new Error("matching line drawn with conflicting geometry");
-            }
-            runs.set(text, run);
+            onRun(this.threadId, c, text);
         } catch (error) {
             stop(error.message);
         } finally {
@@ -58,6 +46,32 @@ function sampleRuns(lines) {
         }
     });
     timer = setTimeout(() => stop(null), 400);
+    return stop;
+}
+
+function sampleRuns(lines) {
+    const sites = nativeRunSites(Process.mainModule);
+    const runs = new Map();
+    const expected = new Set(lines);
+    let nextLine = 0;
+    let completePage = false;
+    watchNativeRuns(sites, () => true, (_, context, text) => {
+        // The one-shot diagnostic has no capture identity.
+        nextLine = text === lines[nextLine] ? nextLine + 1 : Number(text === lines[0]);
+        if (nextLine === lines.length) {
+            completePage = true;
+            nextLine = 0;
+        }
+        if (!expected.has(text)) return;
+        const run = readFixedRun(context, text);
+        const previous = runs.get(text);
+        if (previous && JSON.stringify(previous) !== JSON.stringify(run)) {
+            throw new Error("matching line drawn with conflicting geometry");
+        }
+        runs.set(text, run);
+    }, (error, visits) => {
+        send({ type: "native-runs", error, runs: completePage ? [...runs.values()] : [], visits });
+    });
 }
 
 function readFixedRun(c, text) {

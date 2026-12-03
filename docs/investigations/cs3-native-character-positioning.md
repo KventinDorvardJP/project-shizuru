@@ -70,4 +70,34 @@ For this configuration, use **desktop x = 8 + native x × 2/3** and **desktop y 
 - Only this fully revealed, authored three-line page was tested. Automatic wrapping, ruby, variable advances, glyph substitutions, supplementary characters and progressive reveal could change alignment. The same text can recur on screen. This experiment used full-line equality on one paused page and does not establish a general run-to-page identity rule.
 - The two tested sizes support a 1920 × 1080 reference coordinate space for this page at 16:9. Only the windowed run verified physical desktop coordinates. Other aspect ratios, letterboxing, non-null transforms, changed DPI and overlay-local coordinates remain unmeasured.
 
-**Recommended next investigation.** Check one ordinary textbox with an automatic visual wrap to see how native runs map to decoded indices across that break. Track the lowercase `#k` as a separate decoder fidelity case. [Positioning requirements](../../ARCHITECTURE.md)
+**Follow-up from issue #3.** Issue #4 handled the observed lowercase `#k` command and confirmed one-shot sampling. Automatic visual wrapping remains open. [Positioning requirements](../../ARCHITECTURE.md)
+
+## Automatic association (issue #5)
+
+**Feasible for the tested ordinary page.** On 2026-12-03, the automatic diagnostic matched the first Jessica textbox twice in one managed Frida session. Starting revision was `66b4b3a0e5a4416454587cabb22561314e33d6db`. The installed executable matched the hash above. Validation used Windows x64, CPython 3.12.10, Frida 17.30.1, Node.js 24.22.2 and MSVC DUMPBIN 14.51. [Issue #5](https://github.com/KventinDorvardJP/project-shizuru/issues/5)
+
+### Evidence of correspondence
+
+DUMPBIN on the fingerprinted image shows that the call at `0x3019c0` enters the parser at `0x301b20`. The parser loads the source at `0x301d63`, applies an optional offset at `0x301d8a` and enters the existing display hook at `0x301e76` with the effective source cursor in RSI. The diagnostic requires that first display cursor to equal the decoded page’s native start address. It accepts body runs only inside that parser invocation, on its thread, with return address `0x3019c5` and the two body-draw caller checks from issue #3. Equal text from another source cursor or another invocation cannot fill missing lines. A newly prepared occurrence at the same address is still a different page ID.
+
+An invocation must return with exactly one eligible full run for each distinct authored line in order. The existing native checks verify the glyph-count sentinel, untransformed path and positive fixed advances. The host also verifies line geometry before mapping to decoded code points. Extra, incomplete and conflicting draws are exercised in fixtures. There are up to five windows per page, each capped at 128 draw visits or 400 ms, with delays between windows to allow ordinary text reveal to finish. Pages outside the initial formatting and line limits still enter the normal dialogue stream.
+
+### Live check
+
+Run `.\.venv\Scripts\python.exe -m shizuru --native-positioning` from the repository root. After readiness, the owner opened Jessica’s conversation, advanced, and repeated it. The page data came from capture with no external text file.
+
+| Observation | Result |
+| --- | --- |
+| First fully revealed textbox | Page 1 produced 33 cells after 384 draw visits. The three origins were (562, 75), (562, 121) and (562, 167), with advance 32.375 and height 42. Code-point indices 11 and 23 were newlines and had no cells. |
+| Advance to the second textbox | Page 1 was invalidated before the page 2 snapshot. Page 2 remained text-only because its formatting was outside the diagnostic’s supported case. Its decoded `#M_A` prefix remained in stdout. |
+| Repeat the conversation | Page 3 emitted the same first-page text once and produced its own 33 cells, with the same measured metrics and visit count. Advancing again invalidated page 3 before page 4. |
+
+Ctrl+C invalidated the final page and detached. The default text-only command reattached to the same game process and detached cleanly with a timed interrupt. The game remained responsive. Game exit and restart were tested with host fixtures.
+
+The live sample compared native results with the earlier measurements. The origin was from the current draw. Desktop placement comes from the earlier screen checks.
+
+### Visibility and limits
+
+The evidence establishes a corresponding draw during a bounded sample. The preparation and display hooks report new captured pages and the parser scope ends after each draw. None of those observations establishes when the textbox disappears. A new preparation conservatively invalidates the current snapshot even if the old page remains visible briefly. The diagnostic sets visibility to `unverified` and can retain the last sample after dismissal until another preparation, captured page or session end. It is suitable for diagnostics only. Automatic wrapping, ruby, variable advances, general progressive reveal, viewport changes and lookup-input handling remain outside this checkpoint.
+
+The next bounded investigation is to identify a dismissal or visibility signal that distinguishes a closed or hidden textbox from a paused draw, then verify it across close, reopen and focus changes before using cells for lookup.
