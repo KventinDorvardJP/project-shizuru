@@ -149,3 +149,20 @@ All five results had native height 42 and line origin `(660,906)`. The second li
 The framed replay published bound results for 13 of p9–22. The zero-key p17 still emitted its body with no cells and zero geometry visits. The two preceding uppercase `K` pages also had zero visits and no cells. The 48/65 source-filtered ceiling refers to the original story inventory. The framed replay covered a subset of those candidates, and visual confirmation covered the five target pages above. Positive native visibility remains unverified.
 
 Ctrl+C invalidated the last page and stopped the overlay, presenter and capture processes while the game remained running. The interactive command returned 1 on Ctrl+C. A separate check invoked the production launcher's shutdown handler while waiting for the game and returned 0.
+
+## Production replay (checkpoint C2)
+
+C2 started from `a9d1ce00989fb53cf74b66940d23c43586e13acf`. The decoder reads leading ASCII tokens as family, argument and byte span. Admission composes those tokens in the observed order and checks the authored boundary, the independently decoded entry and the exact text against the same raw byte snapshot used for binding. The existing text projection still handles capture. The newly admitted forms use the ordinary bound measured mapper through `02`. The two existing `#7` ordinary presentation policies keep their original boundaries, and the existing ruby role and seam checks still apply. [C2 authorization](https://github.com/KventinDorvardJP/project-shizuru/issues/8#issuecomment-7426576108)
+
+The production overlay ran with indices on the fingerprinted Japanese build with a framed 1280 × 720 client at DPI 96. At camp, fully reveal the preceding and target pages of Randolph and Sandy, and optionally Pablo. At Hamel, hold the first spoken page after the green narration. Give each target about seven seconds and check clearance on dismissal. Use the [normal overlay commands](../../README.md#live-diagnostic-character-boundaries).
+
+| Original page | Runtime page | Form and entry | Visits | Bound cells | Measured advances and retirement |
+| --- | ---: | --- | ---: | ---: | --- |
+| Camp p12, Randolph | 2 | `#E_2#M_0#B_0`, separator | 384 | 29 | 14 and 15 advances. Fourth on line one and sixth on line two at 33.25. Native close. |
+| Camp p9, Sandy | 9 | `#E[5]`, separator | 384 | 26 | 14 and 12 advances, all 32.375. Native close. |
+| Camp p34, Pablo | 12 | `#E_2#M_0#B_0`, separator | 384 | 31 | 15 and 16 advances. Last two on line one at 34.125, seventh and ninth on line two at 33.25. Native close. |
+| Story p2 | 14 | `#3K`, exact start | 256 | 19 | 7 and 12 advances, all 32.375. Native close. |
+
+All four results had native height 42. Unspecified advances in the table were 32.375. The owner confirmed alignment, authored newline gaps and clearance on advance or native close for Randolph, Sandy and story p2. Pablo's bound result confirms policy reuse on different source and body text. The preceding ordinary camp pages and other ordinary camp controls also yielded bound geometry and retired normally. The green narration remained unavailable at zero geometry visits. These results cover the replayed occurrences. Other E/M/B values or orders, voice combined with presentation, and the C3 cleanup forms remain outside this checkpoint.
+
+The 720p replay ended after story p3. The console returned 1 on Ctrl+C after invalidating the current page. The owned Electron, presenter and Python processes exited, and the game process remained running. All 27 Python tests, 42 Node tests, the hidden Electron renderer fixture and the staged diff check passed.

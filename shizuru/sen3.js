@@ -7,19 +7,55 @@
 const BUFFER_LIMIT = 4096;
 const VOICE_CONTROL = 0x11;
 const VOICE_OPERAND_SIZE = 4;
-const SEPARATOR_PAGE_PREFIX = "#E_2#M_A#B_0";
-const MEASURED_PAGE_PREFIX = "#E_0#M_0#B_0";
-const RUBY_SEPARATOR_PREFIX = "#E_6#M_0#B_0";
+const PRESENTATION_TOKEN = /#(?:([EMB])_([A-Za-z0-9])|E\[([0-9]+)\]|([0-9]*)K|(k))(?![A-Za-z0-9_])/y;
 const PREPARE = "e8 ?? ?? ?? ?? eb ?? ?? 8d 05 ?? ?? ?? ?? ba 00 04 00 00 ?? 8d 4c ?? 30 e8 ?? ?? ?? ?? ?? 0f";
 // Agent's first system-message site calls the same textbox preparation function.
 const SYSTEM_PREPARE = "e8 ?? ?? ?? ?? ?? 8b 7c ?? ?? 2b";
 const DISPLAY = "0f b6 0e 80 f9 20 0f 83 ?? ?? ?? ?? 0f b6 c1 48 ff c6 83 f8 16";
 
-function rubySourcePlan(text, body, separator) {
-    const exactStart = text.startsWith("#k");
-    const prefix = exactStart ? "#k" : RUBY_SEPARATOR_PREFIX;
-    if (!text.startsWith(prefix) || (!exactStart && !separator)) return null;
-    const match = /^([^#\n]+)#([46])R([^#\n]+)#([^#\n]+)\n([^#\n]+)$/u.exec(text.slice(prefix.length));
+function leadingPresentation(text) {
+    const tokens = [];
+    PRESENTATION_TOKEN.lastIndex = 0;
+    for (let match; (match = PRESENTATION_TOKEN.exec(text)) !== null;) {
+        const [, formatted, argument, bracket, number, lowercase] = match;
+        const family = formatted ?? lowercase ?? (bracket !== undefined ? "E[]" : "K");
+        const value = argument ?? bracket ?? number ?? "";
+        // These leading tokens are ASCII, so their spans also index page bytes.
+        tokens.push({ family, value, start: match.index, end: PRESENTATION_TOKEN.lastIndex });
+    }
+    return tokens;
+}
+
+function expressionMotionBalloon(tokens) {
+    if (tokens.length !== 3) return null;
+    const [expression, motion, balloon] = tokens;
+    if (expression.family !== "E" || motion.family !== "M" ||
+        balloon.family !== "B" || balloon.value !== "0") return null;
+    return { expression: expression.value, motion: motion.value };
+}
+
+function presentationPolicy(tokens, boundary) {
+    const format = expressionMotionBalloon(tokens);
+    if (format) {
+        const { expression, motion } = format;
+        // Preserve the two #7 policies at their existing boundaries. The new
+        // presentation policies qualify only through the observed 0x02.
+        const legacyMotionA = expression === "2" && motion === "A";
+        const measured = motion === "0" && (expression === "0" || (expression === "2" && boundary === 0x02));
+        return legacyMotionA || measured ? { family: "E/M/B", entry: "separator", measuredAdvances: measured } : null;
+    }
+    if (tokens.length !== 1 || boundary !== 0x02) return null;
+    const [{ family, value }] = tokens;
+    if (family === "E[]" && value === "5") return { family, entry: "separator", measuredAdvances: true };
+    if (family === "K" && value === "3") return { family, entry: "exact-start", measuredAdvances: true };
+    return null;
+}
+
+function rubySourcePlan(tokens, text, body, separator) {
+    const exactStart = tokens.length === 1 && tokens[0].family === "k";
+    const format = expressionMotionBalloon(tokens);
+    if (!exactStart && (!separator || format?.expression !== "6" || format.motion !== "0")) return null;
+    const match = /^([^#\n]+)#([46])R([^#\n]+)#([^#\n]+)\n([^#\n]+)$/u.exec(text);
     if (!match) return null;
     const [, before, units, ruby, after, final] = match;
     if (units !== (exactStart ? "6" : "4") || before + after + "\n" + final !== body) return null;
@@ -36,18 +72,20 @@ function rubySourcePlan(text, body, separator) {
     ] };
 }
 
-function matchesLeadingVoice(bytes, start, body) {
-    const key = bytes[start + 1] | (bytes[start + 2] << 8);
-    if (bytes[start] !== VOICE_CONTROL || key === 0 || bytes[start + 3] !== 0 || bytes[start + 4] !== 0) {
-        return false;
-    }
+function preparedTextMatches(bytes, start, text) {
     // Check the same snapshot used for binding, including the body projection.
     // Decode the snapshot without rereading native memory or normalizing UTF-8.
-    const bodyBytes = bytes.subarray(start + 1 + VOICE_OPERAND_SIZE, -1);
+    const bodyBytes = bytes.subarray(start, -1);
     if (bodyBytes.some(byte => byte < 0x20 && byte !== 0x01)) return false;
     const encoded = Array.from(bodyBytes, byte =>
         "%" + (byte === 0x01 ? 0x0a : byte).toString(16).padStart(2, "0")).join("");
-    return decodeURIComponent(encoded) === body;
+    return decodeURIComponent(encoded) === text;
+}
+
+function matchesLeadingVoice(bytes, start, body) {
+    const key = bytes[start + 1] | (bytes[start + 2] << 8);
+    return bytes[start] === VOICE_CONTROL && key !== 0 && bytes[start + 3] === 0 && bytes[start + 4] === 0 &&
+        preparedTextMatches(bytes, start + 1 + VOICE_OPERAND_SIZE, body);
 }
 
 function decodePages(address) {
@@ -74,25 +112,30 @@ function decodePages(address) {
                 ordinary: !removedMaPrefix && ordinary && (text === body || text === "#k" + body),
                 ...(removedMaPrefix ? { geometryDetail: "renderer correspondence for #M_A pages is unverified" } : {}),
             };
-            const measuredAdvances = text === MEASURED_PAGE_PREFIX + body;
-            const ruby = ordinary && boundary === 0x02 ? rubySourcePlan(text, body, separator) : null;
-            const qualifiedSeparator = ordinary && separator && !body.includes("#") &&
-                (measuredAdvances || text === SEPARATOR_PAGE_PREFIX + body);
+            const tokens = ordinary && text.startsWith("#") ? leadingPresentation(text) : [];
+            const sourceBody = text.slice(tokens.at(-1)?.end ?? 0);
+            const ruby = tokens.length && boundary === 0x02 ? rubySourcePlan(tokens, sourceBody, body, separator) : null;
+            const entry = separator === null ? "exact-start" : "separator";
+            const policy = sourceBody === body && !body.includes("#") ? presentationPolicy(tokens, boundary) : null;
+            const presentation = policy?.entry === entry ? policy : null;
             const leadingVoice = sourceControl === "leading-voice" && boundary === 0x02 &&
                 text === body && !body.includes("#");
-            if (ruby || qualifiedSeparator || leadingVoice) {
+            if (ruby || presentation || leadingVoice) {
                 // Copy the bytes proven by this preparation, including the delimiter
                 // when the parser starts there. Never search backward from the body.
-                const fromSeparator = leadingVoice ? separator !== null : !ruby?.exactStart;
+                const fromSeparator = entry === "separator" && !ruby?.exactStart;
                 const cursor = fromSeparator ? separator : page.start;
                 const size = offset - start + 1 + Number(fromSeparator);
                 try {
                     const bytes = new Uint8Array(cursor.readByteArray(size));
                     if (bytes.length === size && (!fromSeparator || bytes[0] === 0x03) &&
                         bytes[size - 1] === boundary &&
-                        (!leadingVoice || matchesLeadingVoice(bytes, Number(fromSeparator), body))) {
-                        page.preparedEntry = { cursor, bytes, measuredAdvances: measuredAdvances || leadingVoice };
-                        if (leadingVoice) page.preparedEntry.voiceEntry = fromSeparator ? "separator" : "exact-start";
+                        (leadingVoice ? matchesLeadingVoice(bytes, Number(fromSeparator), body)
+                            : preparedTextMatches(bytes, Number(fromSeparator), text))) {
+                        page.preparedEntry = { cursor, bytes, measuredAdvances: leadingVoice ||
+                            presentation?.measuredAdvances === true };
+                        if (leadingVoice) page.preparedEntry.voiceEntry = entry;
+                        if (presentation) page.preparedEntry.presentation = { family: presentation.family, entry };
                         if (ruby) page.rubyPlan = ruby.slots;
                         delete page.geometryDetail;
                     }

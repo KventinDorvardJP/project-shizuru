@@ -5,7 +5,7 @@ const vm = require("node:vm");
 const { decodePages, takeDisplayedPage, findHook } = require("../shizuru/sen3.js");
 
 let nextAddress = 0;
-function pointer(parts, { snapshotReadable = true } = {}) {
+function pointer(parts, { snapshotReadable = true, mutateSnapshot } = {}) {
     const bytes = Buffer.concat(parts.map(part => Buffer.from(part)));
     const base = nextAddress;
     nextAddress += bytes.length + 1;
@@ -21,7 +21,9 @@ function pointer(parts, { snapshotReadable = true } = {}) {
             writeU8: value => bytes.writeUInt8(value, offset),
             readByteArray(length) {
                 if (!snapshotReadable) throw new Error("unreadable snapshot");
-                return Uint8Array.from(bytes.subarray(offset, offset + length)).buffer;
+                const snapshot = Uint8Array.from(bytes.subarray(offset, offset + length));
+                mutateSnapshot?.(snapshot);
+                return snapshot.buffer;
             },
             readUtf8String: length => utf8.decode(bytes.subarray(offset, offset + length)),
         };
@@ -753,6 +755,122 @@ test("identical voiced text retains distinct byte proofs and rejects late sample
     capture.dismiss(0x48a2a0, { value: 0 });
     lateAfterReset();
     assert.deepEqual(capture.events.at(-1), { type: "page-invalidated", pageId: 4, reason: "native-reset" });
+});
+
+const presentationCases = [
+    { prefix: "#E_2#M_0#B_0", family: "E/M/B", entry: "separator" },
+    { prefix: "#E[5]", family: "E[]", entry: "separator" },
+    { prefix: "#3K", family: "K", entry: "exact-start" },
+];
+
+test("evidenced presentation policies keep exact entry and body bytes separate from cleaned text", () => {
+    for (const { prefix, family, entry } of presentationCases) {
+        const leading = entry === "separator" ? [3] : [];
+        const source = [leading, prefix + "𠮷㈱", [1], "次", [2, 0]];
+        const buffer = pointer(source);
+        const [page] = decodePages(buffer);
+        assert.equal(page.text, "𠮷㈱\n次");
+        assert.equal(page.ordinary, false);
+        assert.ok(page.preparedEntry.cursor.equals(buffer));
+        assert.deepEqual(page.preparedEntry.presentation, { family, entry });
+        assert.equal(page.preparedEntry.measuredAdvances, true);
+        assert.deepEqual([...page.preparedEntry.bytes], [...leading, ...Buffer.from(prefix + "𠮷㈱"),
+            1, ...Buffer.from("次"), 2]);
+
+        for (const index of [leading.length + 1, leading.length + prefix.length, page.preparedEntry.bytes.length - 1]) {
+            const changed = pointer(source, { mutateSnapshot: bytes => { bytes[index] ^= 1; } });
+            const [decoded] = decodePages(changed);
+            assert.equal(decoded.text, page.text);
+            assert.equal(decoded.preparedEntry, undefined);
+        }
+    }
+});
+
+test("presentation rules reject unqualified values, placements, compositions and literal lookalikes", () => {
+    for (const parts of [
+        ["#E_2#M_0#B_0文"], ["#E[5]文"], [[3], "#3K文"], [[3], "#E_2#M_0#B_0文", [3]],
+        [[3], "#E_2#M_0#B_0文", [0]], [[3], "#E[5]文", [0]], ["#3K文", [3]],
+        [[3], "#E_2#M_0文"], [[3], "#M_0#E_2#B_0文"], [[3], "#E_2#E_2#M_0#B_0文"],
+        [[3], "#E_4#M_0#B_0文"], [[3], "#E_2#M_2#B_0文"], [[3], "#E_2#M_0#B_1文"],
+        [[3], "#E_0#M_A#B_0文"], [[3], "#E_6#M_0#B_0文"], [[3], "#E_02#M_0#B_0文"],
+        [[3], "#E[05]文"], [[3], "#E[55]文"], [[3], "#E[I]文"], [[3], "#E[[5]]文"], [[3], "#E[5文"],
+        ["#K文"], ["#4K文"], ["#03K文"], ["#3文"], ["#3K_name文"], [" #3K文"], ["文#3K"],
+        [[3], "#E[5]name文"], [[3], "#E[5]#M_0#B_0文"], [[3], "#E[5]#E[5]文"],
+        [[3], "#E[5]文#4S"], ["#3K文#18W"], ["#3K#1U文"], ["#3K文#未知"], ["#3K#k文"],
+        ["#3K文", [1], "#3K次"], ["#3K", [0x0b], "文"], [voice(), "#3K文"],
+        [[3], voice(), "#E[5]文"], [[0x0e, 0, 3], "#E[5]文"],
+    ]) {
+        const [page] = decodePages(pointer([...parts, [2, 0]]));
+        assert.ok(page.text.includes("文"));
+        assert.equal(page.preparedEntry, undefined, JSON.stringify(parts));
+    }
+    assert.equal(decodePages(pointer(["#3K_name文#4S#18W#E[I]", [2, 0]]))[0].text,
+        "#3K_name文#4S#18W#E[I]");
+});
+
+test("presentation sampling rejects wrong identity, incomplete or conflicting draws and late results", () => {
+    for (const { prefix, family, entry } of presentationCases) {
+        const capture = activeCapture();
+        const lead = entry === "separator" ? [3] : [];
+        const cursor = pointer([lead, prefix + "𠮷文", [1], "次", [2, 0]]);
+        const firstBody = cursor.add(lead.length + prefix.length);
+        const draw = (width = 33.25) => {
+            capture.render("𠮷文", { advances: [width, 32.375] });
+            capture.render("次");
+        };
+        capture.prepare(cursor);
+        capture.display(firstBody);
+        capture.tick();
+        capture.parse(firstBody, draw);
+        capture.parse(cursor, draw, { source: firstBody });
+        capture.parse(cursor, draw, { caller: 0x30182a });
+        capture.parse(cursor, draw, { object: capture.textbox(2, 0x123) });
+        capture.parse(cursor, () => capture.render("𠮷"));
+        capture.parse(cursor, draw, { object: capture.textbox(2) });
+        capture.parse(cursor, () => { draw(); capture.render("余"); });
+        capture.tick();
+        assert.equal(capture.events.at(-1).type, "dialogue");
+        capture.tick();
+        capture.parse(cursor, draw);
+        capture.parse(cursor, () => draw(32.375));
+        assert.match(capture.events.at(-1).error, /conflicting geometry/);
+
+        for (const mutate of [
+            () => cursor.writeU8(0x20),
+            () => capture.display(firstBody, 1, true, firstBody),
+        ]) {
+            capture.prepare(cursor);
+            capture.display(firstBody);
+            capture.tick();
+            capture.parse(cursor, draw);
+            mutate();
+            capture.tick();
+            assert.match(capture.events.at(-1).error, /changed during sampling/);
+            cursor.writeU8(lead[0] ?? 0x23);
+        }
+
+        capture.prepare(cursor);
+        capture.display(firstBody);
+        capture.tick();
+        capture.parse(cursor, draw);
+        const late = [...capture.timers.values()][0].callback;
+        capture.prepare(cursor);
+        capture.display(firstBody);
+        late();
+        assert.equal(capture.events.at(-1).type, "dialogue");
+        capture.tick();
+        capture.parse(cursor, draw);
+        capture.tick();
+        const result = capture.events.at(-1);
+        assert.equal(result.pageId, 5);
+        assert.equal(result.dismissalBound, true);
+        assert.equal(result.measuredAdvances, true);
+        assert.deepEqual(result.presentation, { family, entry });
+        assert.deepEqual(result.runs[0].advances, [33.25, 32.375]);
+        capture.dismiss(0x489239);
+        late();
+        assert.deepEqual(capture.events.at(-1), { type: "page-invalidated", pageId: 5, reason: "native-close" });
+    }
 });
 
 test("native metrics retain unequal measured advances and reject invalid glyph data", () => {

@@ -73,6 +73,25 @@ class ActivePageTests(unittest.TestCase):
         self.assertEqual(updates[2]["cells"], [])
         self.assertEqual(updates[5]["cells"], [])
 
+    def test_presentation_measurement_reports_family_and_entry_with_bound_body_cells(self):
+        updates = []
+        active = ActivePageDiagnostics(emit=updates.append)
+        form = {"family": "K", "entry": "exact-start"}
+        result = {**sample(1), "presentation": form, "measuredAdvances": True}
+        result["runs"][0]["advances"] = [11, 10]
+        active.handle(dialogue(1))
+        active.handle({**result, "dismissalBound": False})
+        self.assertEqual(updates[-1]["state"], "unavailable")
+        self.assertEqual(updates[-1]["cells"], [])
+        active.handle({**result, "dismissalBound": True})
+        self.assertEqual(updates[-1]["presentation"], form)
+        self.assertEqual(updates[-1]["native_lines"][0]["advances"], [11, 10])
+        self.assertEqual([cell["char_index"] for cell in updates[-1]["cells"]], [0, 1, 3])
+        active.handle({"type": "page-invalidated", "pageId": 1, "reason": "native-reset"})
+        active.handle({**result, "dismissalBound": True})
+        self.assertEqual(updates[-1]["reason"], "native-reset")
+        self.assertNotIn("presentation", updates[-1])
+
     def test_bad_geometry_cannot_interrupt_existing_stdout_capture(self):
         events = Queue()
         for payload in (

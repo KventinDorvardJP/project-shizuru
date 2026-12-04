@@ -248,11 +248,12 @@ function createActiveSampler(image) {
     }
 
     function report(sample, error, runs = [], visits = 0, dismissalBound, measuredAdvances = false, segmentedRuby = false) {
-        const voiceEntry = sample.page?.preparedEntry?.voiceEntry;
+        const { voiceEntry, presentation } = sample.page?.preparedEntry ?? {};
         send({ type: "page-runs", pageId: sample.id, error, runs, visits, dismissalBound,
             ...(measuredAdvances ? { measuredAdvances: true } : {}),
             ...(segmentedRuby ? { segmentedRuby: true } : {}),
-            ...(voiceEntry ? { voiceEntry } : {}) });
+            ...(voiceEntry ? { voiceEntry } : {}),
+            ...(presentation ? { presentation } : {}) });
     }
 
     function clear(reason) {
@@ -308,7 +309,7 @@ function createActiveSampler(image) {
                             Boolean(sample.textbox));
                         return;
                     }
-                    if (candidate && sample.page.preparedEntry?.voiceEntry && !stillBound(sample)) {
+                    if (candidate && sample.page.preparedEntry && !stillBound(sample)) {
                         report(sample, "bound textbox changed during sampling", [], sample.visits, false);
                         return;
                     }

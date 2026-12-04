@@ -68,6 +68,11 @@ class ActivePageDiagnostics:
             voice_entry = payload.get("voiceEntry")
             if voice_entry in ("exact-start", "separator"):
                 metadata["voice_entry"] = voice_entry
+            presentation = payload.get("presentation")
+            if isinstance(presentation, dict):
+                family, entry = presentation.get("family"), presentation.get("entry")
+                if family in ("E/M/B", "E[]", "K") and entry in ("exact-start", "separator"):
+                    metadata["presentation"] = {"family": family, "entry": entry}
             if not error:
                 try:
                     measured_advances = payload.get("measuredAdvances") is True
