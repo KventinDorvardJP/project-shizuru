@@ -48,10 +48,17 @@ function launch() {
     child.stdout.pipe(process.stdout);
     child.stderr.pipe(process.stderr);
     child.on('error', error => { console.error(error.message); process.exitCode = 1; server.close(); });
-    child.on('close', code => {
+    child.on('exit', code => {
       server.close();
       socket?.destroy();
       process.exitCode = code ?? 1;
+      // Let buffered diagnostics drain, even if an inherited Windows handle keeps
+      // the stream open after the child process has exited.
+      const deadline = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }, 1000);
+      child.once('close', () => clearTimeout(deadline));
     });
   });
   process.on('SIGINT', stop);

@@ -42,8 +42,11 @@ function spawnChild(executable, parameters, label) {
   const child = spawn(executable, parameters, { cwd: root, windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] });
   child.on('error', fail);
   child.stdin.on('error', fail);
-  child.on('close', code => {
+  child.on('exit', code => {
     if (!stopping) fail(new Error(`${label} disconnected (exit ${code}).`));
+  });
+  child.stdout.on('end', () => {
+    if (!stopping) fail(new Error(`${label} closed its event stream.`));
   });
   return child;
 }
@@ -128,14 +131,24 @@ async function stop(code) {
   stopping = true;
   state.end();
   clearTimeout(paintTimeout);
-  surface?.destroy();
   // Closing either child pipe is also sufficient if the Electron process is killed.
   await Promise.all([tracker, backendChild].filter(Boolean).map(child => new Promise(done => {
     if (child.exitCode !== null || child.signalCode !== null || !child.pid) return done();
-    const deadline = setTimeout(() => child.kill(), 5000);
-    child.once('close', () => { clearTimeout(deadline); done(); });
+    const finish = () => {
+      clearTimeout(deadline);
+      child.removeListener('exit', finish);
+      child.stdout.destroy();
+      child.stdin.destroy();
+      done();
+    };
+    const deadline = setTimeout(() => {
+      child.kill();
+      finish();
+    }, 5000);
+    child.once('exit', finish);
     child.stdin.end();
   })));
+  surface?.destroy();
   app.exit(code);
 }
 
