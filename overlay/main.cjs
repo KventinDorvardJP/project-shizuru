@@ -141,7 +141,7 @@ async function stop(code) {
 
 function fail(error) {
   if (stopping) return;
-  console.error(`Overlay stopped: ${error.message}`);
+  console.error(`Overlay stopped: ${error instanceof Error ? error.message : String(error)}`);
   void stop(1);
 }
 
@@ -180,6 +180,8 @@ if (!controlPipe) {
   console.error('A Shizuru diagnostic overlay is already running.');
   app.exit(1);
 } else {
+  process.on('uncaughtException', fail);
+  process.on('unhandledRejection', fail);
   const parent = createConnection(controlPipe);
   parent.on('end', () => void stop(0));
   parent.on('error', fail);

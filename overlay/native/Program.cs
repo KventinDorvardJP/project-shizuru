@@ -94,7 +94,7 @@ internal sealed class Tracker : IDisposable
             Dispose();
             throw new InvalidOperationException("Cannot observe foreground and minimize transitions.");
         }
-        timer.Tick += (_, _) => Refresh();
+        timer.Tick += (_, _) => RefreshFromEvent();
         timer.Start();
     }
 
@@ -114,9 +114,23 @@ internal sealed class Tracker : IDisposable
     {
         if (pid == 0) return;
         if (kind == 3)
-            Refresh(forceEpoch: target != IntPtr.Zero && handle != target);
+            RefreshFromEvent(forceEpoch: target != IntPtr.Zero && handle != target);
         else if (handle == target && objectId == 0 && childId == 0)
-            Refresh(forceEpoch: kind is 0x16 or 0x17);
+            RefreshFromEvent(forceEpoch: kind is 0x16 or 0x17);
+    }
+
+    private void RefreshFromEvent(bool forceEpoch = false)
+    {
+        try
+        {
+            Refresh(forceEpoch);
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine($"Window tracking failed: {error.Message}");
+            ExitCode = 1;
+            Application.ExitThread();
+        }
     }
 
     private Snapshot Refresh(bool forceEpoch = false)

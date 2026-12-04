@@ -24,8 +24,10 @@ if (process.versions.electron) {
       });
     };
     contents.on('paint', (_event, _dirty, image) => {
+      const marker = image.crop({ x: 0, y: 0, width: 1, height: 1 }).toBitmap({ scaleFactor: 1 });
+      if (marker.length !== 4 || marker.readUInt32LE(0) !== 0xFF000000 + tokens[scene]) return;
       const bitmap = image.crop({ x: 0, y: 0, width: 1280, height: 720 }).toBitmap({ scaleFactor: 1 });
-      if (bitmap.readUInt32LE(0) !== 0xFF000000 + tokens[scene]) return;
+      assert.equal(bitmap.readUInt32LE(0), marker.readUInt32LE(0));
       assert.deepEqual(image.getSize(1), { width: 1920, height: 1080 });
       assert.deepEqual(image.getScaleFactors(), [1]);
       assert.equal(bitmap.length, 1280 * 720 * 4);
