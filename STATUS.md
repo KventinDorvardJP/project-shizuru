@@ -91,4 +91,9 @@ The decoder now removes the reported inline forms using narrower patterns than A
 - **Live regressions.** The two ordinary single-page controls returned 8 and 13 bound cells in 256 visits each and invalidated on native close. Jessica’s pages reported 33 bound cells in 384 visits and 18 in 256 visits, with native-close invalidation on her second page.
 - **Tests.** All 23 Python tests, 29 Node tests, and the hidden Electron renderer fixture passed.
 
+### Checkpoint C1 — Ruby and segmented body investigation
+
+- The owner accepted checkpoint B at `28e3e4e` for its tested diagnostic scope. The C1 replay at that revision identified `あの方` and `要請` as the ruby bases on Michael 3 and 5. The qualified parser counts font width classes for these spans. The bound native draw stream supplied complete ordered body and annotation runs over 27 and 28 fully revealed frames, respectively. Michael 5 invalidated on native close. [C1 authorization](https://github.com/KventinDorvardJP/project-shizuru/issues/7#issuecomment-7399569518) · [C1 evidence](docs/investigations/cs3-ruby-segmented-body.md)
+- The isolated reconstruction recovered 20 and 21 body cells with the authored newline gaps and excluded all ruby glyphs. The measured advances and integer segment origins overlap by `0.25` and `0.50` native units at the joins, so both pages fail unique-cell geometry. Live role provenance and visual validation of the segment boundary are the next checks proposed for owner review. The documentation-only checkpoint passed 23 Python and 29 Node regression tests.
+
 See [ROADMAP.md](ROADMAP.md) for milestones and [ARCHITECTURE.md](ARCHITECTURE.md) for decisions and open technical questions.

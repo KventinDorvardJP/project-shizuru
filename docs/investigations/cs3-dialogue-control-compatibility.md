@@ -4,6 +4,8 @@ On 2026-12-04, [issue #7](https://github.com/KventinDorvardJP/project-shizuru/is
 
 **Result.** Jessica’s exact `#E_2#M_A#B_0` page produced 18 native cells after confirming the parser and textbox started at its preceding `0x03` separator. Michael’s visually plain page passed that identity check and provided two complete body lines, with a single different character advance that the current sampler rejects. The two ruby pages split their body lines and drew annotations separately. They failed the existing full-line correspondence check. The probe verified native metrics and dismissal but did not draw or independently validate on-screen outlines for these pages.
 
+Checkpoint B later added measured advances for Michael’s verified plain page. The [C1 ruby follow-up](cs3-ruby-segmented-body.md) used that support to identify both ruby base spans and reconstruct body-only candidates, with a measured overlap at each ruby split.
+
 ## Exact controls and rejection
 
 The four exact decoded bodies locate records in the installed Japanese `data/scripts/talk/dat` files. The table gives hexadecimal file offsets and decimal byte offsets within each page. Page bodies exclude the `0x02` boundary. The compiled sequence between these adjacent pages is `02 03`. Both are zero-argument page delimiters to Shizuru, and the second delimiter separates the prior page from the next start. `0x01` is the zero-argument authored newline. The inspected page ranges contain no other binary opcodes or binary parameters. In particular, the text before each visually plain Japanese body is printable ASCII command syntax.
