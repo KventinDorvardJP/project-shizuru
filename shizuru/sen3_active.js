@@ -129,6 +129,7 @@ function samplePageWindow(image, sites, sample, bind, observe, finish) {
     const frames = new Map();
     const listeners = [];
     let candidate = null;
+    let completeFrames = 0;
     let stop;
     function cleanup() {
         observe(null);
@@ -151,6 +152,7 @@ function samplePageWindow(image, sites, sample, bind, observe, finish) {
                 else frames.delete(this.threadId);
                 const frame = this.frame;
                 if (!frame?.matches || frame.runs.length !== (sample.page.rubyPlan ?? sample.lines).length) return;
+                completeFrames++;
                 if (candidate && JSON.stringify(candidate.runs) !== JSON.stringify(frame.runs)) {
                     stop("matching page drawn with conflicting geometry");
                 } else if (!candidate?.bound) {
@@ -188,6 +190,7 @@ function samplePageWindow(image, sites, sample, bind, observe, finish) {
                 frame.runs.push(readNativeRun(context, text, frame.bound));
             }, (error, visits) => {
                 cleanup();
+                if (sample.page.preparedEntry?.trailingEmptyLine && completeFrames < 2) candidate = null;
                 finish(error, candidate, visits);
             });
         observe((threadId, context) => {
@@ -248,12 +251,13 @@ function createActiveSampler(image) {
     }
 
     function report(sample, error, runs = [], visits = 0, dismissalBound, measuredAdvances = false, segmentedRuby = false) {
-        const { voiceEntry, presentation } = sample.page?.preparedEntry ?? {};
+        const { voiceEntry, presentation, trailingEmptyLine } = sample.page?.preparedEntry ?? {};
         send({ type: "page-runs", pageId: sample.id, error, runs, visits, dismissalBound,
             ...(measuredAdvances ? { measuredAdvances: true } : {}),
             ...(segmentedRuby ? { segmentedRuby: true } : {}),
             ...(voiceEntry ? { voiceEntry } : {}),
-            ...(presentation ? { presentation } : {}) });
+            ...(presentation ? { presentation } : {}),
+            ...(trailingEmptyLine ? { trailingEmptyLine: true } : {}) });
     }
 
     function clear(reason) {
@@ -340,6 +344,7 @@ function createActiveSampler(image) {
         showPage(id, page, context) {
             retire();
             const lines = page.text.split("\n");
+            if (page.preparedEntry?.trailingEmptyLine) lines.pop();
             if (setupError) {
                 active = { id };
                 report(active, setupError);

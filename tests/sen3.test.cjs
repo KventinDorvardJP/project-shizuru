@@ -317,6 +317,77 @@ function activeCapture({ runSite = "movss", rubyFixture = false } = {}) {
     };
 }
 
+test("only the ordinary exact-start source with a single authored 01 02 ending qualifies", () => {
+    const buffer = pointer(["#k𠮷字", [1, 2, 0]]);
+    const [page] = decodePages(buffer);
+    assert.equal(page.text, "𠮷字\n");
+    assert.ok(page.preparedEntry.cursor.equals(buffer));
+    assert.deepEqual([...page.preparedEntry.bytes], [...Buffer.from("#k𠮷字"), 1, 2]);
+    assert.equal(page.preparedEntry.trailingEmptyLine, true);
+    for (const parts of [
+        ["𠮷字", [1, 2]], ["#k𠮷字\\n", [2]], ["#k𠮷字", [1, 1, 2]],
+        ["#k𠮷字", [1], "次", [1, 2]], ["#k", [1], "𠮷字", [2]],
+        ["#k𠮷字", [1, 1], "次", [2]], ["#k　 ", [1, 2]],
+        ["#k𠮷字", [1], "　", [2]], ["#k𠮷字", [1], "#E[5]", [2]],
+        [[3], "#k𠮷字", [1, 2]], ["#k𠮷字", [1, 3]], ["#k𠮷字", [1]],
+        ["#k𠮷字#18W", [1, 2]], ["#3K𠮷字", [1, 2]], [[0x11, 1, 0, 0, 0], "𠮷字", [1, 2]],
+    ]) {
+        const [negative] = decodePages(pointer([...parts, [0]]));
+        assert.equal(negative?.preparedEntry?.trailingEmptyLine, undefined, JSON.stringify(parts));
+    }
+});
+
+test("trailing empty row samples only repeated complete bound draws and rejects stale or mutated results", () => {
+    const capture = activeCapture();
+    const source = pointer(["#k𠮷字", [1, 2, 0]]);
+    const terminalBreak = source.add(Buffer.byteLength("#k𠮷字"));
+    const draw = () => capture.render("𠮷字", { advances: [34.125, 32.375] });
+    capture.prepare(source);
+    capture.display(source);
+    capture.tick();
+    capture.parse(source, draw, { source: source.add(2) });
+    capture.parse(source, draw, { caller: 0x30182a });
+    capture.parse(source, () => {});
+    capture.parse(source, () => capture.render("𠮷"));
+    capture.parse(source, () => { draw(); draw(); });
+    capture.parse(source, () => { draw(); capture.render(""); });
+    capture.parse(source, draw);
+    capture.tick();
+    assert.equal(capture.events.at(-1).type, "dialogue");
+    assert.equal(capture.tick(), 300);
+    capture.parse(source, draw);
+    capture.parse(source, () => capture.render("𠮷字", { advances: [32.375, 34.125] }));
+    assert.match(capture.events.at(-1).error, /conflicting geometry/);
+
+    for (const outcome of ["mutation", "retirement", "sampled"]) {
+        capture.prepare(source);
+        capture.display(source);
+        capture.tick();
+        capture.parse(source, draw);
+        capture.parse(source, draw);
+        if (outcome === "mutation") terminalBreak.writeU8(3);
+        if (outcome === "retirement") {
+            const late = [...capture.timers.values()][0].callback;
+            capture.dismiss(0x489239);
+            late();
+            assert.equal(capture.events.at(-1).reason, "native-close");
+            continue;
+        }
+        capture.tick();
+        const result = capture.events.at(-1);
+        if (outcome === "mutation") {
+            assert.match(result.error, /prepared page changed/);
+            terminalBreak.writeU8(1);
+        } else {
+            assert.equal(result.pageId, 4);
+            assert.equal(result.trailingEmptyLine, true);
+            assert.equal(result.measuredAdvances, true);
+            assert.equal(result.dismissalBound, true);
+            assert.deepEqual(result.runs[0].advances, [34.125, 32.375]);
+        }
+    }
+});
+
 test("active sampling requires the page start, caller and thread in one parser invocation", () => {
     const capture = activeCapture();
     const page = pointer(["#k𠮷", [1], "次", [0]]);

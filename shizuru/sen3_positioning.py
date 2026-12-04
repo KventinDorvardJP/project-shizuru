@@ -66,6 +66,17 @@ def page_lines(page):
     return lines
 
 
+def map_trailing_empty_page(page, runs):
+    body, newline, _ = page.rpartition("\n")
+    if not newline or not page.endswith("\n") or not body.strip() or len(page_lines(body)) != 1:
+        raise ValueError("expected one nonempty body row and one trailing newline")
+    if len(runs) != 1 or runs[0]["text"] != body:
+        raise ValueError("expected one complete measured body run before the trailing newline")
+    run = runs[0]
+    return character_cells(page, origin=(run["x"], run["y"]), height=run["height"],
+                           advances=run["advances"], char_indices=range(len(body)))
+
+
 def map_page(page, runs, *, measured_advances=False):
     lines = page_lines(page)
     by_text = {run["text"]: run for run in runs}

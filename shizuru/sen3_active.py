@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from . import sen3
 from .capture import status
-from .sen3_positioning import map_page, map_ruby_page
+from .sen3_positioning import map_page, map_ruby_page, map_trailing_empty_page
 
 
 def positioning_source():
@@ -73,6 +73,9 @@ class ActivePageDiagnostics:
                 family, entry = presentation.get("family"), presentation.get("entry")
                 if family in ("E/M/B", "E[]", "K") and entry in ("exact-start", "separator"):
                     metadata["presentation"] = {"family": family, "entry": entry}
+            trailing_empty_line = payload.get("trailingEmptyLine") is True
+            if trailing_empty_line:
+                metadata["trailing_empty_line"] = True
             if not error:
                 try:
                     measured_advances = payload.get("measuredAdvances") is True
@@ -80,7 +83,11 @@ class ActivePageDiagnostics:
                     if (measured_advances or segmented_ruby) and binding is not True:
                         raise ValueError("measured advances require a dismissal-bound page")
                     runs = payload["runs"]
-                    if segmented_ruby:
+                    if trailing_empty_line:
+                        if not measured_advances or segmented_ruby:
+                            raise ValueError("trailing empty line requires ordinary measured advances")
+                        cells = map_trailing_empty_page(self.text, runs)
+                    elif segmented_ruby:
                         cells, correction = map_ruby_page(self.text, runs)
                     else:
                         cells = map_page(self.text, runs, measured_advances=measured_advances)

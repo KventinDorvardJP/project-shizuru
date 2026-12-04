@@ -129,7 +129,10 @@ function decodePages(address) {
             const presentation = policy?.entry === entry ? policy : null;
             const leadingVoice = !captureOnly && sourceControl === "leading-voice" && boundary === 0x02 &&
                 text === body && !body.includes("#");
-            if (ruby || presentation || leadingVoice) {
+            const trailingEmptyLine = page.ordinary && tokens.length === 1 && tokens[0].family === "k" &&
+                entry === "exact-start" && boundary === 0x02 && sourceBody === body && !body.includes("#") &&
+                body.endsWith("\n") && body.indexOf("\n") === body.length - 1;
+            if (ruby || presentation || leadingVoice || trailingEmptyLine) {
                 // Copy the bytes proven by this preparation, including the delimiter
                 // when the parser starts there. Never search backward from the body.
                 const fromSeparator = entry === "separator" && !ruby?.exactStart;
@@ -138,11 +141,12 @@ function decodePages(address) {
                 try {
                     const bytes = new Uint8Array(cursor.readByteArray(size));
                     if (bytes.length === size && (!fromSeparator || bytes[0] === 0x03) &&
-                        bytes[size - 1] === boundary &&
+                        bytes[size - 1] === boundary && (!trailingEmptyLine || bytes[size - 2] === 0x01) &&
                         (leadingVoice ? matchesLeadingVoice(bytes, Number(fromSeparator), body)
                             : preparedTextMatches(bytes, Number(fromSeparator), text))) {
-                        page.preparedEntry = { cursor, bytes, measuredAdvances: leadingVoice ||
+                        page.preparedEntry = { cursor, bytes, measuredAdvances: leadingVoice || trailingEmptyLine ||
                             presentation?.measuredAdvances === true };
+                        if (trailingEmptyLine) page.preparedEntry.trailingEmptyLine = true;
                         if (leadingVoice) page.preparedEntry.voiceEntry = entry;
                         if (presentation) page.preparedEntry.presentation = { family: presentation.family, entry };
                         if (ruby) page.rubyPlan = ruby.slots;

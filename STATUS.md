@@ -143,4 +143,10 @@ The decoder now removes the reported inline forms using narrower patterns than A
 - Original camp p48 is Rean’s first reply in Lecter’s April 23 conversation. The exact `tk_lecter.dat` record ends in one authored line break before the page boundary. In the isolated replay, 11 complete parser frames produced the same bound 11-character body run and no trailing glyph draw. Advancing retired p48 on `native-close` before the next reply sampled. [Source, replay and measurements](docs/investigations/cs3-authored-empty-lines.md)
 - The tested trailing case supports mapping measured body cells at the original code-point offsets, with no cell for the terminal newline. Interior gaps and overlay alignment remain unverified. D1 delivered research and an isolated probe. All 27 Python and 44 Node tests and the hidden Electron fixture passed.
 
+## Trailing authored empty row (issue #8, checkpoint D2)
+
+- **Starting revision.** `06b33820d37d3e0ab43909290ff419c15b05691b`, accepted for D1. The exact-start `#k` path qualifies one nonempty body row followed by binary `01 02`. The original text and bytes include the newline. The sampler requires repeated matching complete draws of the single body run in a bounded window. The mapper uses its measured metrics at the original indices. [D2 authorization](https://github.com/KventinDorvardJP/project-shizuru/issues/8#issuecomment-7427190642)
+- **Live overlay.** At framed 1280 × 720 and DPI 96, Lecter’s opener and Rean’s replies sampled 18, 11 and 14 bound cells in 256 visits each. The owner confirmed alignment at indices 0–10 on the trailing-empty target, an unmarked final row, and clearance on advance and native close. [Replay and metrics](docs/investigations/cs3-authored-empty-lines.md#production-overlay-checkpoint-d2)
+- **Tests.** All 28 Python tests, 46 Node tests and the hidden Electron renderer fixture passed. Other empty-line layouts remain outside the qualified scope.
+
 See [ROADMAP.md](ROADMAP.md) for milestones and [ARCHITECTURE.md](ARCHITECTURE.md) for decisions and open technical questions.

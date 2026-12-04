@@ -31,6 +31,31 @@ def reports(stream):
 
 
 class ActivePageTests(unittest.TestCase):
+    def test_trailing_empty_line_preserves_text_and_requires_a_complete_bound_measured_run(self):
+        updates = []
+        active = ActivePageDiagnostics(emit=updates.append)
+        original = "𠮷字\n"
+        active.handle({**dialogue(1), "text": original})
+        run = {**sample(1)["runs"][0], "advances": [33.25, 32.375]}
+        valid = {**sample(1), "runs": [run], "trailingEmptyLine": True,
+                 "measuredAdvances": True, "dismissalBound": True}
+        for bad in ({"dismissalBound": False}, {"measuredAdvances": False}, {"segmentedRuby": True},
+                    {"trailingEmptyLine": False}, {"runs": []}, {"runs": [run, run]},
+                    {"runs": [{**run, "advances": [33.25]}]},
+                    {"runs": [{**run, "advances": [33.25, float("inf")]}]}):
+            active.handle({**valid, **bad})
+            self.assertEqual(updates[-1]["state"], "unavailable")
+            self.assertEqual(updates[-1]["cells"], [])
+        active.handle(valid)
+        self.assertEqual(updates[-1]["state"], "sampled")
+        self.assertEqual(updates[-1]["text"], original)
+        self.assertEqual([cell["char_index"] for cell in updates[-1]["cells"]], [0, 1])
+        self.assertEqual([cell["left"] for cell in updates[-1]["cells"]], [40, 73.25])
+        active.handle({"type": "page-invalidated", "pageId": 1, "reason": "native-close"})
+        active.handle(valid)
+        self.assertEqual(updates[-1]["state"], "invalidated")
+        self.assertEqual(updates[-1]["cells"], [])
+
     def test_measured_metrics_require_binding_and_discard_results_after_close(self):
         updates = []
         active = ActivePageDiagnostics(emit=updates.append)
