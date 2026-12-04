@@ -1,0 +1,15 @@
+{
+  "name": "shizuru-diagnostic-overlay",
+  "version": "0.1.0",
+  "private": true,
+  "main": "main.cjs",
+  "engines": { "node": ">=22.12.0" },
+  "scripts": {
+    "build:native": "dotnet build native -c Release",
+    "start": "node launch.cjs",
+    "test": "node --test ../tests/overlay.test.cjs"
+  },
+  "devDependencies": {
+    "electron": "44.10.1"
+  }
+}

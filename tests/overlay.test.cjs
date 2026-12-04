@@ -1,0 +1,160 @@
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
+const { existsSync } = require('node:fs');
+const { join } = require('node:path');
+const { createInterface } = require('node:readline');
+const { test } = require('node:test');
+const { OverlayState, projectCell, viewportStatus } = require('../overlay/state.cjs');
+
+const cell = { char_index: 13, left: 569, top: 75, right: 601.375, bottom: 117 };
+const layout = {
+  pid: 1234, revision: 1, epoch: 3, epoch_ns: '100', State: 'windowed',
+  X: 8, Y: 31, Width: 1280, Height: 720, Dpi: 96,
+};
+
+function started(options = {}) {
+  const state = new OverlayState({ fullClient: true, status: true, boundaries: true, indices: false, ...options });
+  state.backend({ type: 'session-start', session_id: 'a', pid: layout.pid });
+  state.viewport(layout);
+  return state;
+}
+
+function event(state, pageId, fields) {
+  state.backend({ type: 'active-page', session_id: 'a', page_id: pageId, ...fields });
+}
+
+function sampled(state, pageId = 1, opened = '101') {
+  event(state, pageId, { state: 'pending', received_ns: opened });
+  event(state, pageId, { state: 'sampled', dismissal_bound: true, cells: [cell] });
+}
+
+test('physical 720p and 1080p mapping retains fractional widths, with desktop origin applied once', () => {
+  const projected = projectCell(cell, layout);
+  assert.equal(projected.index, 13);
+  assert.equal(projected.x + layout.X, 8 + 569 * (2 / 3));
+  assert.equal(projected.y + layout.Y, 81);
+  assert.equal(projected.width, 32.375 * (2 / 3));
+  assert.equal(projected.height, 28);
+  assert.deepEqual(projectCell(cell, { ...layout, X: -1600, Y: 42, Dpi: 144 }), projected);
+  assert.deepEqual(projectCell({ ...cell, left: 540, right: 572.375 }, { ...layout, Width: 1920, Height: 1080 }),
+    { index: 13, x: 540, y: 75, width: 32.375, height: 42 });
+});
+
+test('known-size, framed and operator-confirmed full-client geometry are all required', () => {
+  assert.equal(viewportStatus(layout, false), 'full-client viewport unconfirmed');
+  assert.equal(viewportStatus({ ...layout, Width: 1600, Height: 900 }, true), 'unsupported client size');
+  assert.equal(viewportStatus({ ...layout, Width: 1280, Height: 800 }, true), 'unsupported client size');
+  const state = started();
+  sampled(state);
+  state.viewport({ ...layout, epoch: 4, State: 'windowed-mode-required' });
+  assert.equal(state.scene(), null);
+  state.viewport({ ...layout, epoch: 5, State: 'geometry-unavailable' });
+  assert.equal(state.scene(), null);
+  state.viewport({ ...layout, epoch: 6, epoch_ns: '200', Width: 1280, Height: 800 });
+  sampled(state, 2, '205');
+  assert.deepEqual(state.scene().cells, []);
+  assert.match(state.scene().status[2], /unsupported client size/);
+});
+
+test('native close and reset permanently retire the matching page and reject delayed results', () => {
+  const state = started({ indices: true });
+  sampled(state);
+  assert.equal(state.scene().cells.length, 1);
+  assert.equal(state.scene().indices, true);
+  assert.match(state.scene().status[2], /Native visibility unverified/);
+  event(state, 1, { state: 'invalidated', reason: 'native-close' });
+  assert.deepEqual(state.scene().cells, []);
+  assert.match(state.scene().status[1], /native-close/);
+  sampled(state, 1);
+  assert.deepEqual(state.scene().cells, []);
+  sampled(state, 2);
+  event(state, 1, { state: 'invalidated', reason: 'native-reset' });
+  assert.equal(state.scene().cells.length, 1);
+  event(state, 2, { state: 'invalidated', reason: 'native-reset' });
+  assert.deepEqual(state.scene().cells, []);
+});
+
+test('a replacement immediately clears old cells, including unavailable and unbound results', () => {
+  const state = started();
+  sampled(state);
+  event(state, 2, { state: 'pending', received_ns: '102' });
+  assert.deepEqual(state.scene().cells, []);
+  event(state, 2, { state: 'unavailable' });
+  assert.match(state.scene().status[1], /unavailable/);
+  event(state, 3, { state: 'pending', received_ns: '103' });
+  event(state, 3, { state: 'sampled', dismissal_bound: false, cells: [cell] });
+  assert.deepEqual(state.scene().cells, []);
+  event(state, 4, { state: 'pending', received_ns: '104' });
+  event(state, 4, { state: 'sampled', dismissal_bound: true, cells: [{ ...cell, top: NaN }] });
+  assert.deepEqual(state.scene().cells, []);
+});
+
+test('position-only changes preserve the scene, focus and physical-layout changes require fresh pages', () => {
+  const state = started();
+  sampled(state);
+  const before = state.scene();
+  state.viewport({ ...layout, X: -1300, Y: 40 });
+  assert.deepEqual(state.scene(), before);
+  state.viewport({ ...layout, State: 'background', epoch: 4, epoch_ns: '120' });
+  assert.equal(state.scene(), null);
+  state.viewport({ ...layout, epoch: 5, epoch_ns: '140' });
+  assert.deepEqual(state.scene().cells, []);
+  // This page arrived late over the backend pipe, after the new viewport snapshot.
+  sampled(state, 2, '139');
+  assert.deepEqual(state.scene().cells, []);
+  sampled(state, 3, '141');
+  assert.equal(state.scene().cells.length, 1);
+  state.viewport({ ...layout, State: 'minimized', epoch: 6, epoch_ns: '160' });
+  assert.equal(state.scene(), null);
+  state.viewport({ ...layout, Dpi: 120, Width: 1920, Height: 1080, epoch: 7, epoch_ns: '180' });
+  assert.deepEqual(state.scene().cells, []);
+  sampled(state, 4, '181');
+  assert.equal(state.scene().cells[0].width, 32.375);
+});
+
+test('disconnect or session end clears the scene, including after a restart with the same PID', () => {
+  const state = started({ status: false });
+  sampled(state);
+  assert.ok(state.scene());
+  state.backend({ type: 'session-end', session_id: 'a' });
+  assert.equal(state.scene(), null);
+  state.backend({ type: 'session-start', session_id: 'b', pid: layout.pid });
+  state.viewport(layout);
+  assert.equal(state.view, null);
+  state.viewport({ ...layout, revision: 3, epoch: 6, epoch_ns: '200' });
+  sampled(state, 2, '201');
+  assert.equal(state.scene(), null);
+  state.end();
+  assert.equal(state.scene(), null);
+});
+
+const presenter = join(__dirname, '..', 'overlay', 'native', 'bin', 'Release', 'net10.0-windows', 'Presenter.exe');
+test('Win32 presenter reports target changes and exits cleanly on control-pipe EOF', {
+  skip: process.platform !== 'win32' || !existsSync(presenter),
+  timeout: 10000,
+}, async t => {
+  const child = spawn(presenter, [], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  t.after(() => { if (child.exitCode === null) child.kill(); });
+  const closed = once(child, 'close');
+  let stderr = '';
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  const output = createInterface({ input: child.stdout });
+  const command = Buffer.alloc(16);
+  command.writeInt32LE(1, 0);
+  command.writeInt32LE(2147483647, 4); // No such thread-affine game window.
+  command.writeInt32LE(2, 8);
+  child.stdin.write(command);
+  let snapshot;
+  for await (const line of output) {
+    const update = JSON.parse(line);
+    if (update.revision === 2) {
+      snapshot = update;
+      child.stdin.end();
+    }
+  }
+  const [code] = await closed;
+  assert.equal(code, 0, stderr);
+  assert.equal(snapshot?.State, 'no-target');
+  assert.equal(snapshot.pid, 2147483647);
+});

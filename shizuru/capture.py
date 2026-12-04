@@ -1,5 +1,6 @@
 import hashlib
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Event
@@ -39,10 +40,10 @@ def verify_image(path, adapter):
                            f"Expected {adapter.IMAGE_SHA256}.")
 
 
-def receive(events, game_id, diagnostics=None, detached=None):
+def receive(events, game_id, diagnostics=None, detached=None, *, stop=None):
     deadline = monotonic() + 10
     ready = False
-    while True:
+    while stop is None or not stop.is_set():
         timeout = 0.25
         if not ready:
             remaining = deadline - monotonic()
@@ -89,9 +90,14 @@ def receive(events, game_id, diagnostics=None, detached=None):
                 print(text, end="\n\n", flush=True)
 
 
-def capture_session(frida, device, process, adapter, source, diagnostics=None):
+def capture_session(frida, device, process, adapter, source, diagnostics=None, *, stop=None, overlay=None):
     path = image_path(process, adapter)
     verify_image(path, adapter)
+    with (nullcontext(diagnostics) if overlay is None else overlay(process.pid)) as diagnostic:
+        attach(frida, device, process, path, adapter, source, diagnostic, stop)
+
+
+def attach(frida, device, process, path, adapter, source, diagnostics, stop):
     events = Queue()
     detached = Event()
     session = None
@@ -115,14 +121,14 @@ def capture_session(frida, device, process, adapter, source, diagnostics=None):
         script = session.create_script(source, name=adapter.GAME_ID, runtime="qjs")
         script.on("message", lambda message, data: events.put(("message", message)))
         script.load()
-        receive(events, adapter.GAME_ID, diagnostics, detached)
+        receive(events, adapter.GAME_ID, diagnostics, detached, stop=stop)
     except frida.ProcessNotFoundError:
         status("Game exited during attachment.")
     except frida.InvalidOperationError as error:
         if session is None or not session.is_detached:
             raise CaptureError(f"Instrumentation setup failure: {error}") from error
         # A detach during script creation/load may be reported through both APIs.
-        receive(events, adapter.GAME_ID, diagnostics, detached)
+        receive(events, adapter.GAME_ID, diagnostics, detached, stop=stop)
     finally:
         try:
             if diagnostics is not None:
@@ -139,20 +145,26 @@ def capture_session(frida, device, process, adapter, source, diagnostics=None):
                     session.detach()
 
 
-def run_capture(frida, adapter, *, source=None, diagnostics_factory=None):
+def run_capture(frida, adapter, *, source=None, diagnostics_factory=None, overlay=None, stop=None):
     if source is None:
         source = adapter.SCRIPT.read_text(encoding="utf-8")
     device = frida.get_local_device()
     waiting = False
-    while True:
+    def wait():
+        if stop is None:
+            sleep(1)
+        else:
+            stop.wait(1)
+
+    while stop is None or not stop.is_set():
         target = select_target(device.enumerate_processes(scope="full"), adapter)
         if target is None:
             if not waiting:
                 status(f"Waiting for {adapter.IMAGE_NAME}. Start the supported Japanese game.")
             waiting = True
-            sleep(1)
+            wait()
             continue
         waiting = False
         diagnostics = diagnostics_factory() if diagnostics_factory is not None else None
-        capture_session(frida, device, target, adapter, source, diagnostics)
-        sleep(1)
+        capture_session(frida, device, target, adapter, source, diagnostics, stop=stop, overlay=overlay)
+        wait()

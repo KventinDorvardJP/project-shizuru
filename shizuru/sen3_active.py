@@ -15,18 +15,23 @@ def positioning_source():
 
 
 class ActivePageDiagnostics:
-    def __init__(self):
+    def __init__(self, emit=None):
         self.session_id = uuid4().hex
+        self.emit = emit if emit is not None else self.log
         self.last_id = 0
         self.page_id = None
         self.text = None
 
+    @staticmethod
+    def log(event):
+        status(json.dumps(event, ensure_ascii=False, allow_nan=False))
+
     def publish(self, state, cells=(), **detail):
-        status(json.dumps({
+        self.emit({
             "type": "active-page", "session_id": self.session_id, "page_id": self.page_id,
             "text": self.text, "state": state, "visibility": "unverified",
             "cells": [asdict(cell) for cell in cells], **detail,
-        }, ensure_ascii=False, allow_nan=False))
+        })
 
     def clear(self, reason=None):
         if self.page_id is not None:

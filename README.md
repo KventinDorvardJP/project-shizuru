@@ -16,7 +16,7 @@ Named after Shizuru from Rewrite, the project aims to integrate language assista
 
 ## Project status
 
-**Early development — Cold Steel III console capture prototype.**
+**Early development — Cold Steel III console capture and opt-in overlay diagnostics.**
 
 The next Cold Steel III priority after reliable standalone capture is in-game Yomitan lookup.
 
@@ -94,7 +94,35 @@ Run this on the same supported Japanese build and start a fresh conversation aft
 .\.venv\Scripts\python.exe -m shizuru --native-positioning
 ```
 
-The capture command still writes dialogue to stdout. Stderr includes JSON lines with a session ID, page ID, decoded text, state, and any native cells. Indices are zero-based Unicode code points. Authored newlines have no cells. Keep each sampled result tied to its session and page ID, and discard it when that page is invalidated or capture ends. Visibility is unverified and a result can outlive the on-screen textbox. The diagnostic covers ordinary, fully revealed, fixed-advance body draws with one run per authored line. See [the live checks and limits](docs/investigations/cs3-native-character-positioning.md#automatic-association-issue-5).
+The capture command still writes dialogue to stdout. Stderr includes JSON lines with a session ID, page ID, decoded text, state, and any native cells. Indices are zero-based Unicode code points. Authored newlines have no cells. A bound textbox can invalidate on native close or reset. Honor invalidation and session end, and treat positive visibility as unverified. The diagnostic covers ordinary, fully revealed, fixed-advance body draws with one run per authored line. See [the live checks and limits](docs/investigations/cs3-native-character-positioning.md#automatic-association-issue-5).
+
+### Live diagnostic character boundaries
+
+Set up the same x64 Python 3.12 venv and Frida 17.30.1 as above. Install x64 Node.js 22.12 or later and the x64 .NET 10 SDK with Windows Desktop support. The npm lockfile pins Electron 44.10.1. From the repository root in an interactive Windows terminal:
+
+```powershell
+npm.cmd --prefix overlay ci
+npm.cmd --prefix overlay run build:native
+npm.cmd --prefix overlay start -- --full-client --indices
+```
+
+Use the qualified Japanese Steam game in framed windowed mode with a 1280 × 720 or 1920 × 1080 **client** fully inside one monitor. Pass `--full-client` only if the game content fills that client without bars. Win32 can measure the client rectangle, while the internal viewport is still unverified. The overlay waits for a fresh captured page after the game window is detected. Keep other capture frontends closed during the check so Shizuru owns the capture session.
+
+Cyan outlines and a compact status panel are on by default. `--indices` adds zero-based decoded code-point indices. `--no-status` and `--no-boundaries` turn off their respective displays. Dialogue still prints in the terminal. The overlay displays native sampled cells and labels visibility as unverified.
+
+At the 4/23 field exercise camp, fully reveal Jessica’s first multiline textbox and hold it for about seven seconds. Expect 33 outlines when the sample binds, with index gaps at the two authored newlines. Advance to her `#M_A` page and check that dialogue continues while those outlines clear. Try another textbox location and a final page that returns bound cells. Dismiss the final textbox and check for `native-close` without advancing to another captured page.
+
+Move the game window within the same monitor and check alignment again. After Alt+Tab, minimize/restore, a monitor or DPI change, or a client size change, open a fresh page to resume outlines. Try both supported sizes where the desktop fits the framed window. An unconfirmed full-client setting, unsupported size, off-monitor region, borderless or exclusive presentation suppresses outlines. The viewport reason appears in the panel when safe to present it, or in the terminal. Press Ctrl+C in the terminal to shut down. Game exit clears the display and capture waits for the game to restart.
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+node --test tests/sen3.test.cjs tests/overlay.test.cjs
+node tests/overlay-renderer.cjs
+```
+
+The renderer fixture runs Electron in the interactive Windows session and keeps its window hidden.
+
+See [overlay validation and limitations](STATUS.md#live-diagnostic-overlay-issue-6) and [code provenance](licenses/overlay-provenance.md).
 
 ### One-shot native positioning diagnostic
 

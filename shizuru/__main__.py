@@ -9,8 +9,10 @@ from .sen3_active import ActivePageDiagnostics, positioning_source
 
 def main():
     parser = argparse.ArgumentParser(description="Capture Japanese Cold Steel III dialogue.")
-    parser.add_argument("--native-positioning", action="store_true",
-                        help="write experimental active-page geometry as JSON on stderr")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--native-positioning", action="store_true",
+                      help="write experimental active-page geometry as JSON on stderr")
+    mode.add_argument("--overlay-backend", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if sys.platform != "win32" or sys.version_info[:2] != (3, 12) or struct.calcsize("P") != 8:
         parser.exit(1, "Shizuru requires Windows and x64 CPython 3.12.\n")
@@ -27,7 +29,10 @@ def main():
         parser.exit(1, "Shizuru requires frida==17.30.1. Install requirements.txt.\n")
 
     try:
-        if args.native_positioning:
+        if args.overlay_backend:
+            from .overlay_backend import run_overlay_backend
+            run_overlay_backend(frida)
+        elif args.native_positioning:
             run_capture(frida, sen3, source=positioning_source(), diagnostics_factory=ActivePageDiagnostics)
         else:
             run_capture(frida, sen3)
