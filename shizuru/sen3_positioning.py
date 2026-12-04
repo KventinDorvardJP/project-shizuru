@@ -45,6 +45,8 @@ def character_cells(
             raise ValueError("decoded code-point indices must increase within the page")
         if category(decoded_page[index]) in {"Cc", "Cf", "Cs", "Zl", "Zp"}:
             raise ValueError("line breaks and control characters cannot have cells")
+        if type(advance) not in (int, float) or not isfinite(advance) or advance <= 0:
+            raise ValueError("each advance must be a finite positive number")
         right = x + advance
         if not isfinite(right) or right <= x:
             raise ValueError("each advance must form finite bounds with positive width")
@@ -64,11 +66,13 @@ def page_lines(page):
     return lines
 
 
-def map_page(page, runs):
+def map_page(page, runs, *, measured_advances=False):
     lines = page_lines(page)
     by_text = {run["text"]: run for run in runs}
     if len(by_text) != len(runs) or set(by_text) != set(lines):
         raise ValueError("expected exactly one sampled geometry for every page line")
+    if measured_advances and list(by_text) != lines:
+        raise ValueError("measured runs must match authored line order")
 
     cells = []
     offset = 0
@@ -76,13 +80,16 @@ def map_page(page, runs):
     for line in lines:
         run = by_text[line]
         advances = run["advances"]
-        if len(advances) != len(line) or any(width != advances[0] for width in advances):
+        if len(advances) != len(line):
+            raise ValueError("expected one advance per decoded code point")
+        if not measured_advances and any(width != advances[0] for width in advances):
             raise ValueError("expected one fixed advance per decoded code point")
         if previous is not None and (
             run["x"] != previous["x"] or run["y"] < previous["y"] + previous["height"]
-            or run["height"] != previous["height"] or advances[0] != previous["advances"][0]
+            or run["height"] != previous["height"]
+            or (not measured_advances and advances[0] != previous["advances"][0])
         ):
-            raise ValueError("sampled lines do not form one ordered fixed-advance textbox")
+            raise ValueError("sampled lines do not form one ordered textbox")
         cells.extend(character_cells(
             page, origin=(run["x"], run["y"]), advances=advances, height=run["height"],
             char_indices=range(offset, offset + len(line)),

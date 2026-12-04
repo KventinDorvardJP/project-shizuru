@@ -6,6 +6,7 @@
 
 const BUFFER_LIMIT = 4096;
 const SEPARATOR_PAGE_PREFIX = "#E_2#M_A#B_0";
+const MEASURED_PAGE_PREFIX = "#E_0#M_0#B_0";
 const PREPARE = "e8 ?? ?? ?? ?? eb ?? ?? 8d 05 ?? ?? ?? ?? ba 00 04 00 00 ?? 8d 4c ?? 30 e8 ?? ?? ?? ?? ?? 0f";
 // Agent's first system-message site calls the same textbox preparation function.
 const SYSTEM_PREPARE = "e8 ?? ?? ?? ?? ?? 8b 7c ?? ?? 2b";
@@ -34,14 +35,16 @@ function decodePages(address) {
                 ordinary: !removedMaPrefix && ordinary && (text === body || text === "#k" + body),
                 ...(removedMaPrefix ? { geometryDetail: "renderer correspondence for #M_A pages is unverified" } : {}),
             };
-            if (ordinary && separator && !body.includes("#") && text === SEPARATOR_PAGE_PREFIX + body) {
+            const measuredAdvances = text === MEASURED_PAGE_PREFIX + body;
+            if (ordinary && separator && !body.includes("#") &&
+                (measuredAdvances || text === SEPARATOR_PAGE_PREFIX + body)) {
                 // The scan consumed this delimiter in the same preparation. Keep an
                 // independent copy of the exact range so a reused buffer can fail closed.
                 const size = offset - start + 2;
                 try {
                     const bytes = new Uint8Array(separator.readByteArray(size));
                     if (bytes.length === size && bytes[0] === 0x03 && bytes[size - 1] === boundary) {
-                        page.separatorEntry = { cursor: separator, bytes };
+                        page.separatorEntry = { cursor: separator, bytes, measuredAdvances };
                         delete page.geometryDetail;
                     }
                 } catch (_) {

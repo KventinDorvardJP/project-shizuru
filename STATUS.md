@@ -83,4 +83,12 @@ The decoder now removes the reported inline forms using narrower patterns than A
 - **Live exclusions.** Michael’s three known pages continued to emit text and reported unavailable geometry with zero visits. Two subsequent ordinary single-page results contained 8 and 13 bound cells in 256 visits each and both invalidated on native close.
 - **Tests.** All 20 Python tests, 27 Node tests, and the hidden Electron renderer fixture passed.
 
+### Checkpoint B
+
+- **Starting revision.** `76e88645a525a1b28b566a076a2a7412b3db2d07`. Automatic geometry admits the exact leading `#E_0#M_0#B_0` form with ordinary body text, the verified in-buffer `0x03` separator and agreement between the qualified cursor and bound textbox source. It uses finite positive measured advances in decoded code-point order and reports the accepted line origins, heights and vectors. [Owner authorization](https://github.com/KventinDorvardJP/project-shizuru/issues/7#issuecomment-7399409721)
+- Measured advances require one exact body run per authored line, stable origins and full vectors across complete draws, and the existing glyph-count, transform, line-layout and dismissal checks. Ordinary and Jessica pages retain their fixed-advance rules, as does the standalone sampler. Ruby and segmented rendering remain outside this checkpoint.
+- **Live overlay.** Michael’s middle page returned 24 bound cells in 384 visits. The terminal reported origins `(965, 75)` and `(965, 121)`, height 42, and advance 33.25 for the first code point and 32.375 for the remaining 23. Reconstructing cells from those vectors gave the first two x intervals `[965, 998.25)` and `[998.25, 1030.625)`. The second line restarted at x=965 with index 12, leaving the authored newline at index 11 without a cell. At 720p the width difference is about 0.58 physical pixels. The owner confirmed that the outlines and indices aligned and cleared on advance. Both surrounding ruby pages continued to print text with geometry unavailable.
+- **Live regressions.** The two ordinary single-page controls returned 8 and 13 bound cells in 256 visits each and invalidated on native close. Jessica’s pages reported 33 bound cells in 384 visits and 18 in 256 visits, with native-close invalidation on her second page.
+- **Tests.** All 23 Python tests, 29 Node tests, and the hidden Electron renderer fixture passed.
+
 See [ROADMAP.md](ROADMAP.md) for milestones and [ARCHITECTURE.md](ARCHITECTURE.md) for decisions and open technical questions.

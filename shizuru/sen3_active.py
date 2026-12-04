@@ -67,10 +67,18 @@ class ActivePageDiagnostics:
                 metadata["dismissal_bound"] = binding
             if not error:
                 try:
-                    cells = map_page(self.text, payload["runs"])
+                    measured_advances = payload.get("measuredAdvances") is True
+                    if measured_advances and binding is not True:
+                        raise ValueError("measured advances require a dismissal-bound page")
+                    runs = payload["runs"]
+                    cells = map_page(self.text, runs, measured_advances=measured_advances)
                 except (KeyError, TypeError, ValueError, OverflowError) as mapping_error:
                     error = str(mapping_error)
                 else:
+                    if measured_advances:
+                        metadata["native_lines"] = [
+                            {field: run[field] for field in ("x", "y", "height", "advances")} for run in runs
+                        ]
                     self.publish("sampled", cells, **metadata)
                     return
             self.publish("unavailable", detail=error, **metadata)

@@ -31,6 +31,22 @@ def reports(stream):
 
 
 class ActivePageTests(unittest.TestCase):
+    def test_measured_metrics_require_binding_and_discard_results_after_close(self):
+        updates = []
+        active = ActivePageDiagnostics(emit=updates.append)
+        measured = sample(1)
+        measured["runs"][0]["advances"] = [33.25, 32.375]
+        active.handle(dialogue(1))
+        active.handle({**measured, "measuredAdvances": True, "dismissalBound": False})
+        self.assertEqual(updates[-1]["state"], "unavailable")
+        active.handle({**measured, "measuredAdvances": True, "dismissalBound": True})
+        self.assertEqual(updates[-1]["native_lines"][0]["advances"], [33.25, 32.375])
+        self.assertEqual([cell["left"] for cell in updates[-1]["cells"]], [40, 73.25, 40])
+        active.handle({"type": "page-invalidated", "pageId": 1, "reason": "native-close"})
+        active.handle({**measured, "measuredAdvances": True, "dismissalBound": True})
+        self.assertEqual(updates[-1]["state"], "invalidated")
+        self.assertNotIn("native_lines", updates[-1])
+
     def test_unicode_alignment_and_stale_results_for_identical_text(self):
         active = ActivePageDiagnostics()
         with redirect_stderr(io.StringIO()) as err:

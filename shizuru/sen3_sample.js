@@ -63,7 +63,7 @@ function sampleRuns(lines) {
             nextLine = 0;
         }
         if (!expected.has(text)) return;
-        const run = readFixedRun(context, text);
+        const run = readNativeRun(context, text);
         const previous = runs.get(text);
         if (previous && JSON.stringify(previous) !== JSON.stringify(run)) {
             throw new Error("matching line drawn with conflicting geometry");
@@ -74,7 +74,7 @@ function sampleRuns(lines) {
     });
 }
 
-function readFixedRun(c, text) {
+function readNativeRun(c, text, measuredAdvances = false) {
     const glyphCount = Array.from(text).length;
     if (c.r10.add(4 * glyphCount).readS32() !== -1) {
         throw new Error("glyph count does not match decoded code-point count");
@@ -105,7 +105,10 @@ function readFixedRun(c, text) {
         const metric = alternate ? (half < 0 ? fixed >> 1 : half) : fixed;
         advances.push(Math.max(record.readS16(), metric) * height * stretch / units);
     }
-    if (advances.some(advance => advance <= 0 || advance !== advances[0])) {
+    if (advances.some(advance => !Number.isFinite(advance) || advance <= 0)) {
+        throw new Error("run has a non-finite or non-positive advance");
+    }
+    if (!measuredAdvances && advances.some(advance => advance !== advances[0])) {
         throw new Error("run does not have a positive fixed advance");
     }
     return { text, x, y, height, advances };

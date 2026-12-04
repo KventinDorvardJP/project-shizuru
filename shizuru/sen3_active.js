@@ -102,7 +102,7 @@ function samplePageWindow(image, sites, sample, bind, observe, finish) {
                     frame.matches = false;
                     return;
                 }
-                frame.runs.push(readFixedRun(context, text));
+                frame.runs.push(readNativeRun(context, text, sample.page.separatorEntry?.measuredAdvances));
             }, (error, visits) => {
                 cleanup();
                 finish(error, candidate, visits);
@@ -162,8 +162,9 @@ function createActiveSampler(image) {
         return previous;
     }
 
-    function report(pageId, error, runs = [], visits = 0, dismissalBound) {
-        send({ type: "page-runs", pageId, error, runs, visits, dismissalBound });
+    function report(pageId, error, runs = [], visits = 0, dismissalBound, measuredAdvances = false) {
+        send({ type: "page-runs", pageId, error, runs, visits, dismissalBound,
+            ...(measuredAdvances ? { measuredAdvances: true } : {}) });
     }
 
     function clear(reason) {
@@ -213,7 +214,8 @@ function createActiveSampler(image) {
                     }
                     if (error || candidate) {
                         report(sample.id, error, error ? [] : candidate.runs, sample.visits,
-                            error ? Boolean(sample.textbox) : candidate.bound);
+                            error ? Boolean(sample.textbox) : candidate.bound,
+                            !error && sample.page.separatorEntry?.measuredAdvances);
                     } else if (attempt + 1 < retryDelays.length) {
                         schedule(sample, attempt + 1);
                     } else if (sample.geometry) {

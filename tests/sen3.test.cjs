@@ -159,7 +159,7 @@ test("native sampler requires an ordered page and rejects conflicting repeats", 
         const events = [];
         const source = fs.readFileSync(require.resolve("../shizuru/sen3_sample.js"), "utf8");
         vm.runInNewContext(source + `
-            readFixedRun = (context, text) => ({text, x: context.x});
+            readNativeRun = (context, text) => ({text, x: context.x});
             sampleRuns(["一", "二"]);
         `, {
             Process: { arch: "x64", mainModule: { name: "ed8_3_PC_JP.exe", base: { add: n => n } } },
@@ -228,7 +228,7 @@ function activeCapture({ runSite = "movss" } = {}) {
     const activeTextbox = textbox(1);
     const source = ["sen3_sample", "sen3_active", "sen3"].map(name =>
         fs.readFileSync(require.resolve("../shizuru/" + name + ".js"), "utf8")).join("\n");
-    vm.runInNewContext(source + "\nreadFixedRun = (context, text) => ({text, x: context.x});", {
+    vm.runInNewContext(source + "\nreadNativeRun = (context, text, measured) => measured ? {text, x: context.x, advances: context.advances} : {text, x: context.x};", {
         Process: {
             arch: "x64",
             mainModule: {
@@ -267,9 +267,9 @@ function activeCapture({ runSite = "movss" } = {}) {
         const rbp = { add: offset => ({ readPointer: () => pointers.get(offset) }) };
         callbacks.get("display").call({ context: { rsi, rbp }, threadId });
     }
-    function render(text, { x = 40, threadId = 1, eligible = true } = {}) {
+    function render(text, { x = 40, threadId = 1, eligible = true, advances } = {}) {
         callbacks.get(draw)?.call({ threadId, context: {
-            x,
+            x, advances,
             r11: {
                 readPointer: () => instruction(eligible ? 0x29e9e3 : 0),
                 add: () => ({ readPointer: () => instruction(0x305ddd) }),
@@ -450,8 +450,8 @@ test("geometry remains diagnostic when the textbox instance cannot be bound", ()
 
 const separatorPrefix = "#E_2#M_A#B_0";
 
-function separatorPage(delimiter = 3) {
-    const buffer = pointer(["前", [2, delimiter], separatorPrefix + "𠮷文", [1], "次", [2], "後", [0]]);
+function separatorPage(delimiter = 3, prefix = separatorPrefix) {
+    const buffer = pointer(["前", [2, delimiter], prefix + "𠮷文", [1], "次", [2], "後", [0]]);
     return {
         buffer,
         separator: buffer.add(4),
@@ -558,4 +558,74 @@ test("changed and retired separator occurrences cannot publish a buffered sample
     capture.tick();
     assert.equal(capture.events.at(-1).pageId, 5);
     assert.equal(capture.events.at(-1).dismissalBound, true);
+});
+
+test("native metrics retain unequal measured advances and reject invalid glyph data", () => {
+    const source = fs.readFileSync(require.resolve("../shizuru/sen3_sample.js"), "utf8");
+    const read = vm.runInNewContext(source + "\nreadNativeRun");
+    function context({ glyphs = [0, 1, -1], width = 38, fixed = 37, alternate = false } = {}) {
+        const record = i => ({ readS16: () => i === 0 ? width : 37,
+            add: () => ({ readU8: () => Number(alternate) }) });
+        const table = { add: offset => offset === 8 ? { readU32: () => 2 }
+            : offset >= 0x44 ? { readU32: () => (offset - 0x44) / 8 } : record(offset) };
+        return {
+            r10: { add: offset => ({ readS32: () => glyphs[offset / 4],
+                readU32: () => glyphs[offset / 4] >>> 0 }) },
+            r15: { add: offset => ({
+                readPointer: () => offset === 0x48 ? table : { add: () => ({ readU16: () => 48 }) },
+                readS32: () => offset === 0x60 ? fixed : 0,
+            }) },
+            rbp: { add: offset => ({ readFloat: () => offset === 0x190 ? 42 : 1 }),
+                sub: () => ({ readPointer: () => ({ isNull: () => true }), readFloat: () => 75 }) },
+        };
+    }
+    assert.deepEqual([...read(context(), "𠮷文", true).advances], [33.25, 32.375]);
+    assert.throws(() => read(context(), "𠮷文"), /fixed advance/);
+    assert.throws(() => read(context({ glyphs: [0, -1] }), "𠮷文", true), /glyph count/);
+    assert.throws(() => read(context({ glyphs: [0, 2, -1] }), "𠮷文", true), /glyph index/);
+    assert.throws(() => read(context({ width: 0, alternate: true }), "𠮷文", true), /non-positive/);
+});
+
+test("measured prefix requires the verified separator and consistent complete advance vectors", () => {
+    const prefix = "#E_0#M_0#B_0";
+    const { buffer, start, separator } = separatorPage(3, prefix);
+    assert.equal(decodePages(buffer)[1].separatorEntry.measuredAdvances, true);
+    for (const parts of [[prefix + "文"], [[2], prefix + "文"], [[3], "#E_0#M_0#B_1文"],
+        [[3], prefix + "#4R読み#文"], [[3], prefix, [0x0b], "文"]]) {
+        assert.equal(decodePages(pointer([...parts, [0]]))[0].separatorEntry, undefined);
+    }
+    const capture = activeCapture();
+    const draw = (first = 33.25) => {
+        capture.render("𠮷文", { advances: [first, 32.375] });
+        capture.render("次", { advances: [32.375] });
+    };
+    capture.prepare(buffer);
+    capture.display(start);
+    capture.tick();
+    capture.parse(separator, draw, { source: start });
+    capture.parse(separator, () => {
+        capture.render("𠮷");
+        capture.render("文");
+        capture.render("次");
+    });
+    capture.tick();
+    assert.ok(!capture.events.some(event => event.type === "page-runs"));
+    capture.tick();
+    capture.parse(separator, draw);
+    capture.parse(separator, () => draw(32.375));
+    assert.match(capture.events.at(-1).error, /conflicting geometry/);
+    assert.deepEqual(capture.events.at(-1).runs, []);
+
+    capture.prepare(buffer);
+    capture.display(start);
+    capture.tick();
+    capture.parse(separator, draw);
+    capture.parse(separator, draw);
+    capture.tick();
+    const result = capture.events.at(-1);
+    assert.equal(result.measuredAdvances, true);
+    assert.equal(result.dismissalBound, true);
+    assert.deepEqual(result.runs[0].advances, [33.25, 32.375]);
+    capture.dismiss(0x489239);
+    assert.equal(capture.events.at(-1).reason, "native-close");
 });
