@@ -90,7 +90,22 @@ function installTextboxDismissal(image, invalidate) {
         throw error;
     }
 
+    function matchesTextbox(object, page) {
+        if (!retainsType(object)) return false;
+        const flags = object.add(0xb0).readU32();
+        if ((flags & 5) !== 1) return false;
+        let source = object.add(0x7b8).readPointer();
+        if (source.isNull()) source = object.add(0x178);
+        const offset = object.add(0x7c8).readU64().toNumber();
+        if (!Number.isInteger(offset) || offset < 0 || offset >= 4096) return false;
+        const start = source.add(offset);
+        return page.preparedEntry
+            ? start.equals(page.preparedEntry.cursor)
+            : start.compare(page.start) >= 0 && start.compare(page.end) < 0;
+    }
+
     return {
+        matchesTextbox,
         textbox(context, page, parserQualified) {
             // The display parser saves the body renderer's RBX at entry.
             // Verify all three returns before reading any object fields.
@@ -100,18 +115,7 @@ function installTextboxDismissal(image, invalidate) {
                 !frame.add(0x588).readPointer().equals(bodyCaller) ||
                 !frame.add(0x6b8).readPointer().equals(drawCaller)) return null;
             const object = frame.add(0x478).readPointer();
-            if (!retainsType(object)) return null;
-            const flags = object.add(0xb0).readU32();
-            if ((flags & 5) !== 1) return null;
-            let source = object.add(0x7b8).readPointer();
-            if (source.isNull()) source = object.add(0x178);
-            const offset = object.add(0x7c8).readU64().toNumber();
-            if (!Number.isInteger(offset) || offset < 0 || offset >= 4096) return null;
-            const start = source.add(offset);
-            const matches = page.preparedEntry
-                ? start.equals(page.preparedEntry.cursor)
-                : start.compare(page.start) >= 0 && start.compare(page.end) < 0;
-            return matches ? object : null;
+            return matchesTextbox(object, page) ? object : null;
         },
         detach() {
             for (const listener of listeners) listener.detach();
@@ -243,10 +247,12 @@ function createActiveSampler(image) {
         return previous;
     }
 
-    function report(pageId, error, runs = [], visits = 0, dismissalBound, measuredAdvances = false, segmentedRuby = false) {
-        send({ type: "page-runs", pageId, error, runs, visits, dismissalBound,
+    function report(sample, error, runs = [], visits = 0, dismissalBound, measuredAdvances = false, segmentedRuby = false) {
+        const voiceEntry = sample.page?.preparedEntry?.voiceEntry;
+        send({ type: "page-runs", pageId: sample.id, error, runs, visits, dismissalBound,
             ...(measuredAdvances ? { measuredAdvances: true } : {}),
-            ...(segmentedRuby ? { segmentedRuby: true } : {}) });
+            ...(segmentedRuby ? { segmentedRuby: true } : {}),
+            ...(voiceEntry ? { voiceEntry } : {}) });
     }
 
     function clear(reason) {
@@ -258,6 +264,14 @@ function createActiveSampler(image) {
         try {
             const current = new Uint8Array(cursor.readByteArray(bytes.length));
             return current.length === bytes.length && bytes.every((byte, index) => current[index] === byte);
+        } catch (_) {
+            return false;
+        }
+    }
+
+    function stillBound(sample) {
+        try {
+            return dismissal.matchesTextbox(sample.textbox, sample.page);
         } catch (_) {
             return false;
         }
@@ -290,19 +304,23 @@ function createActiveSampler(image) {
                     sample.visits += visits;
                     if (!sample.geometry && (sample.textbox || error)) return;
                     if (candidate && sample.page.preparedEntry && !stillPrepared(sample.page.preparedEntry)) {
-                        report(sample.id, "prepared page changed during sampling", [], sample.visits,
+                        report(sample, "prepared page changed during sampling", [], sample.visits,
                             Boolean(sample.textbox));
                         return;
                     }
+                    if (candidate && sample.page.preparedEntry?.voiceEntry && !stillBound(sample)) {
+                        report(sample, "bound textbox changed during sampling", [], sample.visits, false);
+                        return;
+                    }
                     if (error || candidate) {
-                        report(sample.id, error, error ? [] : candidate.runs, sample.visits,
+                        report(sample, error, error ? [] : candidate.runs, sample.visits,
                             error ? Boolean(sample.textbox) : candidate.bound,
                             !error && candidate.measuredAdvances,
                             !error && Boolean(sample.page.rubyPlan));
                     } else if (attempt + 1 < retryDelays.length) {
                         schedule(sample, attempt + 1);
                     } else if (sample.geometry) {
-                        report(sample.id, "no complete corresponding body draw within sampling limits",
+                        report(sample, "no complete corresponding body draw within sampling limits",
                             [], sample.visits, Boolean(sample.textbox));
                     }
                 });
@@ -323,14 +341,14 @@ function createActiveSampler(image) {
             const lines = page.text.split("\n");
             if (setupError) {
                 active = { id };
-                report(id, setupError);
+                report(active, setupError);
                 return;
             }
             if (page.rubyPlan && !classifyRuby) {
                 try {
                     classifyRuby = rubyDrawRoles(image);
                 } catch (error) {
-                    report(id, error.message);
+                    report({ id }, error.message);
                     return;
                 }
             }
@@ -343,7 +361,7 @@ function createActiveSampler(image) {
             active = { id, page, lines, visits: 0, geometry, classifyRuby };
             bind(active, context);
             if (!geometry) {
-                report(id, detail, [], 0, Boolean(active.textbox));
+                report(active, detail, [], 0, Boolean(active.textbox));
                 if (active.textbox) return;
             }
             schedule(active, 0);

@@ -571,6 +571,190 @@ test("changed and retired separator occurrences cannot publish a buffered sample
     assert.equal(capture.events.at(-1).dismissalBound, true);
 });
 
+const voice = (low = 0x03, high = 0x02) => [0x11, low, high, 0, 0];
+
+function voicedPage({ afterSeparator = false, key = 0x03 } = {}) {
+    const prefix = afterSeparator ? ["前", [2, 3]] : [];
+    const buffer = pointer([...prefix, voice(key), "𠮷文", [1], "次", [2, 0]]);
+    return { buffer, start: buffer.add(afterSeparator ? 5 : 0), entry: buffer.add(afterSeparator ? 4 : 0) };
+}
+
+test("voice operands are consumed before delimiters and kept in the prepared entry", () => {
+    for (const [low, high] of [[0, 1], [1, 0], [2, 3], [3, 2], [0xff, 0xff]]) {
+        const instruction = voice(low, high);
+        const source = pointer([instruction, "𠮷文", [1], "次", [2, 0]]);
+        const [page] = decodePages(source);
+        assert.equal(page.text, "𠮷文\n次");
+        assert.equal(page.ordinary, false);
+        assert.ok(page.preparedEntry.cursor.equals(source));
+        assert.equal(page.preparedEntry.voiceEntry, "exact-start");
+        assert.equal(page.preparedEntry.measuredAdvances, true);
+        assert.deepEqual([...page.preparedEntry.bytes], [
+            ...instruction, ...Buffer.from("𠮷文"), 1, ...Buffer.from("次"), 2,
+        ]);
+    }
+    const { buffer, entry, start } = voicedPage({ afterSeparator: true });
+    const page = decodePages(buffer)[1];
+    assert.ok(page.start.equals(start));
+    assert.ok(page.preparedEntry.cursor.equals(entry));
+    assert.equal(page.preparedEntry.voiceEntry, "separator");
+    assert.deepEqual([...page.preparedEntry.bytes.slice(0, 6)], [3, ...voice()]);
+});
+
+test("unsupported voice layouts keep text capture and fail geometry qualification", () => {
+    for (const parts of [
+        [voice(0, 0), "文", [2]], [[0x11, 1, 0, 1, 0], "文", [2]],
+        [[0x11, 1, 0, 0, 1], "文", [2]], [voice(), voice(1), "文", [2]],
+        ["文", voice(), [2]], [voice(), "#k文", [2]], [voice(), "#3K文", [2]],
+        [voice(), "#E_0#M_0#B_0文", [2]], [voice(), "文#4R読み#", [2]],
+        [voice(), "文#18W", [2]], [voice(), "#4S文", [2]], [voice(), "#1U文", [2]],
+        [voice(), "#未知 文", [2]], [voice(), [0x0b], "文", [2]],
+        [voice(), [0x0e, 0, 3], "文", [2]], [voice(), "文", [3]], [voice(), "文"],
+        [voice(), "文\\n次", [2]],
+    ]) {
+        const [page] = decodePages(pointer([...parts, [0]]));
+        assert.ok(page.text.includes("文"));
+        assert.equal(page.preparedEntry, undefined);
+    }
+    assert.throws(() => decodePages(pointer([[0x11, 1, 0, 2]])));
+    assert.throws(() => decodePages(pointer([Buffer.alloc(4093, 0x61), [0x11, 1, 0]])), /no terminator/);
+    assert.throws(() => decodePages(pointer([voice(), "文", [2]])));
+    assert.throws(() => decodePages(pointer([voice(), [0xff, 2, 0]])));
+    const [unreadable] = decodePages(pointer([voice(), "文", [2, 0]], { snapshotReadable: false }));
+    assert.equal(unreadable.text, "文");
+    assert.equal(unreadable.preparedEntry, undefined);
+
+    for (const [parts, detail] of [[["文", [1, 1], "次"], /empty line/], [["文", [1], "文"], /repeated lines/]]) {
+        const capture = activeCapture();
+        const page = pointer([voice(), ...parts, [2, 0]]);
+        capture.prepare(page);
+        capture.display(page);
+        assert.match(capture.events.at(-1).error, detail);
+        assert.equal(capture.events.at(-1).visits, 0);
+    }
+});
+
+test("voiced sampling requires the qualified cursor, caller, thread and current bound textbox", () => {
+    const capture = activeCapture();
+    const { buffer, start, entry } = voicedPage({ afterSeparator: true });
+    const draw = () => separatorDraw(capture);
+    capture.prepare(buffer);
+    capture.display(start.add(5));
+    capture.tick();
+    capture.parse(start, draw);
+    capture.parse(entry, draw, { source: start });
+    capture.parse(entry, draw, { caller: 0x30182a });
+    capture.parse(entry, draw, { body: false });
+    capture.parse(entry, draw, { threadId: 2 });
+    capture.parse(start.add(2), () => { capture.display(entry); draw(); });
+    entry.writeU8(2);
+    capture.parse(entry, draw);
+    entry.writeU8(3);
+    capture.parse(entry, () => {});
+    capture.parse(entry, draw, { object: capture.textbox(2) });
+    capture.tick();
+    assert.equal(capture.events.at(-1).type, "dialogue");
+    assert.equal(capture.tick(), 300);
+    capture.parse(entry, draw);
+    capture.display(start, 1, true, start);
+    capture.tick();
+    assert.match(capture.events.at(-1).error, /bound textbox changed/);
+    assert.deepEqual(capture.events.at(-1).runs, []);
+});
+
+test("voice runs must be complete and ordered with stable measured vectors", () => {
+    const capture = activeCapture();
+    const { buffer } = voicedPage();
+    const draw = () => {
+        capture.render("𠮷文", { advances: [33.25, 32.375] });
+        capture.render("次");
+    };
+    capture.prepare(buffer);
+    capture.display(buffer);
+    capture.tick();
+    capture.parse(buffer, () => capture.render("𠮷"));
+    capture.parse(buffer, () => capture.render("𠮷文"));
+    capture.parse(buffer, () => { capture.render("次"); capture.render("𠮷文"); });
+    capture.parse(buffer, () => { draw(); capture.render("別"); });
+    capture.tick();
+    assert.equal(capture.events.at(-1).type, "dialogue");
+    capture.tick();
+    capture.parse(buffer, draw);
+    capture.parse(buffer, draw);
+    capture.tick();
+    assert.equal(capture.events.at(-1).voiceEntry, "exact-start");
+    assert.equal(capture.events.at(-1).measuredAdvances, true);
+    assert.equal(capture.events.at(-1).dismissalBound, true);
+    assert.deepEqual(capture.events.at(-1).runs.map(run => run.advances), [[33.25, 32.375], [32.375]]);
+
+    for (const [advances, error] of [
+        [[32.375, 33.25], /conflicting geometry/], [[32.375], /glyph count/],
+        [[0, 32.375], /invalid advance/], [[-1, 32.375], /invalid advance/],
+        [[Infinity, 32.375], /invalid advance/],
+    ]) {
+        capture.prepare(buffer);
+        capture.display(buffer);
+        capture.tick();
+        capture.parse(buffer, draw);
+        capture.parse(buffer, () => { capture.render("𠮷文", { advances }); capture.render("次"); });
+        assert.match(capture.events.at(-1).error, error);
+        assert.deepEqual(capture.events.at(-1).runs, []);
+    }
+});
+
+test("identical voiced text retains distinct byte proofs and rejects late samples after retirement", () => {
+    const capture = activeCapture();
+    const first = voicedPage({ key: 1 });
+    const second = voicedPage({ afterSeparator: true, key: 2 });
+    const draw = () => separatorDraw(capture);
+    assert.equal(decodePages(first.buffer)[0].text, decodePages(second.buffer)[1].text);
+    capture.prepare(first.buffer);
+    capture.display(first.start);
+    capture.tick();
+    first.start.add(1).writeU8(2);
+    capture.parse(first.entry, draw);
+    capture.tick();
+    assert.equal(capture.events.at(-1).type, "dialogue");
+    first.start.add(1).writeU8(1);
+    capture.tick();
+    capture.parse(first.entry, draw);
+    first.start.add(1).writeU8(2);
+    capture.tick();
+    assert.match(capture.events.at(-1).error, /prepared page changed/);
+    first.start.add(1).writeU8(1);
+
+    capture.prepare(first.buffer);
+    capture.display(first.start);
+    capture.tick();
+    capture.parse(first.entry, draw);
+    const late = [...capture.timers.values()][0].callback;
+    capture.prepare(second.buffer);
+    capture.display(second.start.add(5));
+    late();
+    assert.equal(capture.events.at(-1).type, "dialogue");
+    assert.equal(capture.events.at(-1).pageId, 3);
+    capture.tick();
+    capture.parse(first.entry, draw);
+    capture.parse(second.entry, draw);
+    capture.tick();
+    assert.equal(capture.events.at(-1).pageId, 3);
+    assert.equal(capture.events.at(-1).voiceEntry, "separator");
+    assert.equal(capture.events.at(-1).dismissalBound, true);
+    capture.dismiss(0x489239);
+    assert.deepEqual(capture.events.at(-1), { type: "page-invalidated", pageId: 3, reason: "native-close" });
+    late();
+    assert.equal(capture.events.at(-1).type, "page-invalidated");
+
+    capture.prepare(second.buffer);
+    capture.display(second.start.add(5));
+    capture.tick();
+    capture.parse(second.entry, draw);
+    const lateAfterReset = [...capture.timers.values()][0].callback;
+    capture.dismiss(0x48a2a0, { value: 0 });
+    lateAfterReset();
+    assert.deepEqual(capture.events.at(-1), { type: "page-invalidated", pageId: 4, reason: "native-reset" });
+});
+
 test("native metrics retain unequal measured advances and reject invalid glyph data", () => {
     const source = fs.readFileSync(require.resolve("../shizuru/sen3_sample.js"), "utf8");
     const read = vm.runInNewContext(source + "\nreadNativeRun");

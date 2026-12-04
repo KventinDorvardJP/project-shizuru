@@ -129,3 +129,23 @@ The first coverage target is 49/65 story pages with voice as their only nonstruc
 3. Run `.\.venv\Scripts\python.exe -m unittest discover -s tests -v`, `node --test tests/sen3.test.cjs tests/overlay.test.cjs` and `node tests/overlay-renderer.cjs`. The baseline passed all 26 Python tests, 34 Node tests and the hidden renderer fixture. The renderer fixture required a run outside the restricted command sandbox because the Electron AppContainer could not read its installed distribution. No ACL change was made.
 
 All three sessions detached on request without a reported crash. The game remained responsive and no diagnostic Python or overlay process remained. The temporary probes, inventory and traces were removed after recording the findings.
+
+## Production replay (checkpoint C1)
+
+## Production replay (checkpoint C1)
+
+The C1 implementation started from `09efff3b9ba9162c4f26ea4bf3d8a43bd655fdad` and used the normal production overlay with indices on the same fingerprinted Japanese build. The owner switched from a borderless 1920 × 1080 client, which the presenter suppressed, to a framed 1280 × 720 client at DPI 96. On restart, capture attached to the new game process and the presenter acquired the framed viewport. See the [production overlay commands](../../README.md#live-diagnostic-character-boundaries) and [replay authorization](https://github.com/KventinDorvardJP/project-shizuru/issues/8#issuecomment-7417526331).
+
+| Original story page | Runtime page | Entry | Visits | Bound cells | Measured advances and retirement |
+| --- | ---: | --- | ---: | ---: | --- |
+| 9 | 3 | Exact start | 256 | 10 | 32.375 throughout. Native close. |
+| 10 | 4 | Exact start | 256 | 10 | 32.375 throughout. Native close. |
+| 11 | 5 | Exact start | 256 | 11 | First two 34.125, then nine at 32.375. Native close. |
+| 20 | 14 | Exact start | 384 | 26 | Two lines of 13 advances. Fifth advance on the first line 33.25, all others 32.375. Advance. |
+| 21 | 15 | Verified separator | 256 | 11 | Third advance 33.25, all others 32.375. Native close. |
+
+All five results had native height 42 and line origin `(660,906)`. The second line on p20 started at `(660,952)`. The identical p9 and p10 bodies sampled as separate occurrences, consistent with the distinct prepared voice keys established in B. The owner confirmed outline alignment, the authored newline gap on p20, and clearance on advance and native close. The five sampled occurrences retired with zero cells and no later sample for the same runtime ID.
+
+The framed replay published bound results for 13 of p9–22. The zero-key p17 still emitted its body with no cells and zero geometry visits. The two preceding uppercase `K` pages also had zero visits and no cells. The 48/65 source-filtered ceiling refers to the original story inventory. The framed replay covered a subset of those candidates, and visual confirmation covered the five target pages above. Positive native visibility remains unverified.
+
+Ctrl+C invalidated the last page and stopped the overlay, presenter and capture processes while the game remained running. The interactive command returned 1 on Ctrl+C. A separate check invoked the production launcher's shutdown handler while waiting for the game and returned 0.

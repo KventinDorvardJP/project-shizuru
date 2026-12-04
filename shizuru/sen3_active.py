@@ -65,6 +65,9 @@ class ActivePageDiagnostics:
             binding = payload.get("dismissalBound")
             if type(binding) is bool:
                 metadata["dismissal_bound"] = binding
+            voice_entry = payload.get("voiceEntry")
+            if voice_entry in ("exact-start", "separator"):
+                metadata["voice_entry"] = voice_entry
             if not error:
                 try:
                     measured_advances = payload.get("measuredAdvances") is True

@@ -20,13 +20,18 @@ class OverlayBackendTests(unittest.TestCase):
                                     "dismissalBound": False})
                 diagnostics.clear("native-close")
             with overlay(456) as diagnostics:
-                diagnostics.handle({"type": "dialogue", "game": adapter.GAME_ID, "text": "文", "pageId": 1})
-                for page_id, binding in [(1, True), (2, None)]:
-                    if page_id == 2:
-                        diagnostics.handle({"type": "dialogue", "game": adapter.GAME_ID, "text": "文", "pageId": 2})
-                    diagnostics.handle({"type": "page-runs", "pageId": page_id, "visits": 128,
-                                        "dismissalBound": binding,
-                                        "runs": [{"text": "文", "x": 0, "y": 0, "height": 20, "advances": [20]}]})
+                diagnostics.handle({"type": "dialogue", "game": adapter.GAME_ID,
+                                    "text": "𠮷文\n次", "pageId": 1})
+                voiced = {"type": "page-runs", "pageId": 1, "visits": 256, "dismissalBound": True,
+                          "measuredAdvances": True, "voiceEntry": "separator", "runs": [
+                              {"text": "𠮷文", "x": 40, "y": 25, "height": 42, "advances": [33.25, 32.375]},
+                              {"text": "次", "x": 40, "y": 71, "height": 42, "advances": [32.375]},
+                          ]}
+                diagnostics.handle(voiced)
+                diagnostics.handle({"type": "dialogue", "game": adapter.GAME_ID, "text": "文", "pageId": 2})
+                diagnostics.handle(voiced)
+                diagnostics.handle({"type": "page-runs", "pageId": 2, "visits": 128,
+                                    "runs": [{"text": "文", "x": 0, "y": 0, "height": 20, "advances": [20]}]})
 
         with (
             patch.object(overlay_backend.sys, "stdout", protocol),
@@ -54,8 +59,16 @@ class OverlayBackendTests(unittest.TestCase):
         next_session = rows[5:]
         self.assertNotEqual(next_session[0]["session_id"], start["session_id"])
         self.assertNotIn("detail", next_session[1])
-        self.assertIs(next_session[2]["dismissal_bound"], True)
+        voiced_result = next_session[2]
+        self.assertIs(voiced_result["dismissal_bound"], True)
+        self.assertEqual(voiced_result["voice_entry"], "separator")
+        self.assertEqual(voiced_result["native_lines"][0]["advances"], [33.25, 32.375])
+        self.assertEqual([cell["char_index"] for cell in voiced_result["cells"]], [0, 1, 3])
+        self.assertEqual(voiced_result["cells"][1]["left"], 73.25)
+        self.assertEqual(next_session[3]["state"], "invalidated")
+        self.assertEqual(next_session[3]["cells"], [])
         self.assertNotIn("dismissal_bound", next_session[5])
+        self.assertNotIn("voice_entry", next_session[5])
         self.assertEqual(next_session[5]["state"], "sampled")
         lines = terminal.getvalue().splitlines()
         self.assertEqual([line for line in lines if not line.startswith("{")], ["試験"])

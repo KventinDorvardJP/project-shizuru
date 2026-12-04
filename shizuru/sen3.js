@@ -5,6 +5,8 @@
 "use strict";
 
 const BUFFER_LIMIT = 4096;
+const VOICE_CONTROL = 0x11;
+const VOICE_OPERAND_SIZE = 4;
 const SEPARATOR_PAGE_PREFIX = "#E_2#M_A#B_0";
 const MEASURED_PAGE_PREFIX = "#E_0#M_0#B_0";
 const RUBY_SEPARATOR_PREFIX = "#E_6#M_0#B_0";
@@ -34,12 +36,26 @@ function rubySourcePlan(text, body, separator) {
     ] };
 }
 
+function matchesLeadingVoice(bytes, start, body) {
+    const key = bytes[start + 1] | (bytes[start + 2] << 8);
+    if (bytes[start] !== VOICE_CONTROL || key === 0 || bytes[start + 3] !== 0 || bytes[start + 4] !== 0) {
+        return false;
+    }
+    // Check the same snapshot used for binding, including the body projection.
+    // Decode the snapshot without rereading native memory or normalizing UTF-8.
+    const bodyBytes = bytes.subarray(start + 1 + VOICE_OPERAND_SIZE, -1);
+    if (bodyBytes.some(byte => byte < 0x20 && byte !== 0x01)) return false;
+    const encoded = Array.from(bodyBytes, byte =>
+        "%" + (byte === 0x01 ? 0x0a : byte).toString(16).padStart(2, "0")).join("");
+    return decodeURIComponent(encoded) === body;
+}
+
 function decodePages(address) {
     const pages = [];
     let start = 0;
     let offset = 0;
     let text = "";
-    let ordinary = true;
+    let sourceControl = null;
     let separator = null;
 
     function finishPage(boundary) {
@@ -52,6 +68,7 @@ function decodePages(address) {
         const body = cleaned.replace(/^([ \t\r\n]*)#M_A(?![A-Za-z0-9_])/, "$1");
         const removedMaPrefix = body !== cleaned;
         if (body.trim()) {
+            const ordinary = sourceControl === null;
             const page = {
                 start: address.add(start), end: address.add(offset), text: body, sent: false,
                 ordinary: !removedMaPrefix && ordinary && (text === body || text === "#k" + body),
@@ -61,17 +78,21 @@ function decodePages(address) {
             const ruby = ordinary && boundary === 0x02 ? rubySourcePlan(text, body, separator) : null;
             const qualifiedSeparator = ordinary && separator && !body.includes("#") &&
                 (measuredAdvances || text === SEPARATOR_PAGE_PREFIX + body);
-            if (ruby || qualifiedSeparator) {
+            const leadingVoice = sourceControl === "leading-voice" && boundary === 0x02 &&
+                text === body && !body.includes("#");
+            if (ruby || qualifiedSeparator || leadingVoice) {
                 // Copy the bytes proven by this preparation, including the delimiter
                 // when the parser starts there. Never search backward from the body.
-                const fromSeparator = !ruby?.exactStart;
+                const fromSeparator = leadingVoice ? separator !== null : !ruby?.exactStart;
                 const cursor = fromSeparator ? separator : page.start;
                 const size = offset - start + 1 + Number(fromSeparator);
                 try {
                     const bytes = new Uint8Array(cursor.readByteArray(size));
                     if (bytes.length === size && (!fromSeparator || bytes[0] === 0x03) &&
-                        bytes[size - 1] === boundary) {
-                        page.preparedEntry = { cursor, bytes, measuredAdvances };
+                        bytes[size - 1] === boundary &&
+                        (!leadingVoice || matchesLeadingVoice(bytes, Number(fromSeparator), body))) {
+                        page.preparedEntry = { cursor, bytes, measuredAdvances: measuredAdvances || leadingVoice };
+                        if (leadingVoice) page.preparedEntry.voiceEntry = fromSeparator ? "separator" : "exact-start";
                         if (ruby) page.rubyPlan = ruby.slots;
                         delete page.geometryDetail;
                     }
@@ -109,7 +130,7 @@ function decodePages(address) {
                 separator = byte === 0x03 ? address.add(offset) : null;
                 start = ++offset;
                 text = "";
-                ordinary = true;
+                sourceControl = null;
                 break;
             case 0x04:
             case 0x06:
@@ -120,16 +141,16 @@ function decodePages(address) {
             case 0x10:
             case 0x18:
             case 0x19:
-                ordinary = false;
+                sourceControl = "unsupported";
                 offset++;
                 break;
             case 0x0e:
-                ordinary = false;
+                sourceControl = "unsupported";
                 offset += 3;
                 break;
-            case 0x11:
-                ordinary = false;
-                offset += 5;
+            case VOICE_CONTROL:
+                sourceControl = offset === start ? "leading-voice" : "unsupported";
+                offset += 1 + VOICE_OPERAND_SIZE;
                 break;
             default:
                 throw new Error(`unknown control 0x${byte.toString(16).padStart(2, "0")} at byte ${offset}`);
