@@ -1,7 +1,7 @@
 """Provisional geometry for ordinary CS3 text runs in native 1920 × 1080 space."""
 
-from dataclasses import dataclass
-from math import isfinite
+from dataclasses import dataclass, replace
+from math import isfinite, trunc
 from typing import Sequence
 from unicodedata import category
 
@@ -97,6 +97,51 @@ def map_page(page, runs, *, measured_advances=False):
         offset += len(line) + 1  # Skip the authored newline.
         previous = run
     return tuple(cells)
+
+
+def map_ruby_page(page, runs):
+    """Reconstruct the two-line C2 source plan and verify its only segment join."""
+    lines = page_lines(page)
+    roles = ["body-before-ruby", "ruby", "body-after-ruby", "body-final"]
+    if len(lines) != 2 or [run["role"] for run in runs] != roles:
+        raise ValueError("expected complete ordered ruby and body runs")
+    before, ruby, after, final = runs
+    if before["text"] + after["text"] != lines[0] or final["text"] != lines[1]:
+        raise ValueError("ruby body runs do not match the authored lines")
+    annotation = ruby["text"]
+    if len(page_lines(annotation)) != 1:
+        raise ValueError("expected a single annotation run")
+    # Validate annotation metrics without admitting its glyphs to the page.
+    character_cells(annotation, origin=(ruby["x"], ruby["y"]), advances=ruby["advances"],
+                    height=ruby["height"], char_indices=range(len(annotation)))
+
+    def body_cells(run, index):
+        if type(run.get("charIndex")) is not int or run["charIndex"] != index or not run["text"]:
+            raise ValueError("invalid ruby body span")
+        return character_cells(page, origin=(run["x"], run["y"]), advances=run["advances"],
+                               height=run["height"], char_indices=range(index, index + len(run["text"])))
+
+    left = body_cells(before, 0)
+    right = body_cells(after, len(before["text"]))
+    last_line = body_cells(final, len(lines[0]) + 1)
+    if (before["y"] != after["y"] or before["height"] != after["height"]
+        or final["x"] != before["x"] or final["height"] != before["height"]
+        or last_line[0].top < left[0].bottom):
+        raise ValueError("ruby body runs do not form one ordered textbox")
+    width = sum(before["advances"])
+    integer_width = trunc(width)
+    seam = right[0].left
+    last = left[-1]
+    overlap = last.right - seam
+    if (seam != left[0].left + integer_width or overlap != width - integer_width
+        or last.left >= seam):
+        raise ValueError("ruby join does not match native integer accumulation")
+    if overlap:
+        left = (*left[:-1], replace(last, right=seam))
+    # Each run is internally ordered. The exact join and vertical separation
+    # above establish nonoverlap across runs without modifying other boundaries.
+    correction = {"char_index": last.char_index, "raw_right": last.right, "right": seam}
+    return left + right + last_line, correction
 
 
 @dataclass(frozen=True)

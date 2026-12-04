@@ -74,7 +74,7 @@ function sampleRuns(lines) {
     });
 }
 
-function readNativeRun(c, text, measuredAdvances = false) {
+function readNativeRun(c, text, measuredAdvances = false, rubyBaseCount = 0) {
     const glyphCount = Array.from(text).length;
     if (c.r10.add(4 * glyphCount).readS32() !== -1) {
         throw new Error("glyph count does not match decoded code-point count");
@@ -102,6 +102,9 @@ function readNativeRun(c, text, measuredAdvances = false) {
         if (id >= count) throw new Error("out-of-range glyph index");
         const record = table.add(table.add(0x44 + id * 8).readU32());
         const alternate = (record.add(10).readU8() & 1) !== 0;
+        if (i >= glyphCount - rubyBaseCount && alternate) {
+            throw new Error("ruby base is not entirely native width class two");
+        }
         const metric = alternate ? (half < 0 ? fixed >> 1 : half) : fixed;
         advances.push(Math.max(record.readS16(), metric) * height * stretch / units);
     }

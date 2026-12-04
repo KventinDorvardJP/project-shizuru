@@ -199,7 +199,7 @@ test("native sampler requires an ordered page and rejects conflicting repeats", 
     assert.equal(sample(Array.from({ length: 129 }, () => ["別", 1])).visits, 128);
 });
 
-function activeCapture({ runSite = "movss" } = {}) {
+function activeCapture({ runSite = "movss", rubyFixture = false } = {}) {
     const parser = 0x301b20;
     const draw = 0x29d8b6;
     const callbacks = new Map();
@@ -228,7 +228,9 @@ function activeCapture({ runSite = "movss" } = {}) {
     const activeTextbox = textbox(1);
     const source = ["sen3_sample", "sen3_active", "sen3"].map(name =>
         fs.readFileSync(require.resolve("../shizuru/" + name + ".js"), "utf8")).join("\n");
-    vm.runInNewContext(source + "\nreadNativeRun = (context, text, measured) => measured ? {text, x: context.x, advances: context.advances} : {text, x: context.x};", {
+    const metricFixture = "\nreadNativeRun = (context, text, measured) => measured ? {text, x: context.x, advances: context.advances} : {text, x: context.x};";
+    const roleFixture = rubyFixture ? "\nrubyDrawRoles = () => stack => stack.role ?? null;" : "";
+    vm.runInNewContext(source + metricFixture + roleFixture, {
         Process: {
             arch: "x64",
             mainModule: {
@@ -267,10 +269,11 @@ function activeCapture({ runSite = "movss" } = {}) {
         const rbp = { add: offset => ({ readPointer: () => pointers.get(offset) }) };
         callbacks.get("display").call({ context: { rsi, rbp }, threadId });
     }
-    function render(text, { x = 40, threadId = 1, eligible = true, advances } = {}) {
+    function render(text, { x = 40, threadId = 1, eligible = true, advances, role } = {}) {
         callbacks.get(draw)?.call({ threadId, context: {
             x, advances,
             r11: {
+                role,
                 readPointer: () => instruction(eligible ? 0x29e9e3 : 0),
                 add: () => ({ readPointer: () => instruction(0x305ddd) }),
             },
@@ -470,21 +473,21 @@ test("only the exact control combination after a decoded separator is eligible",
     const page = decodePages(buffer)[1];
     assert.equal(page.text, "𠮷文\n次");
     assert.equal(page.ordinary, false);
-    assert.ok(page.separatorEntry.cursor.equals(separator));
-    assert.equal(page.separatorEntry.bytes[0], 3);
-    assert.equal(decodePages(separatorPage(2).buffer)[1].separatorEntry, undefined);
+    assert.ok(page.preparedEntry.cursor.equals(separator));
+    assert.equal(page.preparedEntry.bytes[0], 3);
+    assert.equal(decodePages(separatorPage(2).buffer)[1].preparedEntry, undefined);
     for (const parts of [
         [separatorPrefix + "文"], [[3], "#E_0#M_A#B_0文"], [[3], separatorPrefix + "#k文"],
         [[3], " " + separatorPrefix + "文"], [[3], separatorPrefix + "文#6R読み#"],
         [[3], separatorPrefix, [0x0b], "文"], [[3], separatorPrefix + "文#未知"],
         [[0x0e, 0, 3], separatorPrefix + "文"],
     ]) {
-        assert.equal(decodePages(pointer([...parts, [0]]))[0].separatorEntry, undefined);
+        assert.equal(decodePages(pointer([...parts, [0]]))[0].preparedEntry, undefined);
     }
     assert.throws(() => decodePages(pointer([[3], separatorPrefix, [9], "文", [0]])), /unknown control/);
     const unreadable = decodePages(pointer([[3], separatorPrefix + "文", [0]], { snapshotReadable: false }))[0];
     assert.equal(unreadable.text, "文");
-    assert.equal(unreadable.separatorEntry, undefined);
+    assert.equal(unreadable.preparedEntry, undefined);
     assert.match(unreadable.geometryDetail, /could not verify/);
 });
 
@@ -584,15 +587,169 @@ test("native metrics retain unequal measured advances and reject invalid glyph d
     assert.throws(() => read(context({ glyphs: [0, -1] }), "𠮷文", true), /glyph count/);
     assert.throws(() => read(context({ glyphs: [0, 2, -1] }), "𠮷文", true), /glyph index/);
     assert.throws(() => read(context({ width: 0, alternate: true }), "𠮷文", true), /non-positive/);
+    assert.throws(() => read(context({ alternate: true }), "𠮷文", true, 1), /width class two/);
+});
+
+test("ruby source plans restrict prefixes, entries, native base spans and source slots", () => {
+    const text = "前𠮷字";
+    const parts = prefix => [prefix + text + "#6R" + text + "#" + text, [1], "次", [2, 0]];
+    const page = decodePages(pointer(parts("#k")))[0];
+    assert.ok(page.preparedEntry.cursor.equals(page.start));
+    assert.deepEqual(page.rubyPlan.map(slot => [slot.role, slot.text, slot.charIndex]), [
+        ["body-before-ruby", text, 0], ["ruby", text, undefined],
+        ["body-after-ruby", text, 3], ["body-final", "次", 7],
+    ]);
+    assert.equal(page.rubyPlan[0].baseCount, 3);
+    const continuation = "#E_6#M_0#B_0前字#4R読み#あ";
+    const next = decodePages(pointer([[3], continuation, [1], "次", [2, 0]]))[0];
+    assert.equal(next.preparedEntry.cursor.offset, 0);
+    assert.equal(next.rubyPlan[0].baseCount, 2);
+    for (const invalid of [
+        parts("#K"), ["#k前字#6R読み#あ", [1], "次", [2, 0]],
+        ["#k前A字#6R読み#あ", [1], "次", [2, 0]],
+        ["#k前仮字#4R読み#あ", [1], "次", [2, 0]],
+        ["#k前仮字#6R読み#あ#4R別#", [1], "次", [2, 0]],
+        ["#k前仮字#6R読み#あ", [0x0b, 1], "次", [2, 0]],
+        [[2], continuation, [1], "次", [2, 0]],
+        [[3], continuation, [1], "次", [0]],
+    ]) {
+        assert.ok(decodePages(pointer(invalid)).every(page => !page.rubyPlan));
+    }
+});
+
+test("ruby caller classification verifies call destinations, saved frames and stack bounds", () => {
+    const source = fs.readFileSync(require.resolve("../shizuru/sen3_active.js"), "utf8");
+    const signatures = new Map(Object.entries({
+        0x29e890: "4c 8b dc 56 57 41 56 48 81 ec a0 04 00 00",
+        0x305aa0: "48 8b c4 48 89 58 10 48 89 70 18 55 57 41 54 41 56 41 57 48 8d a8 28 ff ff ff 48 81 ec b0 01 00 00",
+        0x305970: "48 83 ec 78",
+        0x304ef0: "48 89 5c 24 08 48 89 74 24 18 55 57 41 56 48 8d 6c 24 e0 48 81 ec 20 01 00 00",
+        0x29ee30: "f3 0f 2c c1 89 06",
+        0x3039a5: "44 03 64 24 74",
+    }).map(([rva, signature]) => [Number(rva), signature]));
+    const displacements = new Map([
+        [0x29e9df, -0x11b3], [0x305dd9, -0x6754d], [0x305a90, 12],
+        [0x303c6c, 0x1d00], [0x304fc1, 0x9ab], [0x3039a1, 0x154b],
+        [0x3021db, 0x2d11], [0x301fbe, 0x2f2e],
+    ]);
+    const stackBase = 0x10000;
+    const parser = 0x11000;
+    const stackValues = new Map([
+        [0x6a0, 0x305a94], [0x698, stackBase + 0x828], [0x720, 0x304fc5],
+        [0x858, parser], [0x860, 0x3039a5],
+    ]);
+    function at(address) {
+        return {
+            add: offset => at(address + offset),
+            compare: other => address - other.address,
+            equals: other => address === other.address,
+            address,
+            readPointer: () => at(stackValues.get(address - stackBase)),
+            readByteArray: () => Uint8Array.from(signatures.get(address).split(" "), byte => parseInt(byte, 16)).buffer,
+            readU8: () => displacements.has(address + 1) ? 0xe8 : 0,
+            readS32: () => displacements.get(address),
+        };
+    }
+    let readableSize = 0x1000;
+    const qualify = vm.runInNewContext(source + "\nrubyDrawRoles", {
+        Process: { findRangeByAddress: () => ({ base: at(stackBase), size: readableSize, protection: "rw-" }) },
+    });
+    const image = { base: at(0) };
+    const classify = qualify(image);
+    const role = (frame = parser) => classify(at(stackBase), at(frame));
+    assert.equal(role(), "body-before-ruby");
+    stackValues.set(0x860, 0x3021df);
+    assert.equal(role(), "body-after-ruby");
+    stackValues.set(0x860, 0x301fc2);
+    assert.equal(role(), "body-final");
+    assert.equal(role(parser + 8), null);
+    readableSize = 0x860;
+    assert.equal(role(), null);
+    readableSize = 0x1000;
+    stackValues.set(0x720, 0x304aa4);
+    assert.equal(role(), null);
+    stackValues.set(0x720, 0x303c70);
+    assert.equal(role(), null);
+    stackValues.set(0x698, parser);
+    assert.equal(role(), "ruby");
+    stackValues.set(0x6a0, 0x305a95);
+    assert.equal(role(), null);
+    displacements.set(0x303c6c, 0x1d01);
+    assert.throws(() => qualify(image), /call destination/);
+    signatures.set(0x304ef0, "90");
+    assert.throws(() => qualify(image), /site mismatch/);
+});
+
+test("ruby sampling rejects ambiguous slots and late results with coincident text", () => {
+    const capture = activeCapture({ rubyFixture: true });
+    const firstLine = "#k前仮字#6R前仮字#前仮字";
+    const page = pointer([firstLine, [1], "次", [2], "後", [0]]);
+    const next = page.add(Buffer.byteLength(firstLine + "\n次") + 1);
+    const draw = (roles, first = 32.375) => {
+        for (const [index, role] of roles.entries()) {
+            const text = index === 3 ? "次" : "前仮字";
+            capture.render(text, { role, advances: index === 3 ? [32.375] : [first, 32.375, 32.375] });
+        }
+    };
+    const roles = ["body-before-ruby", "ruby", "body-after-ruby", "body-final"];
+    capture.prepare(page);
+    capture.display(page);
+    capture.tick();
+    capture.parse(page, () => draw(roles), { source: page.add(1) });
+    for (const frame of [
+        ["ruby", "body-before-ruby", ...roles.slice(2)],
+        [undefined, ...roles.slice(1)], roles.slice(0, 3), [...roles, "ruby"],
+    ]) capture.parse(page, () => draw(frame));
+    capture.tick();
+    assert.ok(!capture.events.some(event => event.type === "page-runs"));
+    capture.tick();
+    capture.parse(page, () => draw(roles));
+    capture.parse(page, () => draw(roles, 33.25));
+    assert.match(capture.events.at(-1).error, /conflicting geometry/);
+    for (const retire of [
+        () => capture.dismiss(0x489239),
+        () => capture.dismiss(0x48a2a0, { value: 0 }),
+        () => capture.prepare(page),
+    ]) {
+        capture.prepare(page);
+        capture.display(page);
+        capture.tick();
+        capture.parse(page, () => draw(roles));
+        const late = [...capture.timers.values()][0].callback;
+        retire();
+        late();
+        assert.equal(capture.events.at(-1).type, "page-invalidated");
+    }
+    capture.prepare(page);
+    capture.display(page);
+    capture.tick();
+    capture.parse(page, () => draw(roles));
+    const late = [...capture.timers.values()][0].callback;
+    capture.display(next);
+    assert.equal(capture.events.at(-1).type, "dialogue");
+    assert.equal(capture.events.at(-1).text, "後");
+    const afterAdvance = capture.events.length;
+    late();
+    assert.equal(capture.events.length, afterAdvance);
+
+    capture.prepare(page);
+    capture.display(page);
+    capture.tick();
+    capture.parse(page, () => draw(roles));
+    capture.tick();
+    const sample = capture.events.at(-1);
+    assert.equal(sample.segmentedRuby, true);
+    assert.equal(sample.dismissalBound, true);
+    assert.deepEqual(sample.runs.map(run => run.role), roles);
 });
 
 test("measured prefix requires the verified separator and consistent complete advance vectors", () => {
     const prefix = "#E_0#M_0#B_0";
     const { buffer, start, separator } = separatorPage(3, prefix);
-    assert.equal(decodePages(buffer)[1].separatorEntry.measuredAdvances, true);
+    assert.equal(decodePages(buffer)[1].preparedEntry.measuredAdvances, true);
     for (const parts of [[prefix + "文"], [[2], prefix + "文"], [[3], "#E_0#M_0#B_1文"],
         [[3], prefix + "#4R読み#文"], [[3], prefix, [0x0b], "文"]]) {
-        assert.equal(decodePages(pointer([...parts, [0]]))[0].separatorEntry, undefined);
+        assert.equal(decodePages(pointer([...parts, [0]]))[0].preparedEntry, undefined);
     }
     const capture = activeCapture();
     const draw = (first = 33.25) => {

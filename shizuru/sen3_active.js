@@ -1,5 +1,64 @@
 "use strict";
 
+function rubyDrawRoles(image) {
+    const at = rva => image.base.add(rva);
+    // Verify the stack layouts and the integer-width accumulator before enabling
+    // the two C1 paths. These are the prologues of the hash-qualified build.
+    for (const [rva, signature] of [
+        [0x29e890, "4c 8b dc 56 57 41 56 48 81 ec a0 04 00 00"],
+        [0x305aa0, "48 8b c4 48 89 58 10 48 89 70 18 55 57 41 54 41 56 41 57 48 8d a8 28 ff ff ff 48 81 ec b0 01 00 00"],
+        [0x305970, "48 83 ec 78"],
+        [0x304ef0, "48 89 5c 24 08 48 89 74 24 18 55 57 41 56 48 8d 6c 24 e0 48 81 ec 20 01 00 00"],
+        [0x29ee30, "f3 0f 2c c1 89 06"],
+        [0x3039a5, "44 03 64 24 74"],
+    ]) {
+        const expected = signature.split(" ").map(byte => parseInt(byte, 16));
+        const actual = new Uint8Array(at(rva).readByteArray(expected.length));
+        if (!expected.every((byte, index) => actual[index] === byte)) {
+            throw new Error("ruby stack or width-accumulation site mismatch");
+        }
+    }
+    for (const [ret, destination] of [
+        [0x29e9e3, 0x29d830], [0x305ddd, 0x29e890], [0x305a94, 0x305aa0],
+        [0x303c70, 0x305970], [0x304fc5, 0x305970], [0x3039a5, 0x304ef0],
+        [0x3021df, 0x304ef0], [0x301fc2, 0x304ef0],
+    ]) {
+        if (at(ret - 5).readU8() !== 0xe8 || ret + at(ret - 4).readS32() !== destination) {
+            throw new Error("ruby call destination mismatch");
+        }
+    }
+    const before = at(0x3039a5);
+    const after = at(0x3021df);
+    const final = at(0x301fc2);
+    const rubyReturn = at(0x303c70);
+    const flushReturn = at(0x304fc5);
+    const sharedReturn = at(0x305a94);
+    return (stack, parserFrame) => {
+        try {
+            const range = Process.findRangeByAddress(stack);
+            if (!range?.protection.startsWith("r") || !parserFrame) return null;
+            const end = range.base.add(range.size);
+            if (stack.add(0x728).compare(end) > 0 ||
+                stack.add(0x728).compare(parserFrame) > 0) return null;
+            if (!stack.add(0x6a0).readPointer().equals(sharedReturn)) return null;
+            // 0x305aa0 pushes RBP first. The direct branch saves the parser
+            // RBP, while the flush route saves the helper's frame pointer.
+            const savedFrame = stack.add(0x698).readPointer();
+            const caller = stack.add(0x720).readPointer();
+            if (caller.equals(rubyReturn)) return savedFrame.equals(parserFrame) ? "ruby" : null;
+            if (!caller.equals(flushReturn) || !savedFrame.equals(stack.add(0x828)) ||
+                stack.add(0x868).compare(end) > 0 || stack.add(0x868).compare(parserFrame) > 0 ||
+                !stack.add(0x858).readPointer().equals(parserFrame)) return null;
+            const helperCaller = stack.add(0x860).readPointer();
+            if (helperCaller.equals(before)) return "body-before-ruby";
+            if (helperCaller.equals(after)) return "body-after-ruby";
+            return helperCaller.equals(final) ? "body-final" : null;
+        } catch (_) {
+            return null;
+        }
+    };
+}
+
 function installTextboxDismissal(image, invalidate) {
     const vtable = image.base.add(0x814de8);
     const retainsType = object => !object.isNull() && object.readPointer().equals(vtable);
@@ -49,8 +108,8 @@ function installTextboxDismissal(image, invalidate) {
             const offset = object.add(0x7c8).readU64().toNumber();
             if (!Number.isInteger(offset) || offset < 0 || offset >= 4096) return null;
             const start = source.add(offset);
-            const matches = page.separatorEntry
-                ? start.equals(page.separatorEntry.cursor)
+            const matches = page.preparedEntry
+                ? start.equals(page.preparedEntry.cursor)
                 : start.compare(page.start) >= 0 && start.compare(page.end) < 0;
             return matches ? object : null;
         },
@@ -87,7 +146,7 @@ function samplePageWindow(image, sites, sample, bind, observe, finish) {
                 if (this.previous) frames.set(this.threadId, this.previous);
                 else frames.delete(this.threadId);
                 const frame = this.frame;
-                if (!frame?.matches || frame.runs.length !== sample.lines.length) return;
+                if (!frame?.matches || frame.runs.length !== (sample.page.rubyPlan ?? sample.lines).length) return;
                 if (candidate && JSON.stringify(candidate.runs) !== JSON.stringify(frame.runs)) {
                     stop("matching page drawn with conflicting geometry");
                 } else if (!candidate?.bound) {
@@ -98,11 +157,26 @@ function samplePageWindow(image, sites, sample, bind, observe, finish) {
         stop = watchNativeRuns(sites, threadId => frames.get(threadId)?.matches,
             (threadId, context, text) => {
                 const frame = frames.get(threadId);
+                const slot = sample.page.rubyPlan?.[frame.runs.length];
+                if (sample.page.rubyPlan) {
+                    const role = sample.classifyRuby(context.r11, frame.parserFrame);
+                    if (!slot || role !== slot.role || text !== slot.text) {
+                        frame.matches = false;
+                        return;
+                    }
+                    try {
+                        const run = readNativeRun(context, text, true, slot.baseCount);
+                        frame.runs.push({ ...run, role, charIndex: slot.charIndex });
+                    } catch (_) {
+                        frame.matches = false;
+                    }
+                    return;
+                }
                 if (text !== sample.lines[frame.runs.length] || frame.runs.length === sample.lines.length) {
                     frame.matches = false;
                     return;
                 }
-                frame.runs.push(readNativeRun(context, text, sample.page.separatorEntry?.measuredAdvances));
+                frame.runs.push(readNativeRun(context, text, sample.page.preparedEntry?.measuredAdvances));
             }, (error, visits) => {
                 cleanup();
                 finish(error, candidate, visits);
@@ -111,8 +185,9 @@ function samplePageWindow(image, sites, sample, bind, observe, finish) {
             const frame = frames.get(threadId);
             if (frame && !frame.seenCursor) {
                 frame.seenCursor = true;
+                frame.parserFrame = context.rbp;
                 frame.bound = bind(sample, context, true);
-                frame.matches = sample.geometry && (sample.page.separatorEntry
+                frame.matches = sample.geometry && (sample.page.preparedEntry
                     ? frame.bound
                     : context.rsi.equals(sample.page.start) && (frame.bound || !sample.textbox));
             }
@@ -151,6 +226,7 @@ function createActiveSampler(image) {
     // with no native watcher between them.
     const retryDelays = [0, 300, 700, 1400, 2300];
     let observeCursor = null;
+    let classifyRuby;
 
     function retire() {
         const previous = active;
@@ -162,9 +238,10 @@ function createActiveSampler(image) {
         return previous;
     }
 
-    function report(pageId, error, runs = [], visits = 0, dismissalBound, measuredAdvances = false) {
+    function report(pageId, error, runs = [], visits = 0, dismissalBound, measuredAdvances = false, segmentedRuby = false) {
         send({ type: "page-runs", pageId, error, runs, visits, dismissalBound,
-            ...(measuredAdvances ? { measuredAdvances: true } : {}) });
+            ...(measuredAdvances ? { measuredAdvances: true } : {}),
+            ...(segmentedRuby ? { segmentedRuby: true } : {}) });
     }
 
     function clear(reason) {
@@ -183,9 +260,9 @@ function createActiveSampler(image) {
 
     function bind(sample, context, parserQualified = false) {
         const { rsi } = context;
-        const { start, end, separatorEntry } = sample.page;
-        if (separatorEntry) {
-            if (!parserQualified || !rsi.equals(separatorEntry.cursor) || !stillPrepared(separatorEntry)) return false;
+        const { start, end, preparedEntry } = sample.page;
+        if (preparedEntry) {
+            if (!parserQualified || !rsi.equals(preparedEntry.cursor) || !stillPrepared(preparedEntry)) return false;
         } else if (rsi.compare(start) < 0 || rsi.compare(end) >= 0) return false;
         try {
             const object = dismissal.textbox(context, sample.page, parserQualified);
@@ -207,15 +284,16 @@ function createActiveSampler(image) {
                     sample.stop = null;
                     sample.visits += visits;
                     if (!sample.geometry && (sample.textbox || error)) return;
-                    if (candidate && sample.page.separatorEntry && !stillPrepared(sample.page.separatorEntry)) {
-                        report(sample.id, "prepared separator page changed during sampling", [], sample.visits,
+                    if (candidate && sample.page.preparedEntry && !stillPrepared(sample.page.preparedEntry)) {
+                        report(sample.id, "prepared page changed during sampling", [], sample.visits,
                             Boolean(sample.textbox));
                         return;
                     }
                     if (error || candidate) {
                         report(sample.id, error, error ? [] : candidate.runs, sample.visits,
                             error ? Boolean(sample.textbox) : candidate.bound,
-                            !error && sample.page.separatorEntry?.measuredAdvances);
+                            !error && sample.page.preparedEntry?.measuredAdvances,
+                            !error && Boolean(sample.page.rubyPlan));
                     } else if (attempt + 1 < retryDelays.length) {
                         schedule(sample, attempt + 1);
                     } else if (sample.geometry) {
@@ -243,13 +321,21 @@ function createActiveSampler(image) {
                 report(id, setupError);
                 return;
             }
+            if (page.rubyPlan && !classifyRuby) {
+                try {
+                    classifyRuby = rubyDrawRoles(image);
+                } catch (error) {
+                    report(id, error.message);
+                    return;
+                }
+            }
             const detail = page.geometryDetail
-                ?? (!page.ordinary && !page.separatorEntry ? "page uses controls outside the ordinary geometry path"
+                ?? (!page.ordinary && !page.preparedEntry ? "page uses controls outside the ordinary geometry path"
                     : lines.length > 128 ? "decoded page exceeds 128 lines"
                     : lines.includes("") ? "decoded page contains an empty line"
                     : new Set(lines).size !== lines.length ? "decoded page contains repeated lines" : null);
             const geometry = detail === null;
-            active = { id, page, lines, visits: 0, geometry };
+            active = { id, page, lines, visits: 0, geometry, classifyRuby };
             bind(active, context);
             if (!geometry) {
                 report(id, detail, [], 0, Boolean(active.textbox));

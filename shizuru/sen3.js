@@ -7,10 +7,32 @@
 const BUFFER_LIMIT = 4096;
 const SEPARATOR_PAGE_PREFIX = "#E_2#M_A#B_0";
 const MEASURED_PAGE_PREFIX = "#E_0#M_0#B_0";
+const RUBY_SEPARATOR_PREFIX = "#E_6#M_0#B_0";
 const PREPARE = "e8 ?? ?? ?? ?? eb ?? ?? 8d 05 ?? ?? ?? ?? ba 00 04 00 00 ?? 8d 4c ?? 30 e8 ?? ?? ?? ?? ?? 0f";
 // Agent's first system-message site calls the same textbox preparation function.
 const SYSTEM_PREPARE = "e8 ?? ?? ?? ?? ?? 8b 7c ?? ?? 2b";
 const DISPLAY = "0f b6 0e 80 f9 20 0f 83 ?? ?? ?? ?? 0f b6 c1 48 ff c6 83 f8 16";
+
+function rubySourcePlan(text, body, separator) {
+    const exactStart = text.startsWith("#k");
+    const prefix = exactStart ? "#k" : RUBY_SEPARATOR_PREFIX;
+    if (!text.startsWith(prefix) || (!exactStart && !separator)) return null;
+    const match = /^([^#\n]+)#([46])R([^#\n]+)#([^#\n]+)\n([^#\n]+)$/u.exec(text.slice(prefix.length));
+    if (!match) return null;
+    const [, before, units, ruby, after, final] = match;
+    if (units !== (exactStart ? "6" : "4") || before + after + "\n" + final !== body) return null;
+    const leading = Array.from(before);
+    const baseCount = Number(units) / 2;
+    // C1 established only multibyte base glyphs of native width class two.
+    // The draw sampler must confirm the class of each glyph in this suffix.
+    if (leading.length < baseCount || leading.slice(-baseCount).some(char => char.codePointAt(0) < 0x80)) return null;
+    return { exactStart, slots: [
+        { role: "body-before-ruby", text: before, charIndex: 0, baseCount },
+        { role: "ruby", text: ruby },
+        { role: "body-after-ruby", text: after, charIndex: leading.length },
+        { role: "body-final", text: final, charIndex: leading.length + Array.from(after).length + 1 },
+    ] };
+}
 
 function decodePages(address) {
     const pages = [];
@@ -36,19 +58,25 @@ function decodePages(address) {
                 ...(removedMaPrefix ? { geometryDetail: "renderer correspondence for #M_A pages is unverified" } : {}),
             };
             const measuredAdvances = text === MEASURED_PAGE_PREFIX + body;
-            if (ordinary && separator && !body.includes("#") &&
-                (measuredAdvances || text === SEPARATOR_PAGE_PREFIX + body)) {
-                // The scan consumed this delimiter in the same preparation. Keep an
-                // independent copy of the exact range so a reused buffer can fail closed.
-                const size = offset - start + 2;
+            const ruby = ordinary && boundary === 0x02 ? rubySourcePlan(text, body, separator) : null;
+            const qualifiedSeparator = ordinary && separator && !body.includes("#") &&
+                (measuredAdvances || text === SEPARATOR_PAGE_PREFIX + body);
+            if (ruby || qualifiedSeparator) {
+                // Copy the bytes proven by this preparation, including the delimiter
+                // when the parser starts there. Never search backward from the body.
+                const fromSeparator = !ruby?.exactStart;
+                const cursor = fromSeparator ? separator : page.start;
+                const size = offset - start + 1 + Number(fromSeparator);
                 try {
-                    const bytes = new Uint8Array(separator.readByteArray(size));
-                    if (bytes.length === size && bytes[0] === 0x03 && bytes[size - 1] === boundary) {
-                        page.separatorEntry = { cursor: separator, bytes, measuredAdvances };
+                    const bytes = new Uint8Array(cursor.readByteArray(size));
+                    if (bytes.length === size && (!fromSeparator || bytes[0] === 0x03) &&
+                        bytes[size - 1] === boundary) {
+                        page.preparedEntry = { cursor, bytes, measuredAdvances };
+                        if (ruby) page.rubyPlan = ruby.slots;
                         delete page.geometryDetail;
                     }
                 } catch (_) {
-                    page.geometryDetail = "could not verify the prepared separator page";
+                    page.geometryDetail = "could not verify the prepared page entry";
                 }
             }
             pages.push(page);

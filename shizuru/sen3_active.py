@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from . import sen3
 from .capture import status
-from .sen3_positioning import map_page
+from .sen3_positioning import map_page, map_ruby_page
 
 
 def positioning_source():
@@ -68,16 +68,23 @@ class ActivePageDiagnostics:
             if not error:
                 try:
                     measured_advances = payload.get("measuredAdvances") is True
-                    if measured_advances and binding is not True:
+                    segmented_ruby = payload.get("segmentedRuby") is True
+                    if (measured_advances or segmented_ruby) and binding is not True:
                         raise ValueError("measured advances require a dismissal-bound page")
                     runs = payload["runs"]
-                    cells = map_page(self.text, runs, measured_advances=measured_advances)
+                    if segmented_ruby:
+                        cells, correction = map_ruby_page(self.text, runs)
+                    else:
+                        cells = map_page(self.text, runs, measured_advances=measured_advances)
                 except (KeyError, TypeError, ValueError, OverflowError) as mapping_error:
                     error = str(mapping_error)
                 else:
-                    if measured_advances:
+                    if segmented_ruby:
+                        metadata["ruby_boundary"] = correction
+                    if measured_advances or segmented_ruby:
                         metadata["native_lines"] = [
-                            {field: run[field] for field in ("x", "y", "height", "advances")} for run in runs
+                            {field: run[field] for field in ("x", "y", "height", "advances", "role", "charIndex")
+                             if field in run} for run in runs
                         ]
                     self.publish("sampled", cells, **metadata)
                     return
