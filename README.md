@@ -130,13 +130,36 @@ Move the game window within the same monitor and check alignment again. After Al
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
-node --test tests/sen3.test.cjs tests/overlay.test.cjs
+node --test tests/sen3.test.cjs tests/overlay.test.cjs tests/diagnostic-log.test.cjs
 node tests/overlay-renderer.cjs
 ```
 
 The renderer fixture runs Electron in the interactive Windows session and keeps its window hidden.
 
 See [overlay validation and limitations](STATUS.md#live-diagnostic-overlay-issue-6) and [code provenance](licenses/overlay-provenance.md).
+
+### Automatic overlay diagnostic logs
+
+```powershell
+npm.cmd --prefix overlay start -- --full-client --indices --log
+npm.cmd --prefix overlay start -- --full-client --indices --log=failed
+```
+
+Omit the logging option to run without a log. Both modes keep the usual terminal output and print the exact path of the new log. Files are UTF-8 JSON Lines under the repository's git-ignored `.local/logs/` directory. Names use the local start time and mode, such as `2026-12-05_08-50-41_full.log`. Launches in the same second get a numeric suffix when needed. Shizuru retains files locally until you remove them.
+
+- `--log` saves application-forwarded dialogue, backend and presenter diagnostics, overlay messages, geometry failures and the session summary. Console records identify the source and stream. A forwarded stream can span records. Concatenate its `message` strings in file order to recover the text, including original line breaks.
+- `--log=failed` saves lifecycle and overlay diagnostics, final geometry failure records and the same session totals. Each failure has the capture session and page ID, the Japanese page, outcome, reason and available diagnostic details. JSON `null` means a field was unavailable. A visit count of `0` is an explicit measurement. Successful dialogue still goes to the terminal.
+
+The final `session-summary` record includes numeric fields and a readable message. The observed denominator counts unique captured pages by attachment session UUID and page ID. Identical dialogue on separate occurrences counts separately. Each observed occurrence contributes to exactly one outcome:
+
+- **Sampled** includes dismissal-bound, explicitly unbound and unknown-binding counts. Only dismissal-bound samples can qualify for the overlay. Overlay presentation still depends on viewport and other display gates.
+- **Failed** counts explicit final `unavailable` outcomes. The first unavailable result is kept unless the same active occurrence later samples. Retirement preserves a conclusive result. Common failures have stable reason keys, with other diagnostics grouped under `other-diagnostic` and their original detail retained.
+- **Retired or interrupted** counts pages that close, are replaced or lose their capture session before a conclusive result.
+- **Unresolved at shutdown** counts a page still pending when the overlay shuts down.
+
+The summary reports sampled/observed and sampled/conclusive as counts, including on zero-page runs. Conclusive is sampled plus failed. Presentation suppression has its own totals for unique occurrences and for each observed reason, so one page can contribute to several suppression reasons. Focus loss, minimize and unsupported viewports alone leave the backend geometry outcome unchanged. The counts describe the logged run.
+
+The header records overlay settings, Electron version and Git HEAD when available. Capture starts identify the verified game executable by SHA-256. Git HEAD identifies the checked-out commit and excludes local edits. The file covers application-owned forwarding after logging starts. npm and launcher output, operating-system messages, Chromium diagnostics written directly to stderr and failures before the logger starts can appear outside the file. Normal shutdown and Ctrl+C drain the owned streams and close the file. A crash, forced termination, drain timeout or I/O failure can leave an incomplete log. File errors appear in the terminal while capture can continue.
 
 ### One-shot native positioning diagnostic
 

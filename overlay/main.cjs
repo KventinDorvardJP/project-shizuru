@@ -1,11 +1,13 @@
 // Offscreen software bitmaps and the Win32 frame pipe follow kiseki-texthooker lookup/main.cjs
 // and Rewrite Reader src/main.cjs. Only local diagnostic scenes are rendered.
 const { app } = require('electron/main');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const { existsSync, mkdirSync } = require('node:fs');
 const { createConnection } = require('node:net');
 const { join, resolve } = require('node:path');
 const { createInterface } = require('node:readline');
+const { DiagnosticLog, forwardStream } = require('./diagnostic-log.cjs');
+const { parseOptions } = require('./options.cjs');
 const { OverlayState, viewportStatus } = require('./state.cjs');
 const { configureSurface, createSurface } = require('./surface.cjs');
 
@@ -14,6 +16,7 @@ const python = join(root, '.venv', 'Scripts', 'python.exe');
 const presenter = join(__dirname, 'native', 'bin', 'Release', 'net10.0-windows', 'Presenter.exe');
 const args = new Set(process.argv.slice(2));
 const controlPipe = process.argv.slice(2).find(arg => arg.startsWith('--control-pipe='))?.slice(15);
+const { log: logMode } = parseOptions(process.argv.slice(2).filter(arg => !arg.startsWith('--control-pipe=')));
 const state = new OverlayState({
   fullClient: args.has('--full-client'),
   boundaries: !args.has('--no-boundaries'),
@@ -38,9 +41,21 @@ let clearQueued = false;
 let paintTimeout;
 let lastViewport;
 let lastSuppression;
+let log;
 
-function spawnChild(executable, parameters, label) {
-  const child = spawn(executable, parameters, { cwd: root, windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] });
+function overlayMessage(message) {
+  console.error(message);
+  log?.console('overlay', 'stderr', `${message}\n`);
+}
+
+function spawnChild(executable, parameters, label, source) {
+  const child = spawn(executable, parameters, {
+    cwd: root, windowsHide: true, stdio: ['pipe', 'pipe', log ? 'pipe' : 'inherit'],
+  });
+  if (log) {
+    forwardStream(child.stderr, process.stderr, message => log.console(source, 'stderr', message));
+    child.once('close', () => { child.diagnosticsClosed = true; });
+  }
   child.on('error', fail);
   child.stdin.on('error', fail);
   child.on('exit', code => {
@@ -54,7 +69,7 @@ function spawnChild(executable, parameters, label) {
 
 function readEvents(child, handle) {
   createInterface({ input: child.stdout }).on('line', line => {
-    if (stopping) return;
+    if (stopping && !log) return;
     try {
       handle(JSON.parse(line));
     } catch (error) {
@@ -79,7 +94,10 @@ function update() {
   const suppression = state.page && state.presentation();
   const occurrence = suppression && `session ${state.session.session_id} page ${state.page.page_id}`;
   const suppressionLog = suppression && `Overlay suppressed (${occurrence}): ${suppression}.`;
-  if (suppressionLog !== lastSuppression && suppressionLog) console.error(suppressionLog);
+  if (suppressionLog !== lastSuppression && suppressionLog) {
+    overlayMessage(suppressionLog);
+    log?.suppression(state.session.session_id, state.page.page_id, suppression);
+  }
   lastSuppression = suppressionLog;
   const next = state.scene();
   if (sceneKey === next?.key) return;
@@ -106,7 +124,8 @@ function paint(_event, _dirty, image) {
   const { width, height, epoch } = scene;
   if (size.width < width || size.height < height || !scales.includes(1)) {
     const identity = `session ${state.session.session_id} page ${state.page?.page_id ?? '—'}`;
-    console.error(`Overlay suppressed (${identity}): compositor supplied ${size.width}×${size.height} at ${scales}× for ${width}×${height}.`);
+    overlayMessage(`Overlay suppressed (${identity}): compositor supplied ${size.width}×${size.height} at ${scales}× for ${width}×${height}.`);
+    log?.suppression(state.session.session_id, state.page?.page_id, 'unsuitable compositor bitmap');
     waitingForFrame = false;
     clearTimeout(paintTimeout);
     surface.webContents.stopPainting();
@@ -136,32 +155,39 @@ function paint(_event, _dirty, image) {
 async function stop(code) {
   if (stopping) return;
   stopping = true;
+  log?.record('overlay-stopping', { exit_code: code });
   state.end();
   clearTimeout(paintTimeout);
   // Closing either child pipe is also sufficient if the Electron process is killed.
   await Promise.all([tracker, backendChild].filter(Boolean).map(child => new Promise(done => {
-    if (child.exitCode !== null || child.signalCode !== null || !child.pid) return done();
+    // In logging modes an exited child can still have buffered stdout/stderr.
+    if (child.diagnosticsClosed || !child.pid ||
+        (!log && (child.exitCode !== null || child.signalCode !== null))) return done();
+    const event = log ? 'close' : 'exit';
     const finish = () => {
       clearTimeout(deadline);
-      child.removeListener('exit', finish);
+      child.removeListener(event, finish);
       child.stdout.destroy();
       child.stdin.destroy();
       done();
     };
     const deadline = setTimeout(() => {
+      if (log) overlayMessage('Timed out draining an overlay child. Its final output may be incomplete.');
       child.kill();
+      child.stderr?.destroy();
       finish();
     }, 5000);
-    child.once('exit', finish);
-    child.stdin.end();
+    child.once(event, finish);
+    if (child.exitCode === null && child.signalCode === null) child.stdin.end();
   })));
+  log?.finish(code);
   surface?.destroy();
   app.exit(code);
 }
 
 function fail(error) {
   if (stopping) return;
-  console.error(`Overlay stopped: ${error instanceof Error ? error.message : String(error)}`);
+  overlayMessage(`Overlay stopped: ${error instanceof Error ? error.message : String(error)}`);
   void stop(1);
 }
 
@@ -174,18 +200,37 @@ async function start() {
   contents.on('render-process-gone', (_event, detail) => fail(new Error(`Renderer exited (${detail.reason}).`)));
   await surface.loadFile(join(__dirname, 'surface.html'));
   if (stopping) return;
-  tracker = spawnChild(presenter, [], 'Native presenter');
+  tracker = spawnChild(presenter, [], 'Native presenter', 'presenter');
   readEvents(tracker, snapshot => {
+    if (stopping) return;
     state.viewport(snapshot);
     const viewport = viewportStatus(state.view, state.options.fullClient);
     if (viewport !== lastViewport) {
-      console.error(`Overlay viewport: ${viewport}.`);
+      overlayMessage(`Overlay viewport: ${viewport}.`);
       lastViewport = viewport;
     }
     update();
   });
-  backendChild = spawnChild(python, ['-m', 'shizuru', '--overlay-backend'], 'Capture backend');
+  const parameters = ['-m', 'shizuru', '--overlay-backend'];
+  if (log) parameters.push('--overlay-log');
+  backendChild = spawnChild(python, parameters, 'Capture backend', 'backend');
   readEvents(backendChild, event => {
+    if (log) {
+      if (event.type === 'terminal-dialogue') {
+        process.stderr.write(event.message);
+        log.console('capture', 'stdout', event.message, true);
+        return;
+      }
+      log.backend(event);
+      if (event.terminal_diagnostic !== undefined) {
+        const message = `${event.terminal_diagnostic}\n`;
+        process.stderr.write(message);
+        log.console('backend', 'stderr', message, true);
+        delete event.terminal_diagnostic;
+        delete event.text;
+      }
+    }
+    if (stopping) return;
     const previous = state.revision;
     state.backend(event);
     if (state.revision !== previous) command(1, state.session?.pid ?? 0, state.revision);
@@ -200,6 +245,16 @@ if (!controlPipe) {
   console.error('A Shizuru diagnostic overlay is already running.');
   app.exit(1);
 } else {
+  if (logMode) {
+    const revision = spawnSync('git', ['rev-parse', 'HEAD'], {
+      cwd: root, encoding: 'utf8', windowsHide: true, timeout: 2000,
+    });
+    log = new DiagnosticLog(join(root, '.local', 'logs'), logMode, {
+      git_head: revision.status === 0 ? revision.stdout.trim() : 'unknown',
+      electron: process.versions.electron ?? 'unknown',
+      ...state.options,
+    }, message => console.error(message));
+  }
   process.on('uncaughtException', fail);
   process.on('unhandledRejection', fail);
   const parent = createConnection(controlPipe);

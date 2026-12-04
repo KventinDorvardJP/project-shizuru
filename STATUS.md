@@ -149,4 +149,10 @@ The decoder now removes the reported inline forms using narrower patterns than A
 - **Live overlay.** At framed 1280 × 720 and DPI 96, Lecter’s opener and Rean’s replies sampled 18, 11 and 14 bound cells in 256 visits each. The owner confirmed alignment at indices 0–10 on the trailing-empty target, an unmarked final row, and clearance on advance and native close. [Replay and metrics](docs/investigations/cs3-authored-empty-lines.md#production-overlay-checkpoint-d2)
 - **Tests.** All 28 Python tests, 46 Node tests and the hidden Electron renderer fixture passed. Other empty-line layouts remain outside the qualified scope.
 
+## Automatic diagnostic logging (issue #8, checkpoint E0)
+
+- **Starting revision.** `bb97e1eeab2abb5349dee44554561a7436db8926`. The overlay can write full or failure-only UTF-8 logs with attachment/page occurrence counts. Both modes summarize final backend outcomes and track presentation suppression independently. [Authorization](https://github.com/KventinDorvardJP/project-shizuru/issues/8#issuecomment-7427455037) · [Commands and accounting](README.md#automatic-overlay-diagnostic-logs)
+- **Live smoke.** Both modes replayed two pages of Lecter's April 23 camp conversation using the qualified Japanese Steam executable at framed 1280 × 720 and DPI 96. The first page showed 22 aligned, dismissal-bound cells in 256 visits. Advancing cleared the outlines. The second page failed for unsupported controls at zero visits. Both UTF-8 files ended with a summary of two observed, one dismissal-bound sample and one unsupported-controls failure. The failure-only file included the associated multiline Japanese failure and omitted the successful dialogue. Ctrl+C left the game responsive and no Shizuru-owned processes running. The isolated npm wrapper reported exit 1 while both overlay summaries reported exit 0.
+- **Regression tests.** 29 Python tests, 51 Node tests and the hidden Electron renderer fixture passed. Checkpoint E gameplay coverage assessment remains pending authorization.
+
 See [ROADMAP.md](ROADMAP.md) for milestones and [ARCHITECTURE.md](ARCHITECTURE.md) for decisions and open technical questions.

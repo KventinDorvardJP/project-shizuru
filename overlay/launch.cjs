@@ -2,18 +2,12 @@
 const { spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { createServer } = require('node:net');
-const { parseArgs } = require('node:util');
+const { parseOptions } = require('./options.cjs');
 
 function launch() {
-  const { values } = parseArgs({ options: {
-    help: { type: 'boolean', short: 'h' },
-    'full-client': { type: 'boolean' },
-    indices: { type: 'boolean' },
-    'no-status': { type: 'boolean' },
-    'no-boundaries': { type: 'boolean' },
-  } });
+  const values = parseOptions(process.argv.slice(2));
   if (values.help) {
-    console.log('npm --prefix overlay start -- --full-client [--indices] [--no-status] [--no-boundaries]');
+    console.log('npm --prefix overlay start -- --full-client [--indices] [--no-status] [--no-boundaries] [--log | --log=failed]');
     console.log('--full-client confirms the game uses an unletterboxed windowed viewport.');
     return;
   }

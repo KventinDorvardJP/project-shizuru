@@ -87,7 +87,8 @@ def receive(events, game_id, diagnostics=None, detached=None, *, stop=None):
         elif ready and payload.get("type") == "dialogue":
             text = payload.get("text")
             if payload.get("game") == game_id and isinstance(text, str):
-                print(text, end="\n\n", flush=True)
+                sys.stdout.write(f"{text}\n\n")
+                sys.stdout.flush()
 
 
 def capture_session(frida, device, process, adapter, source, diagnostics=None, *, stop=None, overlay=None):

@@ -94,3 +94,45 @@ class OverlayBackendTests(unittest.TestCase):
             patch.object(overlay_backend, "run_capture", side_effect=capture),
         ):
             overlay_backend.run_overlay_backend(Mock())
+
+    def test_logging_frames_route_terminal_dialogue_and_qualify_failure_text(self):
+        protocol, terminal = io.StringIO(), io.StringIO()
+        first, second = "𠮷文\n次\n", "別の台詞"
+
+        def capture(frida, adapter, *, source, overlay, stop):
+            with overlay(123) as diagnostics:
+                diagnostics.handle({"type": "dialogue", "game": adapter.GAME_ID,
+                                    "text": first, "pageId": 1})
+                print(first, end="\n\n", flush=True)
+                overlay_backend.status("unrelated diagnostic")
+                diagnostics.handle({"type": "page-runs", "pageId": 1, "error": "unsupported"})
+                diagnostics.handle({"type": "dialogue", "game": adapter.GAME_ID,
+                                    "text": second, "pageId": 2})
+                print(second, end="\n\n", flush=True)
+                diagnostics.handle({"type": "page-runs", "pageId": 1, "error": "late"})
+                diagnostics.handle({"type": "page-runs", "pageId": 2, "visits": 1,
+                                    "runs": [{"text": second, "x": 0, "y": 0, "height": 20,
+                                              "advances": [20] * len(second)}]})
+
+        with (
+            patch.object(overlay_backend.sys, "stdout", protocol),
+            patch.object(overlay_backend.sys, "stderr", terminal),
+            patch.object(overlay_backend, "Thread"),
+            patch.object(overlay_backend, "run_capture", side_effect=capture),
+        ):
+            overlay_backend.run_overlay_backend(Mock(), logging=True)
+
+        rows = [json.loads(line) for line in protocol.getvalue().splitlines()]
+        self.assertEqual(rows[0]["executable_sha256"], overlay_backend.sen3.IMAGE_SHA256)
+        self.assertEqual(terminal.getvalue(), "unrelated diagnostic\n")
+        self.assertEqual("".join(row["message"] for row in rows if row["type"] == "terminal-dialogue"),
+                         f"{first}\n\n{second}\n\n")
+        active = [row for row in rows if row["type"] == "active-page"]
+        self.assertEqual([row["state"] for row in active],
+                         ["pending", "unavailable", "invalidated", "pending", "sampled"])
+        failure = active[1]
+        self.assertEqual((failure["session_id"], failure["page_id"], failure["text"]),
+                         (rows[0]["session_id"], 1, first))
+        self.assertNotIn("visits", failure)
+        self.assertTrue(all("text" not in row for row in active if row is not failure))
+        self.assertTrue(all("text" not in json.loads(row["terminal_diagnostic"]) for row in active))
