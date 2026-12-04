@@ -5,6 +5,7 @@
 "use strict";
 
 const BUFFER_LIMIT = 4096;
+const SEPARATOR_PAGE_PREFIX = "#E_2#M_A#B_0";
 const PREPARE = "e8 ?? ?? ?? ?? eb ?? ?? 8d 05 ?? ?? ?? ?? ba 00 04 00 00 ?? 8d 4c ?? 30 e8 ?? ?? ?? ?? ?? 0f";
 // Agent's first system-message site calls the same textbox preparation function.
 const SYSTEM_PREPARE = "e8 ?? ?? ?? ?? ?? 8b 7c ?? ?? 2b";
@@ -16,8 +17,9 @@ function decodePages(address) {
     let offset = 0;
     let text = "";
     let ordinary = true;
+    let separator = null;
 
-    function finishPage() {
+    function finishPage(boundary) {
         // Match the observed command forms without removing literal hashtags,
         // bracketed text or underscores as the Agent cleanup does.
         const cleaned = text
@@ -27,11 +29,26 @@ function decodePages(address) {
         const body = cleaned.replace(/^([ \t\r\n]*)#M_A(?![A-Za-z0-9_])/, "$1");
         const removedMaPrefix = body !== cleaned;
         if (body.trim()) {
-            pages.push({
+            const page = {
                 start: address.add(start), end: address.add(offset), text: body, sent: false,
                 ordinary: !removedMaPrefix && ordinary && (text === body || text === "#k" + body),
                 ...(removedMaPrefix ? { geometryDetail: "renderer correspondence for #M_A pages is unverified" } : {}),
-            });
+            };
+            if (ordinary && separator && !body.includes("#") && text === SEPARATOR_PAGE_PREFIX + body) {
+                // The scan consumed this delimiter in the same preparation. Keep an
+                // independent copy of the exact range so a reused buffer can fail closed.
+                const size = offset - start + 2;
+                try {
+                    const bytes = new Uint8Array(separator.readByteArray(size));
+                    if (bytes.length === size && bytes[0] === 0x03 && bytes[size - 1] === boundary) {
+                        page.separatorEntry = { cursor: separator, bytes };
+                        delete page.geometryDetail;
+                    }
+                } catch (_) {
+                    page.geometryDetail = "could not verify the prepared separator page";
+                }
+            }
+            pages.push(page);
         }
     }
 
@@ -49,7 +66,7 @@ function decodePages(address) {
         }
         switch (byte) {
             case 0:
-                finishPage();
+                finishPage(byte);
                 return pages;
             case 0x01:
                 text += "\n";
@@ -57,7 +74,8 @@ function decodePages(address) {
                 break;
             case 0x02:
             case 0x03:
-                finishPage();
+                finishPage(byte);
+                separator = byte === 0x03 ? address.add(offset) : null;
                 start = ++offset;
                 text = "";
                 ordinary = true;

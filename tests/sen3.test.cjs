@@ -4,16 +4,25 @@ const test = require("node:test");
 const vm = require("node:vm");
 const { decodePages, takeDisplayedPage, findHook } = require("../shizuru/sen3.js");
 
-function pointer(parts) {
+let nextAddress = 0;
+function pointer(parts, { snapshotReadable = true } = {}) {
     const bytes = Buffer.concat(parts.map(part => Buffer.from(part)));
+    const base = nextAddress;
+    nextAddress += bytes.length + 1;
     const utf8 = new TextDecoder("utf-8", { fatal: true });
     function at(offset) {
         return {
             offset,
+            address: base + offset,
             add: count => at(offset + count),
-            compare: other => offset - other.offset,
-            equals: other => offset === other.offset,
+            compare: other => base + offset - other.address,
+            equals: other => base + offset === other.address,
             readU8: () => bytes.readUInt8(offset),
+            writeU8: value => bytes.writeUInt8(value, offset),
+            readByteArray(length) {
+                if (!snapshotReadable) throw new Error("unreadable snapshot");
+                return Uint8Array.from(bytes.subarray(offset, offset + length)).buffer;
+            },
             readUtf8String: length => utf8.decode(bytes.subarray(offset, offset + length)),
         };
     }
@@ -248,12 +257,12 @@ function activeCapture({ runSite = "movss" } = {}) {
         send: event => events.push(JSON.parse(JSON.stringify(event))),
     });
 
-    function display(rsi, threadId = 1, body = true) {
-        sourceCursor = rsi;
+    function display(rsi, threadId = 1, body = true, source = rsi, object = activeTextbox) {
+        sourceCursor = source;
         const pointers = new Map([
             [0x488, instruction(callbacks.has(parser) ? 0 : 0x3019c5)],
             [0x588, instruction(body ? 0x48ca09 : 0)],
-            [0x6b8, instruction(0x48a7ac)], [0x478, activeTextbox],
+            [0x6b8, instruction(0x48a7ac)], [0x478, object],
         ]);
         const rbp = { add: offset => ({ readPointer: () => pointers.get(offset) }) };
         callbacks.get("display").call({ context: { rsi, rbp }, threadId });
@@ -269,11 +278,11 @@ function activeCapture({ runSite = "movss" } = {}) {
             rdi: { readUtf8String: () => text },
         } });
     }
-    function parse(cursor, renders, { caller = 0x3019c5, threadId = 1, body = true } = {}) {
+    function parse(cursor, renders, { caller = 0x3019c5, threadId = 1, body = true, source = cursor, object } = {}) {
         const callback = callbacks.get(parser);
         const invocation = { threadId, returnAddress: instruction(caller) };
         callback?.onEnter.call(invocation);
-        display(cursor, threadId, body);
+        display(cursor, threadId, body, source, object);
         renders();
         callback?.onLeave.call(invocation);
     }
@@ -437,4 +446,116 @@ test("geometry remains diagnostic when the textbox instance cannot be bound", ()
     assert.equal(capture.events.at(-1).dismissalBound, false);
     capture.dismiss(0x489239);
     assert.equal(capture.events.at(-1).type, "page-runs");
+});
+
+const separatorPrefix = "#E_2#M_A#B_0";
+
+function separatorPage(delimiter = 3) {
+    const buffer = pointer(["前", [2, delimiter], separatorPrefix + "𠮷文", [1], "次", [2], "後", [0]]);
+    return {
+        buffer,
+        separator: buffer.add(4),
+        start: buffer.add(5),
+        next: buffer.add(5 + Buffer.byteLength(separatorPrefix + "𠮷文\n次") + 1),
+    };
+}
+
+function separatorDraw(capture) {
+    capture.render("𠮷文");
+    capture.render("次");
+}
+
+test("only the exact control combination after a decoded separator is eligible", () => {
+    const { buffer, separator } = separatorPage();
+    const page = decodePages(buffer)[1];
+    assert.equal(page.text, "𠮷文\n次");
+    assert.equal(page.ordinary, false);
+    assert.ok(page.separatorEntry.cursor.equals(separator));
+    assert.equal(page.separatorEntry.bytes[0], 3);
+    assert.equal(decodePages(separatorPage(2).buffer)[1].separatorEntry, undefined);
+    for (const parts of [
+        [separatorPrefix + "文"], [[3], "#E_0#M_A#B_0文"], [[3], separatorPrefix + "#k文"],
+        [[3], " " + separatorPrefix + "文"], [[3], separatorPrefix + "文#6R読み#"],
+        [[3], separatorPrefix, [0x0b], "文"], [[3], separatorPrefix + "文#未知"],
+        [[0x0e, 0, 3], separatorPrefix + "文"],
+    ]) {
+        assert.equal(decodePages(pointer([...parts, [0]]))[0].separatorEntry, undefined);
+    }
+    assert.throws(() => decodePages(pointer([[3], separatorPrefix, [9], "文", [0]])), /unknown control/);
+    const unreadable = decodePages(pointer([[3], separatorPrefix + "文", [0]], { snapshotReadable: false }))[0];
+    assert.equal(unreadable.text, "文");
+    assert.equal(unreadable.separatorEntry, undefined);
+    assert.match(unreadable.geometryDetail, /could not verify/);
+});
+
+test("separator geometry requires the first qualified cursor, matching textbox source and current bytes", () => {
+    const capture = activeCapture();
+    const { buffer, start, separator, next } = separatorPage();
+    const other = separatorPage();
+    const draw = () => separatorDraw(capture);
+    capture.prepare(buffer);
+    capture.display(start);
+    capture.tick();
+    capture.parse(start, draw);
+    capture.parse(separator, draw, { source: start });
+    capture.parse(separator, draw, { source: next });
+    capture.parse(separator, draw, { source: other.separator });
+    capture.parse(other.separator, draw);
+    capture.parse(separator, draw, { caller: 0x30182a });
+    capture.parse(separator, draw, { body: false });
+    capture.parse(separator, draw, { object: capture.textbox(2, 0x123) });
+    capture.parse(start, () => { capture.display(separator); draw(); });
+    separator.writeU8(2);
+    capture.parse(separator, draw);
+    capture.tick();
+    assert.ok(!capture.events.some(event => event.type === "page-runs"));
+    separator.writeU8(3);
+    capture.tick();
+    capture.parse(separator, () => capture.render("𠮷"));
+    capture.parse(separator, draw);
+    capture.tick();
+    const result = capture.events.at(-1);
+    assert.equal(result.pageId, 1);
+    assert.equal(result.dismissalBound, true);
+    assert.deepEqual(result.runs.map(run => run.text), ["𠮷文", "次"]);
+    assert.equal(capture.events.filter(event => event.type === "dialogue").length, 1);
+    capture.dismiss(0x489239);
+    assert.deepEqual(capture.events.at(-1), { type: "page-invalidated", pageId: 1, reason: "native-close" });
+});
+
+test("changed and retired separator occurrences cannot publish a buffered sample", () => {
+    const capture = activeCapture();
+    const { buffer, start, separator } = separatorPage();
+    capture.prepare(buffer);
+    capture.display(start);
+    capture.tick();
+    capture.parse(separator, () => separatorDraw(capture));
+    start.add(3).writeU8(0x30);
+    capture.tick();
+    assert.match(capture.events.at(-1).error, /changed during sampling/);
+    assert.deepEqual(capture.events.at(-1).runs, []);
+    start.add(3).writeU8(0x32);
+
+    for (const retire of [
+        () => capture.prepare(buffer),
+        () => capture.dismiss(0x489239),
+        () => capture.dismiss(0x48a2a0, { value: 0 }),
+    ]) {
+        capture.prepare(buffer);
+        capture.display(start);
+        capture.tick();
+        capture.parse(separator, () => separatorDraw(capture));
+        const late = [...capture.timers.values()][0].callback;
+        retire();
+        assert.equal(capture.events.at(-1).type, "page-invalidated");
+        late();
+        assert.equal(capture.events.at(-1).type, "page-invalidated");
+    }
+    capture.prepare(buffer);
+    capture.display(start);
+    capture.tick();
+    capture.parse(separator, () => separatorDraw(capture));
+    capture.tick();
+    assert.equal(capture.events.at(-1).pageId, 5);
+    assert.equal(capture.events.at(-1).dismissalBound, true);
 });

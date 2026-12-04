@@ -49,7 +49,10 @@ function installTextboxDismissal(image, invalidate) {
             const offset = object.add(0x7c8).readU64().toNumber();
             if (!Number.isInteger(offset) || offset < 0 || offset >= 4096) return null;
             const start = source.add(offset);
-            return start.compare(page.start) >= 0 && start.compare(page.end) < 0 ? object : null;
+            const matches = page.separatorEntry
+                ? start.equals(page.separatorEntry.cursor)
+                : start.compare(page.start) >= 0 && start.compare(page.end) < 0;
+            return matches ? object : null;
         },
         detach() {
             for (const listener of listeners) listener.detach();
@@ -109,8 +112,9 @@ function samplePageWindow(image, sites, sample, bind, observe, finish) {
             if (frame && !frame.seenCursor) {
                 frame.seenCursor = true;
                 frame.bound = bind(sample, context, true);
-                frame.matches = sample.geometry && context.rsi.equals(sample.page.start) &&
-                    (frame.bound || !sample.textbox);
+                frame.matches = sample.geometry && (sample.page.separatorEntry
+                    ? frame.bound
+                    : context.rsi.equals(sample.page.start) && (frame.bound || !sample.textbox));
             }
         });
         return stop;
@@ -167,9 +171,21 @@ function createActiveSampler(image) {
         if (previous) send({ type: "page-invalidated", pageId: previous.id, reason });
     }
 
+    function stillPrepared({ cursor, bytes }) {
+        try {
+            const current = new Uint8Array(cursor.readByteArray(bytes.length));
+            return current.length === bytes.length && bytes.every((byte, index) => current[index] === byte);
+        } catch (_) {
+            return false;
+        }
+    }
+
     function bind(sample, context, parserQualified = false) {
         const { rsi } = context;
-        if (rsi.compare(sample.page.start) < 0 || rsi.compare(sample.page.end) >= 0) return false;
+        const { start, end, separatorEntry } = sample.page;
+        if (separatorEntry) {
+            if (!parserQualified || !rsi.equals(separatorEntry.cursor) || !stillPrepared(separatorEntry)) return false;
+        } else if (rsi.compare(start) < 0 || rsi.compare(end) >= 0) return false;
         try {
             const object = dismissal.textbox(context, sample.page, parserQualified);
             if (!object) return false;
@@ -190,6 +206,11 @@ function createActiveSampler(image) {
                     sample.stop = null;
                     sample.visits += visits;
                     if (!sample.geometry && (sample.textbox || error)) return;
+                    if (candidate && sample.page.separatorEntry && !stillPrepared(sample.page.separatorEntry)) {
+                        report(sample.id, "prepared separator page changed during sampling", [], sample.visits,
+                            Boolean(sample.textbox));
+                        return;
+                    }
                     if (error || candidate) {
                         report(sample.id, error, error ? [] : candidate.runs, sample.visits,
                             error ? Boolean(sample.textbox) : candidate.bound);
@@ -221,7 +242,7 @@ function createActiveSampler(image) {
                 return;
             }
             const detail = page.geometryDetail
-                ?? (!page.ordinary ? "page uses controls outside the ordinary geometry path"
+                ?? (!page.ordinary && !page.separatorEntry ? "page uses controls outside the ordinary geometry path"
                     : lines.length > 128 ? "decoded page exceeds 128 lines"
                     : lines.includes("") ? "decoded page contains an empty line"
                     : new Set(lines).size !== lines.length ? "decoded page contains repeated lines" : null);
