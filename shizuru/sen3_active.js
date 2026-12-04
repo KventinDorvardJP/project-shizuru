@@ -158,7 +158,7 @@ function createActiveSampler(image) {
         return previous;
     }
 
-    function report(pageId, error, runs = [], visits = 0, dismissalBound = false) {
+    function report(pageId, error, runs = [], visits = 0, dismissalBound) {
         send({ type: "page-runs", pageId, error, runs, visits, dismissalBound });
     }
 
@@ -191,11 +191,13 @@ function createActiveSampler(image) {
                     sample.visits += visits;
                     if (!sample.geometry && (sample.textbox || error)) return;
                     if (error || candidate) {
-                        report(sample.id, error, error ? [] : candidate.runs, sample.visits, candidate?.bound);
+                        report(sample.id, error, error ? [] : candidate.runs, sample.visits,
+                            error ? Boolean(sample.textbox) : candidate.bound);
                     } else if (attempt + 1 < retryDelays.length) {
                         schedule(sample, attempt + 1);
                     } else if (sample.geometry) {
-                        report(sample.id, "no complete corresponding body draw", [], sample.visits);
+                        report(sample.id, "no complete corresponding body draw within sampling limits",
+                            [], sample.visits, Boolean(sample.textbox));
                     }
                 });
         }, retryDelays[attempt]);
@@ -218,12 +220,16 @@ function createActiveSampler(image) {
                 report(id, setupError);
                 return;
             }
-            const geometry = page.ordinary && lines.length <= 128 &&
-                !lines.includes("") && new Set(lines).size === lines.length;
+            const detail = page.geometryDetail
+                ?? (!page.ordinary ? "page uses controls outside the ordinary geometry path"
+                    : lines.length > 128 ? "decoded page exceeds 128 lines"
+                    : lines.includes("") ? "decoded page contains an empty line"
+                    : new Set(lines).size !== lines.length ? "decoded page contains repeated lines" : null);
+            const geometry = detail === null;
             active = { id, page, lines, visits: 0, geometry };
             bind(active, context);
             if (!geometry) {
-                report(id, "unsupported or ambiguous decoded lines");
+                report(id, detail, [], 0, Boolean(active.textbox));
                 if (active.textbox) return;
             }
             schedule(active, 0);

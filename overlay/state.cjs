@@ -76,24 +76,34 @@ class OverlayState {
         (!this.view || view.epoch >= this.view.epoch)) this.view = view;
   }
 
+  presentation() {
+    const { view, page, options } = this;
+    const viewport = viewportStatus(view, options.fullClient);
+    if (viewport !== 'full-client windowed') return viewport;
+    if (page && page.openedNs <= BigInt(view.epoch_ns)) return 'waiting for a fresh page';
+    if (page?.state === 'sampled' && page.dismissal_bound === true && !validCells(page.cells)) {
+      return 'invalid cell bounds';
+    }
+    return null;
+  }
+
   scene() {
     const { view, page, session, options } = this;
     if (!session || !view || view.State !== 'windowed') return null;
     const viewport = viewportStatus(view, options.fullClient);
     const sampled = page?.state === 'sampled';
-    const fresh = page && page.openedNs > BigInt(view.epoch_ns);
     const bound = sampled && page.dismissal_bound === true;
-    const eligible = viewport === 'full-client windowed' && fresh && bound && validCells(page.cells);
-    const availability = page?.state === 'invalidated' ? (page.reason || 'invalidated')
-      : page && !fresh ? 'waiting for a fresh page'
-      : sampled && !bound ? 'dismissal unbound'
-      : sampled && !eligible ? 'cells suppressed'
-      : page?.state || 'waiting for dialogue';
+    const suppression = this.presentation();
+    const eligible = bound && !suppression;
+    const outcome = page?.state || 'waiting for dialogue';
+    const binding = page?.dismissal_bound === true ? 'bound'
+      : page?.dismissal_bound === false ? 'unbound' : 'unknown';
+    const detail = page?.detail || page?.reason;
     const cells = eligible && (options.boundaries || options.indices)
       ? page.cells.map(cell => projectCell(cell, view)) : [];
     if (!options.status && !cells.length) return null;
     return {
-      key: JSON.stringify([this.revision, view.epoch, page?.page_id, page?.state, availability]),
+      key: JSON.stringify([this.revision, view.epoch, page?.page_id, outcome, binding, detail, page?.visits, suppression]),
       epoch: view.epoch,
       width: Math.min(view.Width, MAX_WIDTH),
       height: Math.min(view.Height, MAX_HEIGHT),
@@ -102,8 +112,10 @@ class OverlayState {
       cells,
       status: options.status ? [
         `Session ${session.session_id}   Page ${page?.page_id ?? '—'}`,
-        `${availability}   Cells ${sampled && Array.isArray(page.cells) ? page.cells.length : 0}   Dismissal ${bound ? 'bound' : '—'}`,
-        `Native visibility unverified   ${viewport}   ${view.Width}×${view.Height}   DPI ${view.Dpi}`,
+        `Backend ${outcome}   Cells ${page?.cells?.length ?? 0}   Visits ${page?.visits ?? '—'}   Dismissal ${binding}`,
+        `Overlay ${suppression ?? (eligible ? 'eligible' : 'waiting for bound cells')}   ${viewport}   ${view.Width}×${view.Height}   DPI ${view.Dpi}`,
+        'Native visibility unverified',
+        ...(detail ? [`Backend detail ${detail}`] : []),
       ] : null,
     };
   }

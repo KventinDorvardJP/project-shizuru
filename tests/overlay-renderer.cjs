@@ -19,7 +19,9 @@ if (process.versions.electron) {
     const send = () => {
       contents.startPainting();
       contents.send('scene', {
-        width: 1280, height: 720, token: tokens[scene], boundaries: true, indices: false, status: null,
+        width: 1280, height: 720, token: tokens[scene], boundaries: true, indices: false,
+        status: scene === 0 ? null : ['Session fixture', 'Backend unavailable', 'Overlay waiting',
+          'Native visibility unverified', 'Backend detail repeated lines'],
         cells: scene === 0 ? [{ index: 0, x: 80, y: 80, width: 20, height: 20 }] : [],
       });
     };
@@ -33,6 +35,7 @@ if (process.versions.electron) {
       assert.equal(bitmap.length, 1280 * 720 * 4);
       assert.equal(bitmap.readUInt32LE(4 * (90 * 1280 + 90)), 0);
       assert.equal(Boolean(bitmap.readUInt32LE(4 * (90 * 1280 + 80))), scene === 0);
+      assert.equal(Boolean(bitmap.readUInt32LE(4 * (709 * 1280 + 10))), scene === 1);
       contents.stopPainting();
       scene++;
       if (scene < tokens.length) {

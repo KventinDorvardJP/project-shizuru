@@ -20,14 +20,17 @@ function decodePages(address) {
     function finishPage() {
         // Match the observed command forms without removing literal hashtags,
         // bracketed text or underscores as the Agent cleanup does.
-        const body = text
+        const cleaned = text
             .replace(/#[0-9]+R[^#]+#/g, "")
             .replace(/#(?:E\[[0-9]+\]|(?:k|[0-9]*[KU]|[EMB]_[0-9]+)(?![A-Za-z0-9_]))/g, "")
             .replace(/\\n/g, "\n");
+        const body = cleaned.replace(/^([ \t\r\n]*)#M_A(?![A-Za-z0-9_])/, "$1");
+        const removedMaPrefix = body !== cleaned;
         if (body.trim()) {
             pages.push({
                 start: address.add(start), end: address.add(offset), text: body, sent: false,
-                ordinary: ordinary && (text === body || text === "#k" + body),
+                ordinary: !removedMaPrefix && ordinary && (text === body || text === "#k" + body),
+                ...(removedMaPrefix ? { geometryDetail: "renderer correspondence for #M_A pages is unverified" } : {}),
             });
         }
     }

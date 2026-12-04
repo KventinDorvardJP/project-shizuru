@@ -45,6 +45,32 @@ test("removes standalone lowercase #k and preserves longer literal hashtags", ()
     assert.equal(decodePages(address)[0].text, "日本語\n𠮷 #keep #k_1 #8k #u ＃k");
 });
 
+test("cleans the observed #M_A prefix without permitting native geometry", () => {
+    const body = "その、お目にかかれて";
+    const secondLine = "本当に光栄です。";
+    const page = pointer(["#M_A" + body, [1], secondLine, [0]]);
+    const capture = activeCapture();
+    capture.prepare(page);
+    capture.display(page);
+    capture.display(page);
+    const [, dialogue, result] = capture.events;
+    assert.equal(dialogue.text, body + "\n" + secondLine);
+    assert.equal(result.pageId, dialogue.pageId);
+    assert.match(result.error, /renderer correspondence for #M_A/);
+    assert.equal(result.visits, 0);
+    assert.equal(result.dismissalBound, true);
+    assert.deepEqual(result.runs, []);
+    assert.equal(capture.events.length, 3);
+    for (const prefix of ["#E[12]", "#k", "  "]) {
+        const decoded = decodePages(pointer([prefix + "#M_A" + body, [0]]))[0];
+        assert.equal(decoded.text, (prefix.trim() ? "" : prefix) + body);
+        assert.equal(decoded.ordinary, false);
+    }
+    for (const literal of ["#M_ABC", "#M_A1", "#M_A_name", "#m_A日本語", "#M_B日本語", "本文 #M_A日本語"]) {
+        assert.equal(decodePages(pointer([literal, [0]]))[0].text, literal);
+    }
+});
+
 test("only emits the displayed byte interval and allows a newly prepared identical line", () => {
     const address = pointer(["同じ。", [2], "同じ。", [0]]);
     const pages = decodePages(address);

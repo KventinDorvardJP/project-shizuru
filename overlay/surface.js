@@ -26,9 +26,10 @@ window.shizuru.onScene(({ token, width, height, boundaries, indices, cells, stat
     context.font = '11px Consolas, monospace';
     const panelWidth = Math.min(width - 16, Math.ceil(Math.max(...status.map(line => context.measureText(line).width))) + 16);
     if (panelWidth > 0) {
-      const y = Math.max(2, height - 62);
+      const panelHeight = 12 + status.length * 14;
+      const y = Math.max(2, height - panelHeight - 8);
       context.fillStyle = 'rgba(5, 23, 26, 0.83)';
-      context.fillRect(8, y, panelWidth, 54);
+      context.fillRect(8, y, panelWidth, panelHeight);
       context.fillStyle = '#b4fff4';
       status.forEach((line, index) => context.fillText(line, 16, y + 6 + index * 14, Math.max(1, panelWidth - 16)));
     }

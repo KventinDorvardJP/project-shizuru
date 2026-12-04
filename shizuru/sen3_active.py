@@ -58,14 +58,19 @@ class ActivePageDiagnostics:
             self.clear(payload.get("reason"))
         elif kind == "page-runs":
             error = payload.get("error")
+            metadata = {}
             visits = payload.get("visits")
+            if type(visits) is int:
+                metadata["visits"] = visits
+            binding = payload.get("dismissalBound")
+            if type(binding) is bool:
+                metadata["dismissal_bound"] = binding
             if not error:
                 try:
                     cells = map_page(self.text, payload["runs"])
                 except (KeyError, TypeError, ValueError, OverflowError) as mapping_error:
                     error = str(mapping_error)
                 else:
-                    self.publish("sampled", cells, visits=visits,
-                                 dismissal_bound=payload.get("dismissalBound") is True)
+                    self.publish("sampled", cells, **metadata)
                     return
-            self.publish("unavailable", detail=error, visits=visits)
+            self.publish("unavailable", detail=error, **metadata)

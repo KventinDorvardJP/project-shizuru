@@ -62,10 +62,10 @@ test('native close and reset permanently retire the matching page and reject del
   sampled(state);
   assert.equal(state.scene().cells.length, 1);
   assert.equal(state.scene().indices, true);
-  assert.match(state.scene().status[2], /Native visibility unverified/);
+  assert.match(state.scene().status[3], /Native visibility unverified/);
   event(state, 1, { state: 'invalidated', reason: 'native-close' });
   assert.deepEqual(state.scene().cells, []);
-  assert.match(state.scene().status[1], /native-close/);
+  assert.match(state.scene().status[4], /native-close/);
   sampled(state, 1);
   assert.deepEqual(state.scene().cells, []);
   sampled(state, 2);
@@ -127,6 +127,28 @@ test('disconnect or session end clears the scene, including after a restart with
   assert.equal(state.scene(), null);
   state.end();
   assert.equal(state.scene(), null);
+});
+
+test('backend details and zero visits remain distinct from layout suppression and reset with the page', () => {
+  const state = started();
+  event(state, 1, { state: 'pending', received_ns: '101' });
+  assert.match(state.scene().status[1], /pending.*Visits —.*unknown/);
+  event(state, 1, { state: 'unavailable', detail: 'repeated lines', visits: 0, dismissal_bound: true });
+  assert.match(state.scene().status[1], /unavailable.*Visits 0.*bound/);
+  assert.match(state.scene().status[4], /repeated lines/);
+  state.viewport({ ...layout, epoch: 4, State: 'background' });
+  assert.equal(state.scene(), null);
+  assert.equal(state.presentation(), 'background');
+  state.viewport({ ...layout, epoch: 5, epoch_ns: '200' });
+  assert.match(state.scene().status[2], /waiting for a fresh page/);
+  assert.match(state.scene().status[1], /unavailable/);
+  event(state, 2, { state: 'pending', received_ns: '201' });
+  assert.equal(state.scene().status.length, 4);
+  event(state, 2, { state: 'sampled', cells: [cell], visits: 12, dismissal_bound: false });
+  assert.match(state.scene().status[1], /sampled.*Visits 12.*unbound/);
+  assert.deepEqual(state.scene().cells, []);
+  state.end();
+  assert.equal(state.page, null);
 });
 
 const presenter = join(__dirname, '..', 'overlay', 'native', 'bin', 'Release', 'net10.0-windows', 'Presenter.exe');

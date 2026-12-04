@@ -37,6 +37,7 @@ let writingFrame = false;
 let clearQueued = false;
 let paintTimeout;
 let lastViewport;
+let lastSuppression;
 
 function spawnChild(executable, parameters, label) {
   const child = spawn(executable, parameters, { cwd: root, windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] });
@@ -75,6 +76,11 @@ function conceal() {
 }
 
 function update() {
+  const suppression = state.page && state.presentation();
+  const occurrence = suppression && `session ${state.session.session_id} page ${state.page.page_id}`;
+  const suppressionLog = suppression && `Overlay suppressed (${occurrence}): ${suppression}.`;
+  if (suppressionLog !== lastSuppression && suppressionLog) console.error(suppressionLog);
+  lastSuppression = suppressionLog;
   const next = state.scene();
   if (sceneKey === next?.key) return;
   sceneKey = next?.key;
@@ -99,7 +105,8 @@ function paint(_event, _dirty, image) {
   const scales = image.getScaleFactors();
   const { width, height, epoch } = scene;
   if (size.width < width || size.height < height || !scales.includes(1)) {
-    console.error(`Overlay viewport suppressed: compositor supplied ${size.width}×${size.height} at ${scales}× for ${width}×${height}.`);
+    const identity = `session ${state.session.session_id} page ${state.page?.page_id ?? '—'}`;
+    console.error(`Overlay suppressed (${identity}): compositor supplied ${size.width}×${size.height} at ${scales}× for ${width}×${height}.`);
     waitingForFrame = false;
     clearTimeout(paintTimeout);
     surface.webContents.stopPainting();

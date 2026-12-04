@@ -8,7 +8,7 @@ from threading import Event, Thread
 from time import perf_counter_ns
 
 from . import sen3
-from .capture import run_capture
+from .capture import run_capture, status
 from .sen3_active import ActivePageDiagnostics, positioning_source
 
 
@@ -36,8 +36,11 @@ def run_overlay_backend(frida):
         def publish(event):
             # Keep the dialogue on the terminal. The renderer needs only geometry and identity.
             event = {key: value for key, value in event.items() if key != "text"}
+            summary = {key: value for key, value in event.items() if key != "cells"}
+            summary["cell_count"] = len(event["cells"])
             event["received_ns"] = str(perf_counter_ns())
             emit(event)
+            status(json.dumps(summary, ensure_ascii=False, allow_nan=False))
 
         diagnostic = ActivePageDiagnostics(emit=publish)
         identity = {"session_id": diagnostic.session_id, "pid": pid}
