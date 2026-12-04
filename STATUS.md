@@ -1,6 +1,6 @@
 # Project Shizuru — Development Status
 
-Last updated 2026-12-04
+Last updated 2026-12-05
 
 ## Current state
 
@@ -109,7 +109,12 @@ The decoder now removes the reported inline forms using narrower patterns than A
 
 - **Starting revision.** `2f35d311b779ba4bd98bee1a60a7bbd971f3d419`, accepted for #7’s tested scope. The owner’s baseline sample contains 119 occurrences, of which 22 sampled, 12 failed the fixed-advance check, 84 were rejected for controls, and one was rejected for an empty line. These counts describe the two supplied logs. [Checkpoint authorization](https://github.com/KventinDorvardJP/project-shizuru/issues/8)
 - Bound ordinary and already-qualified separator pages now reuse the existing per-code-point measured-advance path when widths differ within or across exact authored lines. Full vectors must agree across complete draws. The terminal reports nonuniform vectors in `native_lines`. Unbound diagnostic samples, the standalone sampler, and the existing ruby rules retain their previous contracts.
-- **Live sample.** At 720p, the previously rejected camp page beginning `ふふっ、Ⅶ組の皆さんのことは` returned 24 bound cells in 384 visits. The two native lines had origins `(955, 75)` and `(955, 121)`, height 42, and 14 and 10 advances. The seventh advance on the second line was 33.25 native units and the other 23 were 32.375. The owner confirmed alignment and clearance on advance. The following page also returned 24 bound cells in 384 visits with a nonuniform vector and retired on native close. Only one of the 12 previously rejected pages was identified and replayed.
+- **Owner acceptance.** The owner accepted checkpoint A at `e95e9be` for its intended scope. Original camp page 1 returned 24 aligned bound cells in 384 visits at 720p. The owner's `scene1_1.txt` replay recovered the other 11 original fixed-advance failures with nonuniform measured vectors, bound occurrences and retirement. Combined baseline and retest evidence is 34/54 camp occurrences. [Owner acceptance](https://github.com/KventinDorvardJP/project-shizuru/issues/8#issuecomment-7416886659)
 - **Tests.** All 26 Python and 34 Node tests and the hidden Electron renderer fixture passed. Fixtures exercise ordinary and separator source checks, variable vectors across authored lines, invalid counts and widths, conflicting draws and result retirement. Control-family support and empty-line handling remain outside checkpoint A.
+
+## Control-family coverage (issue #8, checkpoint B)
+
+- Matched all 19 camp and 65 story control rejections to compiled Japanese source. A leading four-argument-byte voice instruction occurred on 57 story pages, including 49 with voice as their sole nonstructural control. The camp rejections are dominated by leading presentation tags. [Inventory and contract for Sol](docs/investigations/cs3-control-family-coverage.md)
+- The isolated probe sampled eight previously rejected occurrences with the existing measured mapper. Five voiced story pages included exact-start and verified-separator entries. A leading `#3K` story page and two camp presentation pages also passed. The green narration matched its exact source cursor but failed textbox binding. The contract records the separate source, renderer and lifecycle requirements for a future implementation. Checkpoint C awaits owner authorization.
 
 See [ROADMAP.md](ROADMAP.md) for milestones and [ARCHITECTURE.md](ARCHITECTURE.md) for decisions and open technical questions.
