@@ -804,8 +804,53 @@ test("presentation rules reject unqualified values, placements, compositions and
         assert.ok(page.text.includes("文"));
         assert.equal(page.preparedEntry, undefined, JSON.stringify(parts));
     }
-    assert.equal(decodePages(pointer(["#3K_name文#4S#18W#E[I]", [2, 0]]))[0].text,
-        "#3K_name文#4S#18W#E[I]");
+    assert.equal(decodePages(pointer(["#3K_name文#4S#18W_name#E[I]", [2, 0]]))[0].text,
+        "#3K_name文#4S#18W_name#E[I]");
+});
+
+test("capture-only commands project verified dialogue without qualifying geometry or changing source bytes", () => {
+    for (const [source, expected] of [
+        [["#E[I]#M_0#B_0……クク、今日も", [1], "次の行"], "……クク、今日も\n次の行"],
+        [[voice(0x72, 0x7d), "#4S㈱の文字"], "㈱の文字"],
+        [[voice(0x72, 0x7d), "上等だ…#18W…#1000W", [1], "#4Sかかって来いや小娘ども！"],
+            "上等だ……\nかかって来いや小娘ども！"],
+        [["#4S𠮷㈱", [1], "#4S日本語#18W。"], "𠮷㈱\n日本語。"],
+        [["#3K文#18W次"], "文次"],
+        [[[3], "#E_2#M_0#B_0文#1000W次"], "文次"],
+        [["#k前#6R注#後#18W", [1], "次"], "前後\n次"],
+    ]) {
+        const raw = Buffer.concat([...source, [2, 3]].map(part => Buffer.from(part)));
+        const buffer = pointer([raw, "次頁", [0]]);
+        const [page, next] = decodePages(buffer);
+        assert.equal(page.text, expected);
+        assert.equal(next.text, "次頁");
+        assert.equal(next.start.offset, raw.length);
+        assert.equal(page.end.offset, raw.length - 2);
+        assert.deepEqual(Array.from(new Uint8Array(buffer.readByteArray(raw.length))), [...raw]);
+        if (expected.startsWith("𠮷㈱")) {
+            assert.deepEqual(Array.from(page.text).slice(0, 3), ["𠮷", "㈱", "\n"]);
+        }
+        assert.equal(page.ordinary, false);
+        assert.equal(page.preparedEntry, undefined);
+        assert.equal(page.rubyPlan, undefined);
+        const capture = activeCapture();
+        capture.prepare(buffer);
+        capture.display(page.start);
+        assert.equal(capture.events.at(-2).text, expected);
+        assert.equal(capture.events.at(-1).visits, 0);
+        assert.match(capture.events.at(-1).error, /capture-only controls/);
+    }
+});
+
+test("capture-only rules preserve unknown values, literal lookalikes and unverified placements", () => {
+    for (const text of ["#E[I", "#E[II]", "#E[[I]]", "#E[I]]", "#E[I]name", "#E[I]_名", "文#E[I]語",
+        "#04S文", "#5S文", "#4S_name", " #4S文", "文#4S次", "文#018W次", "文#19W次", "文#1001W次",
+        "文#18Wait", "文#1000W_name", "文#1000", "#18W文", "待つ[文#18W]", "literal_#18W文", "㈱ #題[本文]_名"]) {
+        assert.equal(decodePages(pointer([text, [2, 0]]))[0]?.text, text);
+    }
+    assert.equal(decodePages(pointer(["前\\n#4S次", [2, 0]]))[0].text, "前\n#4S次");
+    assert.equal(decodePages(pointer(["#E[", [0x0b], "I]文", [2, 0]]))[0].text, "#E[I]文");
+    assert.equal(decodePages(pointer(["#E[I]#M_A文", [2, 0]]))[0].text, "#M_A文");
 });
 
 test("presentation sampling rejects wrong identity, incomplete or conflicting draws and late results", () => {

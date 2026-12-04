@@ -166,3 +166,17 @@ The production overlay ran with indices on the fingerprinted Japanese build with
 All four results had native height 42. Unspecified advances in the table were 32.375. The owner confirmed alignment, authored newline gaps and clearance on advance or native close for Randolph, Sandy and story p2. Pablo's bound result confirms policy reuse on different source and body text. The preceding ordinary camp pages and other ordinary camp controls also yielded bound geometry and retired normally. The green narration remained unavailable at zero geometry visits. These results cover the replayed occurrences. Other E/M/B values or orders, voice combined with presentation, and the C3 cleanup forms remain outside this checkpoint.
 
 The 720p replay ended after story p3. The console returned 1 on Ctrl+C after invalidating the current page. The owned Electron, presenter and Python processes exited, and the game process remained running. All 27 Python tests, 42 Node tests, the hidden Electron renderer fixture and the staged diff check passed.
+
+## Verified text projection (checkpoint C3)
+
+C3 started at `79944fc7e7dac25d3d24b64d6bbf9c8504754be4`. Geometry admission treats every page changed by these capture rules as ineligible before sampling. The source ranges, binary operand consumption and prepared byte checks for supported geometry are preserved. [C3 authorization](https://github.com/KventinDorvardJP/project-shizuru/issues/8#issuecomment-7426816552)
+
+| Command | Qualified placement for capture |
+| --- | --- |
+| `#E[I]` | Exact uppercase `I` at the start of the decoded source page, including adjacency to the existing `#M_0` and `#B_0` tags. |
+| `#4S` | At the first byte of an authored line, including the body start immediately after a leading voice instruction. |
+| `#18W`, `#1000W` | Immediately after a non-ASCII, non-whitespace body character in the same printable source run. A wait may end the authored line. |
+
+The command spelling must be contiguous in source. ASCII letters, digits, underscores and square brackets immediately after a spelling block these cleanup rules. The remaining characters and authored `01` breaks are copied without Unicode normalization. Unknown values and lookalikes stay subject to the existing capture rules. `I`'s presentation effect and size or wait geometry remain unverified.
+
+The decoder fixtures use the Ash opening, leading voiced size, and the p64 wait and size structure. The p64 fixture yields `上等だ……` and `かかって来いや小娘ども！` separated by one authored newline. Additional cases verify literal `㈱` and supplementary code points, page boundaries and raw bytes, and geometry rejection even when the cleaned text resembles a qualified presentation or ruby page. Live replay was deferred for this text-only checkpoint.

@@ -8,6 +8,8 @@ const BUFFER_LIMIT = 4096;
 const VOICE_CONTROL = 0x11;
 const VOICE_OPERAND_SIZE = 4;
 const PRESENTATION_TOKEN = /#(?:([EMB])_([A-Za-z0-9])|E\[([0-9]+)\]|([0-9]*)K|(k))(?![A-Za-z0-9_])/y;
+const CAPTURE_COMMAND = /#[0-9]+R[^#]+#|^(?:#E\[I\]|#4S)(?![A-Za-z0-9_[\]])|(?<=[^\x00-\x7f\s])#(?:18|1000)W(?![A-Za-z0-9_[\]])/gu;
+const MA_PREFIX = /^([ \t\r\n]*)#M_A(?![A-Za-z0-9_])/;
 const PREPARE = "e8 ?? ?? ?? ?? eb ?? ?? 8d 05 ?? ?? ?? ?? ba 00 04 00 00 ?? 8d 4c ?? 30 e8 ?? ?? ?? ?? ?? 0f";
 // Agent's first system-message site calls the same textbox preparation function.
 const SYSTEM_PREPARE = "e8 ?? ?? ?? ?? ?? 8b 7c ?? ?? 2b";
@@ -88,29 +90,36 @@ function matchesLeadingVoice(bytes, start, body) {
         preparedTextMatches(bytes, start + 1 + VOICE_OPERAND_SIZE, body);
 }
 
+function cleanDialogue(text) {
+    // Keep the existing rules for ruby, numeric presentation and literal breaks.
+    return text.replace(/#[0-9]+R[^#]+#/g, "")
+        .replace(/#(?:E\[[0-9]+\]|(?:k|[0-9]*[KU]|[EMB]_[0-9]+)(?![A-Za-z0-9_]))/g, "")
+        .replace(/\\n/g, "\n");
+}
+
 function decodePages(address) {
     const pages = [];
     let start = 0;
     let offset = 0;
     let text = "";
+    let projected = "";
+    let lineStart = 0;
     let sourceControl = null;
     let separator = null;
 
     function finishPage(boundary) {
-        // Match the observed command forms without removing literal hashtags,
-        // bracketed text or underscores as the Agent cleanup does.
-        const cleaned = text
-            .replace(/#[0-9]+R[^#]+#/g, "")
-            .replace(/#(?:E\[[0-9]+\]|(?:k|[0-9]*[KU]|[EMB]_[0-9]+)(?![A-Za-z0-9_]))/g, "")
-            .replace(/\\n/g, "\n");
-        const body = cleaned.replace(/^([ \t\r\n]*)#M_A(?![A-Za-z0-9_])/, "$1");
-        const removedMaPrefix = body !== cleaned;
+        const captureOnly = projected !== text;
+        const cleaned = cleanDialogue(projected);
+        // A capture-only command cannot expose a new legacy #M_A prefix.
+        const removedMaPrefix = MA_PREFIX.test(captureOnly ? cleanDialogue(text) : cleaned);
+        const body = removedMaPrefix ? cleaned.replace(MA_PREFIX, "$1") : cleaned;
         if (body.trim()) {
-            const ordinary = sourceControl === null;
+            const ordinary = sourceControl === null && !captureOnly;
             const page = {
                 start: address.add(start), end: address.add(offset), text: body, sent: false,
                 ordinary: !removedMaPrefix && ordinary && (text === body || text === "#k" + body),
-                ...(removedMaPrefix ? { geometryDetail: "renderer correspondence for #M_A pages is unverified" } : {}),
+                ...(captureOnly ? { geometryDetail: "renderer correspondence for capture-only controls is unverified" }
+                    : removedMaPrefix ? { geometryDetail: "renderer correspondence for #M_A pages is unverified" } : {}),
             };
             const tokens = ordinary && text.startsWith("#") ? leadingPresentation(text) : [];
             const sourceBody = text.slice(tokens.at(-1)?.end ?? 0);
@@ -118,7 +127,7 @@ function decodePages(address) {
             const entry = separator === null ? "exact-start" : "separator";
             const policy = sourceBody === body && !body.includes("#") ? presentationPolicy(tokens, boundary) : null;
             const presentation = policy?.entry === entry ? policy : null;
-            const leadingVoice = sourceControl === "leading-voice" && boundary === 0x02 &&
+            const leadingVoice = !captureOnly && sourceControl === "leading-voice" && boundary === 0x02 &&
                 text === body && !body.includes("#");
             if (ruby || presentation || leadingVoice) {
                 // Copy the bytes proven by this preparation, including the delimiter
@@ -155,7 +164,16 @@ function decodePages(address) {
                 offset++;
             }
             if (offset < BUFFER_LIMIT) {
-                text += address.add(run).readUtf8String(offset - run);
+                const literal = address.add(run).readUtf8String(offset - run);
+                text += literal;
+                // Match within one contiguous source run. Only 0x01 can start
+                // a new authored line, and a leading voice operand is skipped whole.
+                projected += literal.replace(CAPTURE_COMMAND, command => {
+                    if (command === "#E[I]" && run === start) return "";
+                    if (command === "#4S" && run === lineStart) return "";
+                    if (command === "#18W" || command === "#1000W") return "";
+                    return command;
+                });
             }
             continue;
         }
@@ -165,14 +183,17 @@ function decodePages(address) {
                 return pages;
             case 0x01:
                 text += "\n";
-                offset++;
+                projected += "\n";
+                lineStart = ++offset;
                 break;
             case 0x02:
             case 0x03:
                 finishPage(byte);
                 separator = byte === 0x03 ? address.add(offset) : null;
                 start = ++offset;
+                lineStart = start;
                 text = "";
+                projected = "";
                 sourceControl = null;
                 break;
             case 0x04:
@@ -194,6 +215,7 @@ function decodePages(address) {
             case VOICE_CONTROL:
                 sourceControl = offset === start ? "leading-voice" : "unsupported";
                 offset += 1 + VOICE_OPERAND_SIZE;
+                if (sourceControl === "leading-voice") lineStart = offset;
                 break;
             default:
                 throw new Error(`unknown control 0x${byte.toString(16).padStart(2, "0")} at byte ${offset}`);
