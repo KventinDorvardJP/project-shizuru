@@ -138,4 +138,9 @@ The decoder now removes the reported inline forms using narrower patterns than A
 - **Starting revision.** `79944fc7e7dac25d3d24b64d6bbf9c8504754be4`. Capture projects the evidenced `#E[I]`, `#4S`, `#18W` and `#1000W` placements from contiguous source runs. Authored breaks, Japanese code points, binary operands and original source bytes are preserved. Pages changed by C3 remain geometry-ineligible. [Lexical rules and evidence](docs/investigations/cs3-control-family-coverage.md#verified-text-projection-checkpoint-c3)
 - **Tests.** All 27 Python tests, 44 Node tests and the hidden Electron fixture passed. Fixtures cover the combined p64 projection, the Ash prefix, literal `㈱`, lookalikes, byte boundaries and zero-visit geometry rejection. Live replay remains pending under the fixture-first acceptance criteria.
 
+## Authored empty lines (issue #8, checkpoint D1)
+
+- Original camp p48 is Rean’s first reply in Lecter’s April 23 conversation. The exact `tk_lecter.dat` record ends in one authored line break before the page boundary. In the isolated replay, 11 complete parser frames produced the same bound 11-character body run and no trailing glyph draw. Advancing retired p48 on `native-close` before the next reply sampled. [Source, replay and measurements](docs/investigations/cs3-authored-empty-lines.md)
+- The tested trailing case supports mapping measured body cells at the original code-point offsets, with no cell for the terminal newline. Interior gaps and overlay alignment remain unverified. D1 delivered research and an isolated probe. All 27 Python and 44 Node tests and the hidden Electron fixture passed.
+
 See [ROADMAP.md](ROADMAP.md) for milestones and [ARCHITECTURE.md](ARCHITECTURE.md) for decisions and open technical questions.
