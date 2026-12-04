@@ -150,7 +150,12 @@ function samplePageWindow(image, sites, sample, bind, observe, finish) {
                 if (candidate && JSON.stringify(candidate.runs) !== JSON.stringify(frame.runs)) {
                     stop("matching page drawn with conflicting geometry");
                 } else if (!candidate?.bound) {
-                    candidate = { runs: frame.runs, bound: frame.bound };
+                    // Keep fixed-width diagnostics for legacy unbound frames. Only
+                    // the verified textbox path can publish newly measured widths.
+                    const measuredAdvances = frame.bound && !sample.page.rubyPlan &&
+                        (sample.page.preparedEntry?.measuredAdvances || frame.runs.some(run =>
+                            run.advances.some(width => width !== frame.runs[0].advances[0])));
+                    candidate = { runs: frame.runs, bound: frame.bound, measuredAdvances };
                 }
             },
         }));
@@ -176,7 +181,7 @@ function samplePageWindow(image, sites, sample, bind, observe, finish) {
                     frame.matches = false;
                     return;
                 }
-                frame.runs.push(readNativeRun(context, text, sample.page.preparedEntry?.measuredAdvances));
+                frame.runs.push(readNativeRun(context, text, frame.bound));
             }, (error, visits) => {
                 cleanup();
                 finish(error, candidate, visits);
@@ -292,7 +297,7 @@ function createActiveSampler(image) {
                     if (error || candidate) {
                         report(sample.id, error, error ? [] : candidate.runs, sample.visits,
                             error ? Boolean(sample.textbox) : candidate.bound,
-                            !error && sample.page.preparedEntry?.measuredAdvances,
+                            !error && candidate.measuredAdvances,
                             !error && Boolean(sample.page.rubyPlan));
                     } else if (attempt + 1 < retryDelays.length) {
                         schedule(sample, attempt + 1);

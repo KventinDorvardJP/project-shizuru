@@ -228,7 +228,15 @@ function activeCapture({ runSite = "movss", rubyFixture = false } = {}) {
     const activeTextbox = textbox(1);
     const source = ["sen3_sample", "sen3_active", "sen3"].map(name =>
         fs.readFileSync(require.resolve("../shizuru/" + name + ".js"), "utf8")).join("\n");
-    const metricFixture = "\nreadNativeRun = (context, text, measured) => measured ? {text, x: context.x, advances: context.advances} : {text, x: context.x};";
+    const metricFixture = `
+        readNativeRun = (context, text, measured) => {
+            const advances = context.advances ?? Array.from(text, () => 32.375);
+            if (advances.length !== Array.from(text).length) throw new Error("glyph count");
+            if (advances.some(width => !Number.isFinite(width) || width <= 0)) throw new Error("invalid advance");
+            if (!measured && advances.some(width => width !== advances[0])) throw new Error("fixed advance");
+            return {text, x: context.x, advances};
+        };
+    `;
     const roleFixture = rubyFixture ? "\nrubyDrawRoles = () => stack => stack.role ?? null;" : "";
     vm.runInNewContext(source + metricFixture + roleFixture, {
         Process: {
@@ -331,7 +339,7 @@ test("active sampling requires the page start, caller and thread in one parser i
     assert.equal(capture.tick(), 400);
     assert.deepEqual(capture.events.at(-1), {
         type: "page-runs", pageId: 1, error: null, visits: 14, dismissalBound: true,
-        runs: [{ text: "𠮷", x: 40 }, { text: "次", x: 40 }],
+        runs: [{ text: "𠮷", x: 40, advances: [32.375] }, { text: "次", x: 40, advances: [32.375] }],
     });
     assert.equal(capture.events.filter(event => event.type === "dialogue").length, 1);
     assert.equal(capture.callbacks.size, 5);
@@ -785,4 +793,84 @@ test("measured prefix requires the verified separator and consistent complete ad
     assert.deepEqual(result.runs[0].advances, [33.25, 32.375]);
     capture.dismiss(0x489239);
     assert.equal(capture.events.at(-1).reason, "native-close");
+});
+
+test("bound ordinary and checkpoint A runs report measured vectors under their own source rules", () => {
+    for (const separated of [false, true]) {
+        const capture = activeCapture();
+        const { buffer, start, separator } = separated
+            ? separatorPage() : { buffer: pointer(["𠮷文", [1], "次", [0]]) };
+        const displayed = start ?? buffer;
+        const cursor = separator ?? buffer;
+        const draw = (advances = [33.25, 32.375]) => {
+            capture.render("𠮷文", { advances });
+            capture.render("次", { advances: [32.375] });
+        };
+        capture.prepare(buffer);
+        capture.display(displayed);
+        capture.tick();
+        const wrong = separated ? displayed : displayed.add(1);
+        capture.parse(wrong, draw);
+        if (separated) capture.parse(cursor, draw, { source: displayed });
+        capture.tick();
+        assert.ok(!capture.events.some(event => event.type === "page-runs"));
+        capture.tick();
+        capture.parse(cursor, draw);
+        capture.parse(cursor, () => draw([33.25, 33.25]));
+        assert.match(capture.events.at(-1).error, /conflicting geometry/);
+
+        for (const invalid of [[33.25], [33.25, 0], [-1, 32.375], [Infinity, 32.375], [NaN, 32.375]]) {
+            capture.prepare(buffer);
+            capture.display(displayed);
+            capture.tick();
+            capture.parse(cursor, () => draw(invalid));
+            assert.deepEqual(capture.events.at(-1).runs, []);
+            assert.match(capture.events.at(-1).error, /advance|glyph count/);
+        }
+
+        capture.prepare(buffer);
+        capture.display(displayed);
+        capture.tick();
+        capture.parse(cursor, draw);
+        const finish = [...capture.timers.values()][0].callback;
+        capture.tick();
+        const result = capture.events.at(-1);
+        assert.equal(result.measuredAdvances, true);
+        assert.equal(result.dismissalBound, true);
+        assert.deepEqual(result.runs.map(run => run.advances), [[33.25, 32.375], [32.375]]);
+        capture.dismiss(0x489239);
+        finish();
+        assert.equal(capture.events.at(-1).reason, "native-close");
+    }
+});
+
+test("ordinary measured widths still require binding and can differ across authored lines", () => {
+    const capture = activeCapture();
+    const page = pointer(["𠮷文", [1], "次", [0]]);
+    const draw = () => {
+        capture.render("𠮷文", { advances: [33.25, 33.25] });
+        capture.render("次");
+    };
+    capture.prepare(page);
+    capture.display(page, 1, false);
+    capture.tick();
+    capture.parse(page, draw, { body: false });
+    capture.tick();
+    assert.equal(capture.events.at(-1).dismissalBound, false);
+    assert.equal(capture.events.at(-1).measuredAdvances, undefined);
+    capture.prepare(page);
+    capture.display(page, 1, false);
+    capture.tick();
+    capture.parse(page, () => {
+        capture.render("𠮷文", { advances: [33.25, 32.375] });
+        capture.render("次");
+    }, { body: false });
+    assert.match(capture.events.at(-1).error, /fixed advance/);
+    assert.deepEqual(capture.events.at(-1).runs, []);
+    capture.prepare(page);
+    capture.display(page);
+    capture.tick();
+    capture.parse(page, draw);
+    capture.tick();
+    assert.equal(capture.events.at(-1).measuredAdvances, true);
 });
