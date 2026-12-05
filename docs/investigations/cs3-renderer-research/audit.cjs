@@ -1,0 +1,184 @@
+// Offline aggregate audit. Supply the Japanese install's data directory and full logs.
+const { readFileSync, readdirSync } = require("node:fs");
+const { join } = require("node:path");
+const { createHash } = require("node:crypto");
+const { decodePages } = require("../../../shizuru/sen3.js");
+
+const [dataDir, ...logs] = process.argv.slice(2);
+if (!dataDir || !logs.length) throw new Error("Expected CS3 data directory and original log paths");
+const failures = logs.flatMap(path => readFileSync(path, "utf8").trim().split(/\r?\n/)
+    .map(line => JSON.parse(line)).filter(row => row.type === "geometry-failure"));
+const byText = new Map(failures.map(row => [row.text, []]));
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+function pointer(bytes, i = 0) {
+    return {
+        add: n => pointer(bytes, i + n),
+        readU8: () => bytes.readUInt8(i),
+        readUtf8String: n => utf8.decode(bytes.subarray(i, i + n)),
+        readByteArray: n => Uint8Array.from(bytes.subarray(i, i + n)).buffer,
+    };
+}
+
+function increment(table, key) {
+    table[key] = (table[key] ?? 0) + 1;
+}
+
+// A conditional static prediction of body characters, independent of decodePages.
+// Only the simple command-enabled mode-3 branches traced in the report are modeled.
+function predictedBody(raw) {
+    if (raw.includes(Buffer.from([0xef, 0xbb, 0xbf]))) return null;
+    let text = "";
+    for (let i = 0; i < raw.length;) {
+        if (raw[i] === 0x11) {
+            if (i + 5 > raw.length) return null;
+            i += 5;
+        } else if (raw[i] === 1) {
+            text += "\n";
+            i++;
+        } else if (raw[i] === 0x23) {
+            const match = /^#[0-9]{0,6}[KkPWTCS]/.exec(raw.toString("latin1", i, i + 8));
+            if (!match) return null;
+            i += match[0].length;
+        } else if (raw[i] < 0x20 || raw[i] === 0x5c) {
+            return null;
+        } else {
+            const begin = i++;
+            while (i < raw.length && raw[i] >= 0x20 && raw[i] !== 0x23 && raw[i] !== 0x5c) i++;
+            text += utf8.decode(raw.subarray(begin, i));
+        }
+    }
+    return text;
+}
+
+// A string-only alignment is unique iff earliest and latest possible embeddings agree.
+function alignment(predicted, captured) {
+    if (predicted === captured) return "equal";
+    const needle = [...predicted];
+    const haystack = [...captured];
+    const first = [];
+    let index = 0;
+    for (const char of needle) {
+        while (index < haystack.length && haystack[index] !== char) index++;
+        if (index === haystack.length) return "no-embedding";
+        first.push(index++);
+    }
+    index = haystack.length;
+    for (let i = needle.length - 1; i >= 0; i--) {
+        do { index--; } while (haystack[index] !== needle[i]);
+        if (index !== first[i]) return "ambiguous-embedding";
+    }
+    return "unique-embedding-with-gaps";
+}
+
+// Conservative candidate boundaries. A matching script fragment is evidence about
+// available records. Identical visible strings can belong to different occurrences.
+function scanPage(data, start, continuation) {
+    let voice = false;
+    let otherControl = false;
+    let hash = false;
+    for (let i = start; i < data.length && i - start < 4093; i++) {
+        const b = data[i];
+        if (b === 2) {
+            const bytes = Buffer.concat([data.subarray(start - Number(continuation), i + 1), Buffer.from([0])]);
+            let pages;
+            try {
+                pages = decodePages(pointer(bytes));
+            } catch {
+                return;
+            }
+            if (pages.length !== 1) return;
+            const [page] = pages;
+            const matches = byText.get(page.text);
+            if (!matches) return;
+            const gate = page.geometryDetail ??
+                (!page.ordinary && !page.preparedEntry ? "page uses controls outside the ordinary geometry path" : null);
+            const family = [voice && "voice", otherControl && "other-binary", hash && "hash"]
+                .filter(Boolean).join("+") || "plain";
+            const predicted = predictedBody(data.subarray(start, i));
+            matches.push({ gate, family, predicted });
+            return;
+        }
+        if (b === 0 || b === 3) return;
+        if (b === 0x11) {
+            voice = true;
+            i += 4;
+        } else if (b === 0x0e) {
+            otherControl = true;
+            i += 2;
+        } else if (b === 0x23) hash = true;
+        else if (b < 0x20 && b !== 1) otherControl = true;
+    }
+}
+
+let files = 0;
+const scriptDigest = createHash("sha256");
+for (const group of ["scena", "talk"]) {
+    const dir = join(dataDir, "scripts", group, "dat");
+    for (const name of readdirSync(dir).filter(name => name.endsWith(".dat")).sort()) {
+        const file = readFileSync(join(dir, name));
+        scriptDigest.update(group + "/dat/" + name + "\0");
+        scriptDigest.update(createHash("sha256").update(file).digest());
+        files++;
+        for (let i = 0; i + 7 < file.length; i++) {
+            if (file[i] === 2 && file[i + 1] === 3) scanPage(file, i + 2, true);
+            else if (file[i] === 0x22 && file.readUInt16LE(i + 1) === 0xffff) scanPage(file, i + 3, false);
+            else if (file[i] === 0x24 && file.readUInt32LE(i + 3) === 0) scanPage(file, i + 7, false);
+        }
+    }
+}
+
+const matchCounts = {};
+const families = {};
+const projections = {};
+for (const row of failures) {
+    const matches = byText.get(row.text).filter(candidate => candidate.gate === row.detail);
+    increment(matchCounts, matches.length === 0 ? "none" : matches.length === 1 ? "single" : "multiple");
+    const options = [...new Set(matches.map(m => m.family))];
+    increment(families, options.length > 1 ? "ambiguous" : options[0] ?? "unmatched");
+    const bodies = new Set(matches.map(m => m.predicted));
+    if (matches.length && !bodies.has(null) && bodies.size === 1) {
+        increment(projections, alignment([...bodies][0], row.text));
+    } else increment(projections, "outside-subset");
+}
+
+const font = readFileSync(join(dataDir, "fonts", "font_48.itf"));
+const fontSha256 = createHash("sha256").update(font).digest("hex");
+if (fontSha256 !== "7f9d03f9d93b385fbf4085d6d062b9786b0280a2819add4250277c7d5b4ae881") {
+    throw new Error("Unqualified font_48.itf");
+}
+const slots = font.readUInt32LE(8);
+function fontId(key) {
+    let node = 1;
+    while (node <= slots) {
+        const value = font.readUInt32LE(0x40 + 8 * (node - 1));
+        if (value === key) return node - 1;
+        node = node * 2 + Number(key > value);
+    }
+    return null;
+}
+let indexed = 0;
+for (let i = 0; i < slots; i++) {
+    const key = font.readUInt32LE(0x40 + 8 * i);
+    const metrics = font.readUInt32LE(0x44 + 8 * i);
+    if (!metrics) continue;
+    if (fontId(key) !== i || metrics < 0x40 + 8 * slots || metrics + 11 > font.length) {
+        throw new Error("Font table failed round trip or metric bounds check");
+    }
+    indexed++;
+}
+const keys = new Set();
+let codePoints = 0;
+let absent = 0;
+for (const row of failures) {
+    for (const char of row.text) {
+        if (char === "\n") continue;
+        const key = char.codePointAt(0);
+        keys.add(key);
+        codePoints++;
+        if (fontId(key) === null) absent++;
+    }
+}
+console.log(JSON.stringify({ files, scriptsSha256: scriptDigest.digest("hex"),
+    occurrences: failures.length, matchCounts, families, projections,
+    fontSha256, slots, indexed, codePoints, distinctKeys: keys.size, absent }, null, 2));
