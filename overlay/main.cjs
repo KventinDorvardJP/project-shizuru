@@ -1,5 +1,5 @@
 // Offscreen software bitmaps and the Win32 frame pipe follow kiseki-texthooker lookup/main.cjs
-// and Rewrite Reader src/main.cjs. Only local diagnostic scenes are rendered.
+// and Rewrite Reader src/main.cjs.
 const { app } = require('electron/main');
 const { spawn, spawnSync } = require('node:child_process');
 const { existsSync, mkdirSync } = require('node:fs');
@@ -10,19 +10,23 @@ const { DiagnosticLog, forwardStream } = require('./diagnostic-log.cjs');
 const { parseOptions } = require('./options.cjs');
 const { OverlayState, viewportStatus } = require('./state.cjs');
 const { configureSurface, createSurface } = require('./surface.cjs');
+const { LookupState } = require('./lookup-state.cjs');
 
 const root = resolve(__dirname, '..');
 const python = join(root, '.venv', 'Scripts', 'python.exe');
 const presenter = join(__dirname, 'native', 'bin', 'Release', 'net10.0-windows', 'Presenter.exe');
 const args = new Set(process.argv.slice(2));
 const controlPipe = process.argv.slice(2).find(arg => arg.startsWith('--control-pipe='))?.slice(15);
-const { log: logMode } = parseOptions(process.argv.slice(2).filter(arg => !arg.startsWith('--control-pipe=')));
+const values = parseOptions(process.argv.slice(2).filter(arg => !arg.startsWith('--control-pipe=')));
+const { log: logMode } = values;
 const state = new OverlayState({
   fullClient: args.has('--full-client'),
   boundaries: !args.has('--no-boundaries'),
   indices: args.has('--indices'),
   status: !args.has('--no-status'),
+  ...(values.yomitan ? { lookup: true } : {}),
 });
+const lookup = new LookupState();
 const profile = join(root, '.local', 'overlay-electron');
 mkdirSync(profile, { recursive: true });
 app.setPath('userData', profile);
@@ -38,14 +42,17 @@ let token = 0;
 let waitingForFrame = false;
 let writingFrame = false;
 let clearQueued = false;
+let missedFrame = false;
+let scrollPopup;
+let lookupBlocked;
 let paintTimeout;
 let lastViewport;
 let lastSuppression;
 let log;
 
-function overlayMessage(message) {
+function overlayMessage(message, fullOnly = false) {
   console.error(message);
-  log?.console('overlay', 'stderr', `${message}\n`);
+  log?.console('overlay', 'stderr', `${message}\n`, fullOnly);
 }
 
 function spawnChild(executable, parameters, label, source) {
@@ -69,7 +76,6 @@ function spawnChild(executable, parameters, label, source) {
 
 function readEvents(child, handle) {
   createInterface({ input: child.stdout }).on('line', line => {
-    if (stopping && !log) return;
     try {
       handle(JSON.parse(line));
     } catch (error) {
@@ -99,12 +105,21 @@ function update() {
     log?.suppression(state.session.session_id, state.page.page_id, suppression);
   }
   lastSuppression = suppressionLog;
-  const next = state.scene();
+  const candidate = state.lookupPage();
+  if (lookup.setPage(candidate?.key === lookupBlocked ? null : candidate)) {
+    command(3, lookup.page ? lookup.gate : 0, state.view?.epoch ?? 0);
+  }
+  const selection = lookup.selection();
+  const next = state.scene(selection);
   if (sceneKey === next?.key) return;
   sceneKey = next?.key;
   conceal();
   clearTimeout(paintTimeout);
   waitingForFrame = Boolean(next);
+  if (!selection && scene?.selection) {
+    surface.webContents.send('dismiss-lookup');
+    overlayMessage('Lookup cleared.');
+  }
   if (!next) {
     surface.webContents.stopPainting();
     scene = null;
@@ -112,13 +127,18 @@ function update() {
   }
   token = token % 0xFFFFFF + 1;
   scene = { ...next, token };
+  if (selection) overlayMessage(`Lookup page ${state.page.page_id} cell ${selection.box.index}, request ${selection.id}.`);
   surface.webContents.startPainting();
   surface.webContents.send('scene', scene);
   paintTimeout = setTimeout(() => fail(new Error('No current 1× overlay bitmap arrived.')), 4000);
 }
 
 function paint(_event, _dirty, image) {
-  if (stopping || !waitingForFrame || writingFrame || image.isEmpty()) return;
+  if (stopping || !scene || (!waitingForFrame && !scene.selection) || image.isEmpty()) return;
+  if (writingFrame) {
+    missedFrame = true;
+    return;
+  }
   const size = image.getSize(1);
   const scales = image.getScaleFactors();
   const { width, height, epoch } = scene;
@@ -129,6 +149,10 @@ function paint(_event, _dirty, image) {
     waitingForFrame = false;
     clearTimeout(paintTimeout);
     surface.webContents.stopPainting();
+    if (lookup.page) {
+      lookupBlocked = lookup.page.key;
+      update();
+    }
     return;
   }
   const marker = image.crop({ x: 0, y: 0, width: 1, height: 1 }).toBitmap({ scaleFactor: 1 });
@@ -143,12 +167,13 @@ function paint(_event, _dirty, image) {
   writingFrame = true;
   clearQueued = false;
   clearTimeout(paintTimeout);
-  surface.webContents.stopPainting();
-  command(2, epoch, width, height);
+  if (!scene.selection) surface.webContents.stopPainting();
+  command(scene.selection ? 4 : 2, epoch, width, height);
   tracker.stdin.write(bitmap, error => {
     writingFrame = false;
     if (error) fail(error);
-    if (!stopping && waitingForFrame) surface.webContents.invalidate();
+    if (!stopping && (waitingForFrame || (missedFrame && scene?.selection))) surface.webContents.invalidate();
+    missedFrame = false;
   });
 }
 
@@ -156,6 +181,9 @@ async function stop(code) {
   if (stopping) return;
   stopping = true;
   log?.record('overlay-stopping', { exit_code: code });
+  if (lookup.setPage(null) && surface && !surface.isDestroyed() && !surface.webContents.isDestroyed()) {
+    surface.webContents.send('dismiss-lookup');
+  }
   state.end();
   clearTimeout(paintTimeout);
   // Closing either child pipe is also sufficient if the Electron process is killed.
@@ -164,12 +192,21 @@ async function stop(code) {
     if (child.diagnosticsClosed || !child.pid ||
         (!log && (child.exitCode !== null || child.signalCode !== null))) return done();
     const event = log ? 'close' : 'exit';
+    let finished = false;
     const finish = () => {
+      if (finished) return;
+      finished = true;
       clearTimeout(deadline);
       child.removeListener(event, finish);
+      child.removeListener('lookup-capture-stopped', finishAcknowledged);
+      child.removeListener('exit', finishAcknowledged);
       child.stdout.destroy();
+      child.stderr?.destroy();
       child.stdin.destroy();
       done();
+    };
+    const finishAcknowledged = () => {
+      if (child.lookupCaptureStopped && child.exitCode === 0) setImmediate(finish);
     };
     const deadline = setTimeout(() => {
       if (log) overlayMessage('Timed out draining an overlay child. Its final output may be incomplete.');
@@ -178,6 +215,11 @@ async function stop(code) {
       finish();
     }, 5000);
     child.once(event, finish);
+    if (log && child === backendChild && state.options.lookup) {
+      child.once('lookup-capture-stopped', finishAcknowledged);
+      child.once('exit', finishAcknowledged);
+      finishAcknowledged();
+    }
     if (child.exitCode === null && child.signalCode === null) child.stdin.end();
   })));
   log?.finish(code);
@@ -193,9 +235,41 @@ function fail(error) {
 
 async function start() {
   if (process.versions.electron !== '44.10.1') throw new Error('Use Electron 44.10.1.');
+  let runtime;
+  if (values.yomitan || values['yomitan-settings']) {
+    const { loadYomitan, openSettings } = require('./yomitan.cjs');
+    const show = Boolean(values['yomitan-settings']);
+    try {
+      const archive = values['import-dictionary'] && resolve(root, values['import-dictionary']);
+      if (values['import-dictionary'] !== undefined && (!/\.zip$/iu.test(archive) || !existsSync(archive))) {
+        throw new Error('--import-dictionary requires an existing local ZIP.');
+      }
+      runtime = await loadYomitan(root, overlayMessage);
+      const dictionaries = await openSettings(runtime, { show, archive, message: overlayMessage });
+      overlayMessage(`Shizuru profile dictionaries ${dictionaries.map(dictionary => dictionary.title).join(', ') || '(empty)'}.`);
+      if (!show && !dictionaries.length) throw new Error('Import and enable a Japanese dictionary with --yomitan-settings.');
+    } catch (error) {
+      if (show) throw error;
+      overlayMessage(`Lookup unavailable. ${error.message} Continuing with diagnostics.`);
+      state.options.lookup = false;
+      runtime = undefined;
+    }
+    if (show) {
+      app.once('window-all-closed', () => void stop(0));
+      return;
+    }
+    if (stopping) return;
+  }
   if (!existsSync(python) || !existsSync(presenter)) throw new Error('Complete the overlay setup in README.md.');
-  surface = createSurface();
+  surface = createSurface(runtime?.session);
   const contents = surface.webContents;
+  if (runtime) {
+    scrollPopup = require('./yomitan.cjs').attachPopup(contents, runtime, overlayMessage);
+    contents.ipc.on('lookup-popup', (event, popup) => {
+      if (stopping || event.senderFrame !== contents.mainFrame || !lookup.setPopup(popup.id, popup.visible)) return;
+      if (popup.visible) overlayMessage(`Yomitan result ${popup.id}: ${popup.query} at ${JSON.stringify(popup.bounds)}.`, true);
+    });
+  }
   contents.on('paint', paint);
   contents.on('render-process-gone', (_event, detail) => fail(new Error(`Renderer exited (${detail.reason}).`)));
   await surface.loadFile(join(__dirname, 'surface.html'));
@@ -203,8 +277,21 @@ async function start() {
   tracker = spawnChild(presenter, [], 'Native presenter', 'presenter');
   readEvents(tracker, snapshot => {
     if (stopping) return;
+    if (snapshot.lookupInput !== undefined) {
+      const steps = lookup.input(snapshot);
+      update();
+      if (steps) {
+        const { id } = lookup.selection();
+        void scrollPopup(id, steps).then(result => {
+          if (!stopping && lookup.request === id && result && log) {
+            overlayMessage(`Lookup scroll ${id}: ${result.before} to ${result.after}, max ${result.max}.`);
+          }
+        }).catch(error => { if (!stopping && lookup.request === id) overlayMessage(`Lookup scroll: ${error.message}`); });
+      }
+      return;
+    }
     state.viewport(snapshot);
-    const viewport = viewportStatus(state.view, state.options.fullClient);
+    const viewport = viewportStatus(state.view, state.options.fullClient, state.options.lookup);
     if (viewport !== lastViewport) {
       overlayMessage(`Overlay viewport: ${viewport}.`);
       lastViewport = viewport;
@@ -213,8 +300,14 @@ async function start() {
   });
   const parameters = ['-m', 'shizuru', '--overlay-backend'];
   if (log) parameters.push('--overlay-log');
+  if (runtime) parameters.push('--overlay-lookup');
   backendChild = spawnChild(python, parameters, 'Capture backend', 'backend');
   readEvents(backendChild, event => {
+    if (runtime && event.type === 'lookup-capture-stopped') {
+      backendChild.lookupCaptureStopped = true;
+      backendChild.emit('lookup-capture-stopped');
+      return;
+    }
     if (log) {
       if (event.type === 'terminal-dialogue') {
         process.stderr.write(event.message);
@@ -257,6 +350,7 @@ if (!controlPipe) {
   }
   process.on('uncaughtException', fail);
   process.on('unhandledRejection', fail);
+  app.on('window-all-closed', () => {});
   const parent = createConnection(controlPipe);
   parent.on('end', () => void stop(0));
   parent.on('error', fail);

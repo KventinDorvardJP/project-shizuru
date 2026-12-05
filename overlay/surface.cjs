@@ -8,17 +8,20 @@ function configureSurface() {
   app.commandLine.appendSwitch('force-color-profile', 'srgb');
 }
 
-function createSurface() {
+function createSurface(lookupSession) {
+  const width = lookupSession ? 1280 : MAX_WIDTH;
+  const height = lookupSession ? 720 : MAX_HEIGHT;
   const window = new BrowserWindow({
-    width: MAX_WIDTH, height: MAX_HEIGHT, useContentSize: true, enableLargerThanScreen: true,
+    width, height, useContentSize: true, enableLargerThanScreen: true,
     show: false, frame: false, transparent: true, focusable: false, backgroundColor: '#00000000',
     webPreferences: {
       offscreen: true, sandbox: true, contextIsolation: true, backgroundThrottling: false,
+      session: lookupSession,
       preload: join(__dirname, 'preload.cjs'),
     },
   });
   // Windows may constrain initial HWND placement to the desktop work area.
-  window.setContentSize(MAX_WIDTH, MAX_HEIGHT);
+  window.setContentSize(width, height);
   window.webContents.setFrameRate(12);
   window.webContents.stopPainting();
   return window;

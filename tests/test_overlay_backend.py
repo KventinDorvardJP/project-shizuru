@@ -7,6 +7,35 @@ from shizuru import overlay_backend
 
 
 class OverlayBackendTests(unittest.TestCase):
+    def test_lookup_mode_sends_original_text_only_with_a_bound_sample(self):
+        protocol, terminal = io.StringIO(), io.StringIO()
+        text = "𠮷文\n次"
+
+        def capture(frida, adapter, *, source, overlay, stop):
+            with overlay(123) as diagnostics:
+                for page, bound in enumerate((False, True), start=1):
+                    diagnostics.handle({"type": "dialogue", "game": adapter.GAME_ID,
+                                        "text": text, "pageId": page})
+                    diagnostics.handle({"type": "page-runs", "pageId": page, "visits": 128,
+                                        "dismissalBound": bound, "runs": [
+                                            {"text": "𠮷文", "x": 40, "y": 25, "height": 42, "advances": [32, 32]},
+                                            {"text": "次", "x": 40, "y": 70, "height": 42, "advances": [32]},
+                                        ]})
+                    diagnostics.clear("native-close")
+
+        with (
+            patch.object(overlay_backend.sys, "stdout", protocol),
+            patch.object(overlay_backend.sys, "stderr", terminal),
+            patch.object(overlay_backend, "Thread"),
+            patch.object(overlay_backend, "run_capture", side_effect=capture),
+        ):
+            overlay_backend.run_overlay_backend(Mock(), logging=True, lookup=True)
+
+        rows = [json.loads(line) for line in protocol.getvalue().splitlines()]
+        sent = [row for row in rows if "lookup_text" in row]
+        self.assertEqual([(row["page_id"], row["state"], row["lookup_text"]) for row in sent], [(2, "sampled", text)])
+        self.assertNotIn("lookup_text", json.loads(sent[0]["terminal_diagnostic"]))
+
     def test_session_stream_has_identity_and_separate_terminal_dialogue(self):
         protocol, terminal = io.StringIO(), io.StringIO()
 
@@ -94,6 +123,27 @@ class OverlayBackendTests(unittest.TestCase):
             patch.object(overlay_backend, "run_capture", side_effect=capture),
         ):
             overlay_backend.run_overlay_backend(Mock())
+
+    def test_lookup_shutdown_acknowledges_after_capture_returns(self):
+        protocol = io.StringIO()
+        thread = Mock()
+
+        def capture(frida, adapter, *, source, overlay, stop):
+            thread.call_args.kwargs["target"]()
+            self.assertTrue(stop.is_set())
+            self.assertEqual(protocol.getvalue(), "")
+
+        with (
+            patch.object(overlay_backend.sys, "stdout", protocol),
+            patch.object(overlay_backend.sys, "stderr", io.StringIO()),
+            patch.object(overlay_backend.sys, "stdin", Mock()),
+            patch.object(overlay_backend.os, "read", return_value=b""),
+            patch.object(overlay_backend, "Thread", thread),
+            patch.object(overlay_backend, "run_capture", side_effect=capture),
+        ):
+            overlay_backend.run_overlay_backend(Mock(), logging=True, lookup=True)
+
+        self.assertEqual(json.loads(protocol.getvalue()), {"type": "lookup-capture-stopped"})
 
     def test_logging_frames_route_terminal_dialogue_and_qualify_failure_text(self):
         protocol, terminal = io.StringIO(), io.StringIO()

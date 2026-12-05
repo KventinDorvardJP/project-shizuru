@@ -16,9 +16,9 @@ Named after Shizuru from Rewrite, the project aims to integrate language assista
 
 ## Project status
 
-**Early development — Cold Steel III console capture and opt-in overlay diagnostics.**
+**Early development — Cold Steel III console capture, overlay diagnostics and an opt-in Yomitan trial.**
 
-The next Cold Steel III priority after reliable standalone capture is in-game Yomitan lookup.
+Reliable in-game Yomitan lookup is the next Cold Steel III milestone.
 
 See `STATUS.md` for current development progress.
 
@@ -137,6 +137,27 @@ node tests/overlay-renderer.cjs
 The renderer fixture runs Electron in the interactive Windows session and keeps its window hidden.
 
 See [overlay validation and limitations](STATUS.md#live-diagnostic-overlay-issue-6) and [code provenance](licenses/overlay-provenance.md).
+
+### Experimental in-game Yomitan lookup
+
+Use the overlay setup above with the qualified Japanese Steam build in a framed, unletterboxed 1280 × 720 client. Shizuru loads the existing, Electron-compatible **Yomitan for GSM Overlay 26.10.12.0** from the sibling Rewrite Reader checkout at `../rewrite-reader/.local/gsm/GSM_Overlay/yomitan`. The tested GameSentenceMiner revision is `bb62e5b799ce0b02662d3b92964bc6d784916945`. Set the `SHIZURU_YOMITAN_DIR` environment variable for a different local location of that bundle. [Pinned bundle and license](https://github.com/bpwhelan/GameSentenceMiner/tree/bb62e5b799ce0b02662d3b92964bc6d784916945/GSM_Overlay/yomitan)
+
+Open isolated settings and import and enable a local Japanese Yomitan dictionary. The `--import-dictionary` option loads an existing ZIP into an empty Shizuru profile. JMdict English is the trial dictionary.
+
+```powershell
+npm.cmd --prefix overlay start -- --yomitan-settings
+npm.cmd --prefix overlay start -- --yomitan-settings --import-dictionary "../rewrite-reader/.local/JMdict_english.zip"
+```
+
+Either command opens the same settings. Confirm Japanese scanning and the dictionary are enabled, then close settings. The persistent partition is `.local/overlay-electron/Partitions/shizuru-yomitan`. The trial loads a local extension and blocks HTTP and HTTPS in that partition. Launch from an interactive Windows account whose Electron sandbox can read the installed runtime. Settings can still work when Electron reports unsupported `contextMenus` or `tabs.create` APIs.
+
+```powershell
+npm.cmd --prefix overlay start -- --full-client --yomitan --indices --log
+```
+
+Focus CS3 and open a fresh supported page after capture is ready. Fully reveal it and wait for the outlines. Hold **Shift** to select the first native cell. **Left/Right** move in reading order across authored lines and stop at the endpoints. **Up/Down** scroll a visible result and repeat when held. Release **Shift** to dismiss. Page replacement, native close/reset, loss of focus and viewport suppression clear the selection. After returning to the game or restoring the viewport, start a fresh page. Geometry, selection and popup share the click-through Win32 presenter.
+
+The input observer polls Shift and the arrows only when lookup can activate. These keys still reach the game and taps shorter than the polling interval may be missed. The trial uses the existing geometry admission rules and positive native visibility remains unverified. If Yomitan or its dictionary data is unavailable, the launcher prints the cause and continues with diagnostics. See [the issue #9 trial record](docs/investigations/cs3-yomitan-feasibility.md) for replay results and limitations.
 
 ### Automatic overlay diagnostic logs
 

@@ -14,6 +14,7 @@ if (process.versions.electron) {
     const window = createSurface();
     const contents = window.webContents;
     await window.loadFile(join(overlay, 'surface.html'));
+    assert.deepEqual(await contents.executeJavaScript("[0, 1, 3, 4].map(index => utf16Offset('𠮷文\\n次', index))"), [0, 2, 4, 5]);
     const tokens = [0xF18943, 0x353807];
     let scene = 0;
     const send = () => {
@@ -23,6 +24,8 @@ if (process.versions.electron) {
         status: scene === 0 ? null : ['Session fixture', 'Backend unavailable', 'Overlay waiting',
           'Native visibility unverified', 'Backend detail repeated lines'],
         cells: scene === 0 ? [{ index: 0, x: 80, y: 80, width: 20, height: 20 }] : [],
+        selection: scene === 0 ? { id: 1, text: '𠮷文\n次',
+          box: { index: 3, x: 120, y: 120, width: 20, height: 20 } } : null,
       });
     };
     contents.on('paint', (_event, _dirty, image) => {
@@ -35,6 +38,7 @@ if (process.versions.electron) {
       assert.equal(bitmap.length, 1280 * 720 * 4);
       assert.equal(bitmap.readUInt32LE(4 * (90 * 1280 + 90)), 0);
       assert.equal(Boolean(bitmap.readUInt32LE(4 * (90 * 1280 + 80))), scene === 0);
+      assert.equal(Boolean(bitmap.readUInt32LE(4 * (130 * 1280 + 120))), scene === 0);
       assert.equal(Boolean(bitmap.readUInt32LE(4 * (709 * 1280 + 10))), scene === 1);
       contents.stopPainting();
       scene++;

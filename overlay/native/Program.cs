@@ -42,9 +42,13 @@ internal static class Program
                         window.Invoke(() => tracker.SetTarget(checked((uint)argument), width));
                         break;
                     case 2 when width is > 0 and <= 1920 && height is > 0 and <= 1080:
+                    case 4 when width == 1280 && height == 720:
                         var pixels = new byte[width * height * 4];
                         stream.ReadExactly(pixels);
-                        window.Invoke(() => tracker.Present(argument, width, height, pixels));
+                        window.Invoke(() => tracker.Present(argument, width, height, pixels, command == 4));
+                        break;
+                    case 3:
+                        window.Invoke(() => tracker.SetLookupGate(argument, width));
                         break;
                     default:
                         throw new InvalidDataException("Invalid presenter command.");
@@ -81,11 +85,18 @@ internal sealed class Tracker : IDisposable
     private int epoch;
     private string epochNs = "0";
     private IntPtr locationHook;
+    private readonly System.Windows.Forms.Timer inputTimer = new() { Interval = 10 };
+    private static readonly string[] ArrowNames = ["left", "up", "right", "down"];
+    private readonly long[] repeatAt = new long[4];
+    private int lookupGate;
+    private bool shift;
+    private bool lookupShowing;
     public int ExitCode { get; set; }
 
     public Tracker(LayeredOverlay window)
     {
         this.window = window;
+        inputTimer.Tick += (_, _) => PollLookupInput();
         eventCallback = OnWindowEvent;
         foregroundHook = Win32.SetWinEventHook(3, 3, IntPtr.Zero, eventCallback, 0, 0, 0);
         minimizeHook = Win32.SetWinEventHook(0x16, 0x17, IntPtr.Zero, eventCallback, 0, 0, 0);
@@ -100,6 +111,7 @@ internal sealed class Tracker : IDisposable
 
     public void SetTarget(uint nextPid, int nextRevision)
     {
+        SetLookupGate(0, 0);
         if (locationHook != IntPtr.Zero) Win32.UnhookWinEvent(locationHook);
         locationHook = IntPtr.Zero;
         pid = nextPid;
@@ -144,6 +156,7 @@ internal sealed class Tracker : IDisposable
         var snapshot = Measure(foreground);
         if (last is null || forceEpoch || last.Value.Layout != snapshot.Layout)
         {
+            SetLookupGate(0, 0);
             window.Conceal();
             epoch++;
             // Python's Windows perf_counter_ns uses the same system-wide performance counter.
@@ -196,16 +209,59 @@ internal sealed class Tracker : IDisposable
         return new(target, state, origin.X, origin.Y, width, height, dpi, monitor);
     }
 
-    public void Present(int frameEpoch, int width, int height, byte[] pixels)
+    public void SetLookupGate(int gate, int gateEpoch)
+    {
+        lookupGate = gateEpoch == epoch ? gate : 0;
+        shift = false;
+        if (lookupGate == 0) inputTimer.Stop();
+        else
+        {
+            Array.Clear(repeatAt);
+            inputTimer.Start();
+        }
+    }
+
+    private static bool KeyDown(int key) => Win32.GetAsyncKeyState(key) < 0;
+
+    private void PollLookupInput()
+    {
+        var held = target == Win32.GetForegroundWindow() && KeyDown(0x10);
+        var now = Environment.TickCount64;
+        var keys = new List<string>();
+        for (var i = 0; i < repeatAt.Length; i++)
+        {
+            if (!KeyDown(0x25 + i)) repeatAt[i] = 0;
+            else if (!held || !shift) repeatAt[i] = long.MaxValue;
+            else if (repeatAt[i] <= now)
+            {
+                keys.Add(ArrowNames[i]);
+                repeatAt[i] = i % 2 == 0 ? long.MaxValue : now + (repeatAt[i] == 0 ? 350 : 75);
+            }
+        }
+        if (!held && lookupShowing)
+        {
+            window.Conceal();
+            lookupShowing = false;
+        }
+        if (shift != held || keys.Count > 0)
+            Console.WriteLine(JsonSerializer.Serialize(new { lookupInput = lookupGate, shift = held, keys }));
+        shift = held;
+    }
+
+    public void Present(int frameEpoch, int width, int height, byte[] pixels, bool lookup)
     {
         var snapshot = Refresh();
-        if (frameEpoch == epoch && snapshot.State == "windowed" && width <= snapshot.Width && height <= snapshot.Height)
-            window.Present(new Point(snapshot.X, snapshot.Y), new Point(width, height), pixels);
+        if (frameEpoch != epoch || snapshot.State != "windowed" || width > snapshot.Width || height > snapshot.Height)
+            return;
+        if (lookup && (lookupGate == 0 || !KeyDown(0x10))) return;
+        window.Present(new Point(snapshot.X, snapshot.Y), new Point(width, height), pixels);
+        lookupShowing = lookup;
     }
 
     public void Dispose()
     {
         timer.Dispose();
+        inputTimer.Dispose();
         if (foregroundHook != IntPtr.Zero) Win32.UnhookWinEvent(foregroundHook);
         if (minimizeHook != IntPtr.Zero) Win32.UnhookWinEvent(minimizeHook);
         if (locationHook != IntPtr.Zero) Win32.UnhookWinEvent(locationHook);

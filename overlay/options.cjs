@@ -13,9 +13,18 @@ function parseOptions(args) {
       indices: { type: 'boolean' },
       'no-status': { type: 'boolean' },
       'no-boundaries': { type: 'boolean' },
+      yomitan: { type: 'boolean' },
+      'yomitan-settings': { type: 'boolean' },
+      'import-dictionary': { type: 'string' },
       log: { type: 'boolean' },
     },
   });
+  if (values.yomitan && (!values['full-client'] || values['yomitan-settings'])) {
+    throw new Error('Use --yomitan with --full-client, or open --yomitan-settings separately.');
+  }
+  if (values['import-dictionary'] !== undefined && !values['yomitan-settings']) {
+    throw new Error('--import-dictionary requires --yomitan-settings.');
+  }
   return { ...values, log: values.log ? (logging[0] === '--log=failed' ? 'failed' : 'full') : undefined };
 }
 

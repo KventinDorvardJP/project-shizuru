@@ -2,12 +2,14 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' chrome-extension:; frame-src chrome-extension:">
   <link rel="stylesheet" href="surface.css">
   <title>Shizuru diagnostic surface</title>
 </head>
 <body>
-  <canvas width="1920" height="1080"></canvas>
+  <canvas width="1920" height="1080" data-gsm-yomitan-scan-disable></canvas>
+  <div id="lookup-line"><span id="lookup-before"></span><span id="lookup-target"></span></div>
+  <script src="lookup-dom.js"></script>
   <script src="surface.js"></script>
 </body>
 </html>

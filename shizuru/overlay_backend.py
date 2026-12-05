@@ -12,7 +12,7 @@ from .capture import run_capture, status
 from .sen3_active import ActivePageDiagnostics, positioning_source
 
 
-def run_overlay_backend(frida, *, logging=False):
+def run_overlay_backend(frida, *, logging=False, lookup=False):
     stop = Event()
     protocol = sys.stdout
 
@@ -23,8 +23,8 @@ def run_overlay_backend(frida, *, logging=False):
         finally:
             stop.set()
 
-    def emit(event):
-        if stop.is_set():
+    def emit(event, *, final=False):
+        if stop.is_set() and not final:
             return
         try:
             print(json.dumps(event, allow_nan=False), file=protocol, flush=True)
@@ -42,12 +42,14 @@ def run_overlay_backend(frida, *, logging=False):
     @contextmanager
     def session(pid):
         def publish(event):
-            # Keep the dialogue on the terminal. The renderer needs only geometry and identity.
+            # Supply dialogue to lookup independently of terminal logging.
             text = event["text"]
             event = {key: value for key, value in event.items() if key != "text"}
             summary = {key: value for key, value in event.items() if key != "cells"}
             summary["cell_count"] = len(event["cells"])
             event["received_ns"] = str(perf_counter_ns())
+            if lookup and event["state"] == "sampled" and event.get("dismissal_bound") is True:
+                event["lookup_text"] = text
             terminal = json.dumps(summary, ensure_ascii=False, allow_nan=False)
             if logging:
                 event["terminal_diagnostic"] = terminal
@@ -70,3 +72,8 @@ def run_overlay_backend(frida, *, logging=False):
     Thread(target=watch_parent, daemon=True).start()
     with redirect_stdout(DialogueOutput() if logging else sys.stderr):
         run_capture(frida, sen3, source=positioning_source(), overlay=session, stop=stop)
+    if lookup and stop.is_set():
+        # On Windows a Frida descendant can keep the redirected handles open
+        # after this process has detached and exited normally.
+        sys.stderr.flush()
+        emit({"type": "lookup-capture-stopped"}, final=True)

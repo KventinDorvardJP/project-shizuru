@@ -1,0 +1,70 @@
+// Invisible range positioning adapted from kiseki-texthooker/lookup/surface.js.
+const lookupLine = document.getElementById('lookup-line');
+const lookupBefore = document.getElementById('lookup-before');
+const lookupTarget = document.getElementById('lookup-target');
+const graphemes = new Intl.Segmenter('ja', { granularity: 'grapheme' });
+const gsmControl = 'gsm-yomitan-control';
+const lookupAttribute = 'data-gsm-yomitan-lookup-target';
+const popupFrame = () => document.querySelector('iframe.yomitan-popup');
+let request;
+let result;
+let lastVisible;
+
+function utf16Offset(text, index) {
+  return Array.from(text).slice(0, index).join('').length;
+}
+
+function updatePopup() {
+  const frame = popupFrame();
+  const visible = request !== undefined && result?.id === request && result.ready &&
+    frame && getComputedStyle(frame).visibility === 'visible';
+  frame?.toggleAttribute('data-shizuru-popup-ready', Boolean(visible));
+  if (request === undefined || Boolean(visible) === lastVisible) return;
+  lastVisible = Boolean(visible);
+  const { x, y, width, height } = visible ? frame.getBoundingClientRect() : {};
+  window.shizuru.popup({ id: request, visible: lastVisible, query: visible ? result.query : null,
+    bounds: visible ? { x, y, width, height } : null });
+}
+
+function setLookupSelection(selection) {
+  if (request === selection?.id) return;
+  request = selection?.id;
+  result = undefined;
+  lastVisible = undefined;
+  updatePopup();
+  lookupTarget.removeAttribute(lookupAttribute);
+  document.title = selection ? `Shizuru lookup ${request}` : 'Shizuru lookup';
+  window.postMessage({ type: gsmControl, action: 'hide-popup' }, '*');
+  if (!selection) {
+    lookupBefore.textContent = lookupTarget.textContent = '';
+    return;
+  }
+  const { text, box } = selection;
+  const offset = utf16Offset(text, box.index);
+  // Flatten authored row breaks for scanning across lines while keeping surrounding text.
+  lookupBefore.textContent = text.slice(0, offset).replace(/[\r\n]/gu, '');
+  lookupTarget.textContent = text.slice(offset).replace(/[\r\n]/gu, '');
+  lookupLine.style.fontSize = lookupLine.style.lineHeight = `${box.height}px`;
+  lookupLine.style.transform = 'none';
+  const prefixWidth = lookupBefore.getBoundingClientRect().width;
+  const range = document.createRange();
+  range.setStart(lookupTarget.firstChild, 0);
+  range.setEnd(lookupTarget.firstChild, graphemes.segment(lookupTarget.textContent).containing(0).segment.length);
+  const scale = box.width / Math.max(1, range.getBoundingClientRect().width);
+  lookupLine.style.left = `${box.x - prefixWidth * scale}px`;
+  lookupLine.style.top = `${box.y}px`;
+  lookupLine.style.transform = `scaleX(${scale})`;
+  lookupTarget.setAttribute(lookupAttribute, String(request));
+  window.postMessage({ type: gsmControl, action: 'lookup-point', targetId: String(request) }, '*');
+}
+
+window.shizuru.dismissLookup(() => setLookupSelection(null));
+window.addEventListener('message', ({ source, origin, data }) => {
+  if (source !== popupFrame()?.contentWindow || !origin.startsWith('chrome-extension://') ||
+      data?.type !== 'shizuru-yomitan-content' || data.id !== request) return;
+  result = data;
+  updatePopup();
+});
+new MutationObserver(updatePopup).observe(document.body, {
+  subtree: true, childList: true, attributes: true, attributeFilter: ['style', 'class'],
+});

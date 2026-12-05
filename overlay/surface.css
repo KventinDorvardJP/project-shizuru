@@ -1,2 +1,12 @@
 body { margin: 0; overflow: hidden; background: transparent; }
 canvas { display: block; }
+#lookup-line {
+  position: absolute;
+  color: transparent;
+  white-space: nowrap;
+  font-family: 'Yu Gothic UI', sans-serif;
+  transform-origin: top left;
+  pointer-events: none;
+}
+#lookup-line ::selection { color: transparent; background: transparent; }
+iframe.yomitan-popup:not([data-shizuru-popup-ready]) { opacity: 0 !important; }

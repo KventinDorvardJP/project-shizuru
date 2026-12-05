@@ -1,10 +1,11 @@
 const MAX_WIDTH = 1920;
 const MAX_HEIGHT = 1080;
 
-function viewportStatus(view, fullClient) {
+function viewportStatus(view, fullClient, lookup = false) {
   if (!view) return 'waiting for window';
   if (view.State !== 'windowed') return view.State;
   if (!fullClient) return 'full-client viewport unconfirmed';
+  if (lookup && (view.Width !== 1280 || view.Height !== 720)) return 'lookup trial requires 1280×720';
   if (!((view.Width === 1280 && view.Height === 720) ||
         (view.Width === MAX_WIDTH && view.Height === MAX_HEIGHT))) {
     return 'unsupported client size';
@@ -78,7 +79,7 @@ class OverlayState {
 
   presentation() {
     const { view, page, options } = this;
-    const viewport = viewportStatus(view, options.fullClient);
+    const viewport = viewportStatus(view, options.fullClient, options.lookup);
     if (viewport !== 'full-client windowed') return viewport;
     if (page && page.openedNs <= BigInt(view.epoch_ns)) return 'waiting for a fresh page';
     if (page?.state === 'sampled' && page.dismissal_bound === true && !validCells(page.cells)) {
@@ -87,10 +88,23 @@ class OverlayState {
     return null;
   }
 
-  scene() {
+  lookupPage() {
+    const { page, view, session, options } = this;
+    if (!options.lookup || !session || page?.state !== 'sampled' || page.dismissal_bound !== true ||
+        typeof page.lookup_text !== 'string' || this.presentation()) return null;
+    return {
+      key: `${session.session_id}:${page.page_id}:${view.epoch}`,
+      text: page.lookup_text,
+      cells: page.cells.map(cell => projectCell(cell, view)),
+    };
+  }
+
+  scene(selection = null) {
     const { view, page, session, options } = this;
     if (!session || !view || view.State !== 'windowed') return null;
-    const viewport = viewportStatus(view, options.fullClient);
+    const viewport = viewportStatus(view, options.fullClient, options.lookup);
+    // The experimental renderer is sized to the client so GSM positions within it.
+    if (options.lookup && (view.Width !== 1280 || view.Height !== 720)) return null;
     const sampled = page?.state === 'sampled';
     const bound = sampled && page.dismissal_bound === true;
     const suppression = this.presentation();
@@ -101,15 +115,17 @@ class OverlayState {
     const detail = page?.detail || page?.reason;
     const cells = eligible && (options.boundaries || options.indices)
       ? page.cells.map(cell => projectCell(cell, view)) : [];
-    if (!options.status && !cells.length) return null;
+    if (!options.status && !cells.length && !selection) return null;
     return {
-      key: JSON.stringify([this.revision, view.epoch, page?.page_id, outcome, binding, detail, page?.visits, suppression]),
+      key: JSON.stringify([this.revision, view.epoch, page?.page_id, outcome, binding, detail, page?.visits,
+        suppression, selection?.id]),
       epoch: view.epoch,
       width: Math.min(view.Width, MAX_WIDTH),
       height: Math.min(view.Height, MAX_HEIGHT),
       boundaries: options.boundaries,
       indices: options.indices,
       cells,
+      selection,
       status: options.status ? [
         `Session ${session.session_id}   Page ${page?.page_id ?? '—'}`,
         `Backend ${outcome}   Cells ${page?.cells?.length ?? 0}   Visits ${page?.visits ?? '—'}   Dismissal ${binding}`,

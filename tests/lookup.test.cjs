@@ -1,0 +1,120 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const { LookupState } = require('../overlay/lookup-state.cjs');
+const { parseOptions } = require('../overlay/options.cjs');
+const { OverlayState } = require('../overlay/state.cjs');
+
+const text = '𠮷文\n次\n';
+const page = { key: 'session:1:viewport', text, cells: [3, 1, 0, 2, 4, 5].map(index => ({ index })) };
+const input = (lookup, keys = [], shift = true, lookupInput = lookup.gate) => lookup.input({ lookupInput, shift, keys });
+
+test('lookup is opt-in and its settings are a separate mode', () => {
+  assert.equal(parseOptions(['--full-client']).yomitan, undefined);
+  assert.equal(parseOptions(['--full-client', '--yomitan', '--log=failed']).log, 'failed');
+  assert.throws(() => parseOptions(['--yomitan']), /full-client/);
+  assert.throws(() => parseOptions(['--full-client', '--yomitan', '--yomitan-settings']), /separately/);
+  assert.throws(() => parseOptions(['--import-dictionary', 'local.zip']), /yomitan-settings/);
+});
+
+test('Shift selects the first native cell and arrows traverse code points across a line break', () => {
+  const lookup = new LookupState();
+  input(lookup, ['right']);
+  assert.equal(lookup.selection(), null);
+  lookup.setPage(page);
+  assert.equal(lookup.selection(), null);
+  input(lookup, ['left']);
+  const first = lookup.selection();
+  assert.deepEqual(first, { id: 1, box: { index: 0 }, text });
+  input(lookup, ['left']);
+  assert.deepEqual(lookup.selection(), first);
+  input(lookup, ['right']);
+  assert.equal(lookup.selection().box.index, 1);
+  input(lookup, ['right']);
+  assert.equal(lookup.selection().box.index, 3);
+  input(lookup, ['right']);
+  assert.equal(lookup.selection().box.index, 3);
+  input(lookup, ['left']);
+  assert.equal(lookup.selection().box.index, 1);
+  input(lookup, [], false);
+  assert.equal(lookup.selection(), null);
+  assert.equal(lookup.setPopup(first.id, true), false);
+  input(lookup);
+  assert.equal(lookup.selection().box.index, 0);
+  assert.notEqual(lookup.selection().id, first.id);
+});
+
+test('only the current visible result can scroll and repeat leaves selection unchanged', () => {
+  const lookup = new LookupState();
+  lookup.setPage(page);
+  assert.equal(input(lookup, ['down']), 0);
+  const selection = lookup.selection();
+  assert.equal(lookup.setPopup(selection.id, true), true);
+  assert.equal(input(lookup, ['down']), 1);
+  assert.equal(input(lookup, ['down']), 1);
+  assert.equal(input(lookup, ['up']), -1);
+  assert.deepEqual(lookup.selection(), selection);
+  lookup.setPopup(selection.id, false);
+  assert.equal(input(lookup, ['up']), 0);
+  input(lookup, ['right']);
+  assert.equal(lookup.setPopup(selection.id, true), false);
+  assert.equal(input(lookup, ['down']), 0);
+});
+
+test('replacement with identical text rejects old input and popup results', () => {
+  const lookup = new LookupState();
+  lookup.setPage(page);
+  input(lookup);
+  const { id } = lookup.selection();
+  const oldGate = lookup.gate;
+  assert.equal(lookup.setPage({ ...page }), false);
+  assert.equal(lookup.setPage({ ...page, key: 'session:2:viewport' }), true);
+  input(lookup, ['right'], true, oldGate);
+  assert.equal(lookup.selection(), null);
+  input(lookup);
+  assert.equal(lookup.selection().box.index, 0);
+  assert.equal(lookup.setPopup(id, true), false);
+  lookup.setPage(null);
+  assert.equal(lookup.selection(), null);
+});
+
+test('lookup uses the existing viewport, page, binding and geometry admission checks', () => {
+  const state = new OverlayState({ fullClient: true, lookup: true, boundaries: false, status: false });
+  const view = { pid: 123, revision: 1, epoch: 1, epoch_ns: '100', State: 'windowed', Width: 1280, Height: 720 };
+  const session = { type: 'session-start', session_id: 'session', pid: view.pid };
+  const active = (page_id, fields) => state.backend({ type: 'active-page', session_id: session.session_id, page_id, ...fields });
+  const sample = (pageId, received, overrides) => {
+    active(pageId, { state: 'pending', received_ns: received });
+    assert.equal(state.lookupPage(), null);
+    active(pageId, { state: 'sampled', dismissal_bound: true, lookup_text: text,
+      cells: [{ char_index: 0, left: 100, right: 140, top: 1, bottom: 9 }], ...overrides });
+  };
+  state.backend(session);
+  state.viewport(view);
+  sample(1, '101', { dismissal_bound: false });
+  assert.equal(state.lookupPage(), null);
+  sample(2, '102', { cells: [{ char_index: 0, left: -1, right: 2, top: 0, bottom: 9 }] });
+  assert.equal(state.lookupPage(), null);
+  sample(3, '103');
+  assert.equal(state.lookupPage().cells[0].width, 40 * (2 / 3));
+  assert.equal(state.scene(), null);
+  const selection = { id: 1, text, box: state.lookupPage().cells[0] };
+  assert.equal(state.scene(selection).selection, selection);
+  state.viewport({ ...view, epoch: 2, epoch_ns: '104', State: 'background' });
+  assert.equal(state.lookupPage(), null);
+  state.viewport({ ...view, epoch: 3, epoch_ns: '105' });
+  assert.equal(state.lookupPage(), null);
+  sample(4, '106');
+  active(4, { state: 'invalidated', reason: 'native-close' });
+  assert.equal(state.lookupPage(), null);
+  sample(5, '108');
+  active(5, { state: 'invalidated', reason: 'native-reset' });
+  assert.equal(state.lookupPage(), null);
+  state.viewport({ ...view, epoch: 4, epoch_ns: '109', Width: 1920, Height: 1080 });
+  sample(6, '110');
+  assert.equal(state.lookupPage(), null);
+  state.viewport({ ...view, epoch: 5, epoch_ns: '111' });
+  sample(7, '112');
+  assert.ok(state.lookupPage());
+  state.backend({ ...session, type: 'session-end' });
+  assert.equal(state.lookupPage(), null);
+});
