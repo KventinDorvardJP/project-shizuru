@@ -11,6 +11,72 @@ function bodyBytes(frame) {
     return buffer.slice(0, end);
 }
 
+const layouts = new Map();
+
+function indexRanges(indices) {
+    const result = [];
+    for (const i of indices) {
+        if (result.at(-1)?.[1] === i) result.at(-1)[1]++;
+        else result.push([i, i + 1]);
+    }
+    return result;
+}
+
+function compareMappings(frame, bytes, captured) {
+    const units = sourceUnits(bytes);
+    const starts = new Map(units.map(unit => [unit.start, unit.end]));
+    const origins = captureOrigins(units, captured);
+    if (!origins) return { mapped: false };
+    const chars = Array.from(captured);
+    const byByte = new Map();
+    origins.forEach((unit, index) => { if (unit) byByte.set(unit.start, index); });
+    let lower = 0;
+    for (const item of frame.bodies) {
+        const candidates = runCandidates(bytes, starts, item.bytes);
+        item.run.candidateCount = candidates.length;
+        if (candidates.length === 1) item.run.uniqueRange = candidates[0];
+        const end = item.run.anchor?.range?.[1] ?? item.run.anchor?.end;
+        item.run.bracket = bracketRanges(units, item.text, lower, end);
+        if (item.run.bracket) lower = item.run.bracket.at(-1)[1];
+    }
+    function mapRuns(field) {
+        const indices = [];
+        for (const { run, text } of frame.bodies) {
+            if (!run.terminated || run.keyMatches !== run.glyphs || !run.origin) return { issue: "glyph-or-metrics" };
+            const ranges = field === "trace" ? run.sourceByteRanges : field === "bracket" ? run.bracket :
+                field === "anchor" && run.anchor?.range ? [run.anchor.range] :
+                field === "unique" && run.uniqueRange ? [run.uniqueRange] : null;
+            if (!ranges) return { issue: "missing-run" };
+            const part = [];
+            for (const [start, end] of ranges) {
+                let p = start;
+                while (p < end) {
+                    const index = byByte.get(p);
+                    if (index === undefined) return { issue: "uncertain-capture-origin" };
+                    part.push(index);
+                    p = origins[index].end;
+                }
+                if (p !== end) return { issue: "split-scalar" };
+            }
+            if (part.map(i => chars[i]).join("") !== text) return { issue: "text-mismatch" };
+            indices.push(...part);
+        }
+        if (!indices.length || indices.some((n, i) => i && n <= indices[i - 1])) return { issue: "order" };
+        const covered = new Set(indices);
+        const holes = indexRanges(chars.map((_, i) => i).filter(i => !covered.has(i)));
+        return { indices: indexRanges(indices), holes: holes.map(([a, b]) => {
+            const group = chars.slice(a, b).join("");
+            const command = /^#[0-9]{0,6}[KkPWTCS]$/.test(group);
+            const seen = command && origins.slice(a, b).every(u => u && frame.commands.some(
+                ([first, last]) => u.start >= first && u.end <= last));
+            return { range: [a, b], kind: /^\n+$/.test(group) ? "newline" :
+                seen ? "dispatched-command" : command ? "command-spelling" : "unexplained" };
+        }) };
+    }
+    return { ambiguousCaptureScalars: origins.filter(u => !u).length, unique: mapRuns("unique"),
+        anchor: mapRuns("anchor"), bracket: mapRuns("bracket"), ...(frame.reference ? { trace: mapRuns("trace") } : {}) };
+}
+
 function compareCapturedProjection(frame) {
     if (frame.end === undefined) return { projection: "no-boundary" };
     // Copy one dispatched page only. Supply an end-of-buffer after its delimiter.
@@ -37,7 +103,14 @@ function compareCapturedProjection(frame) {
         const body = frame.bodyTexts.join("");
         const projection = page.text === frame.bodyTexts.join("\n") ? "exact-with-run-breaks" :
             page.text.replace(/\n/g, "") === body ? "exact-ignoring-breaks" : "text-differs";
-        return { projection, decodedEntry };
+        let mappings;
+        try { mappings = compareMappings(frame, bytes, page.text); }
+        catch (_) { mappings = { issue: "unmodeled-source" }; }
+        const leading = bytes.charCodeAt(0) === 3 ? 1 : 0;
+        const voicePrefix = bytes.charCodeAt(leading) === 0x11;
+        const literal = bytes.slice(leading + (voicePrefix ? 5 : 0));
+        const prefix = ["#4S", "#E[I]"].find(command => literal.startsWith(command));
+        return { projection, decodedEntry, mappings, voicePrefix, captureOnlyPrefix: prefix ?? null };
     } catch (error) {
         const opcode = /^unknown control (0x[0-9a-f]{2}) at byte /.exec(error.message);
         return { projection: opcode ? "unsupported-" + opcode[1] : "decoder-rejected" };
@@ -58,39 +131,78 @@ function reconcile(frame, current) {
     frame.bytes = current;
 }
 
-// Independent test of a once-per-run source anchor on the two binary delimiter
-// routes. The flush helper saves its caller's RSI at its entry RSP + 0x18.
-function delimiterAnchor(image, frame, c) {
+// Distinguish the helper's saved RSI from the wrapper's saved RSI on direct calls.
+function savedAnchor(image, frame, c, buffer) {
     const stack = c.r11;
     const at = rva => image.base.add(rva);
     const region = Process.findRangeByAddress(stack);
-    if (!region?.protection.startsWith("r") || stack.add(0x880).compare(region.base.add(region.size)) > 0 ||
-        stack.add(0x880).compare(frame.base) > 0 ||
-        !stack.add(0x6a0).readPointer().equals(at(0x305a94)) ||
-        !stack.add(0x720).readPointer().equals(at(0x304fc5)) ||
-        !stack.add(0x698).readPointer().equals(stack.add(0x828)) ||
-        !stack.add(0x858).readPointer().equals(frame.base)) return null;
-    const caller = stack.add(0x860).readPointer();
-    const line = caller.equals(at(0x3021df));
-    if (!line && !caller.equals(at(0x301fc2))) return null;
-    const saved = stack.add(0x878).readPointer();
+    const readable = n => region?.protection.startsWith("r") &&
+        stack.add(n).compare(region.base.add(region.size)) <= 0 && stack.add(n).compare(frame.base) <= 0;
+    if (!readable(0x728) || !stack.add(0x6a0).readPointer().equals(at(0x305a94))) {
+        return { miss: "stack-route" };
+    }
+    let caller = stack.add(0x720).readPointer();
+    let saved;
+    if (caller.equals(at(0x304fc5))) {
+        if (!readable(0x880) || !stack.add(0x698).readPointer().equals(stack.add(0x828)) ||
+            !stack.add(0x858).readPointer().equals(frame.base)) return { miss: "helper-frame" };
+        caller = stack.add(0x860).readPointer();
+        saved = stack.add(0x878).readPointer();
+    } else {
+        if (!stack.add(0x698).readPointer().equals(frame.base)) return { miss: "direct-frame" };
+        saved = stack.add(0x6b8).readPointer();
+    }
+    if (caller.compare(at(0x301b20)) < 0 || caller.compare(at(0x304ef0)) >= 0) return { miss: "caller" };
+    const site = caller.sub(image.base).toUInt32();
+    const route = site.toString(16);
+    if (saved.compare(frame.start) < 0 || saved.compare(frame.start.add(4096)) > 0) return { miss: "cursor", route };
+    const cursor = saved.sub(frame.start).toInt32();
+    let end;
+    if ([0x3021df, 0x301fc2, 0x303c70].includes(site)) {
+        const allowed = site === 0x3021df ? [1, 10] : site === 0x301fc2 ? [0, 2] : [35];
+        if (!cursor || !allowed.includes(saved.sub(1).readU8())) return { miss: "delimiter", route };
+        end = cursor - 1;
+    } else if (site === 0x304aa4) {
+        end = cursor;
+    } else if (site === 0x302d75) {
+        if (cursor < 2 || byteString(saved.sub(2), 2) !== "\\n") return { miss: "delimiter", route };
+        end = cursor - 2;
+    } else {
+        const letter = { [0x3039a5]: "R", [0x303ee6]: "C", [0x30425c]: "S" }[site];
+        if (!letter || cursor >= 4096 || saved.readU8() !== letter.charCodeAt(0)) return { miss: "flush", route };
+        end = cursor;
+        while (end > 0 && cursor - end <= 6 && /[0-9]/.test(byteString(frame.start.add(end - 1), 1))) end--;
+        if (!end || cursor - end > 6 || frame.start.add(end - 1).readU8() !== 35) return { miss: "command", route };
+        end--;
+    }
     const size = c.rbx.toInt32();
-    const end = saved.sub(1);
-    const start = end.sub(size);
-    if (size < 1 || size > 96 || start.compare(frame.start) < 0 ||
-        end.compare(frame.start.add(4096)) >= 0) return null;
-    const delimiter = end.readU8();
-    if (!(line ? [1, 10] : [0, 2]).includes(delimiter) ||
-        byteString(start, size) !== byteString(c.rdi, size)) return null;
-    return { range: [start.sub(frame.start).toInt32(), end.sub(frame.start).toInt32()], delimiter };
+    const start = end - size;
+    if ((site === 0x303c70) !== (buffer === "auxiliary")) return { miss: "buffer", route };
+    if (size < 1 || size > 96 || start < 0) return { miss: "bounds", route };
+    if (site === 0x303c70 && (!start || frame.start.add(start - 1).readU8() !== 82)) return { miss: "ruby", route };
+    if (byteString(frame.start.add(start), size) !== byteString(c.rdi, size)) return { miss: "source-bytes", end, route };
+    return { range: [start, end], route };
 }
 
-function observe(target = null) {
+function snapshotEnd(start) {
+    for (let i = 0; i < 4096; i++) {
+        const b = start.add(i).readU8();
+        if (b === 0 || b === 2) return i;
+        if (b === 0x11) i += 4;
+        if (b === 0x0e) i += 2;
+    }
+    throw new Error("no qualified page boundary");
+}
+
+function observe(target = null, reference = true, complete = send) {
     const image = Process.mainModule;
     const sites = nativeRunSites(image);
     const at = rva => image.base.add(rva);
     const stack = new Map();
     const results = { entriesByReturn: {}, cursorVisits: 0, mode3Frames: 0, emptyFrames: 0, frames: [] };
+    const began = Date.now();
+    let entries = 0;
+    let leaves = 0;
     const parserReturns = [0x30113e, 0x3013fb, 0x3016be, 0x30182a, 0x3019c5, 0x301b09];
     const callers = new Map(parserReturns.map(ret => {
         if (at(ret - 5).readU8() !== 0xe8 || ret + at(ret - 4).readS32() !== 0x301b20) {
@@ -105,12 +217,13 @@ function observe(target = null) {
         if (done) return;
         done = true;
         for (const listener of listeners) listener.detach();
-        send({ ...results, drawVisits: visits, error: error ?? null });
+        complete({ ...results, reference, entries, leaves, elapsedMs: Date.now() - began,
+            drawVisits: visits, error: error ?? null });
     }
 
     // Require the same typed, active object and effective entry as the existing
     // dismissal binding. Here the study begins at an already displayed frame.
-    function qualifies(c) {
+    function textbox(c) {
         if (!c.rbp.add(0x588).readPointer().equals(at(0x48ca09)) ||
             !c.rbp.add(0x6b8).readPointer().equals(at(0x48a7ac))) return false;
         const box = c.rbp.add(0x478).readPointer();
@@ -120,19 +233,53 @@ function observe(target = null) {
         if (source.isNull()) source = box.add(0x178);
         const offset = box.add(0x7c8).readU64().toNumber();
         return Number.isSafeInteger(offset) && offset >= 0 && offset < 4096 &&
-            source.add(offset).equals(c.rsi) && c.rbp.sub(0x80).readS32() === 3;
+            source.add(offset).equals(c.rsi) && c.rbp.sub(0x80).readS32() === 3 ? box : null;
+    }
+
+    function initialize(frame, c) {
+        frame.eligible = c.rbp.sub(0x80).readS32() === 3;
+        const box = frame.eligible && frame.caller === "3019c5" && textbox(c);
+        if (target) frame.eligible &&= Boolean(box) && target.current() &&
+            c.rsi.equals(target.entry) && byteString(target.entry, target.bytes.length) === target.bytes;
+        if (frame.eligible) {
+            results.mode3Frames++;
+            Object.assign(frame, { base: c.rbp, start: c.rsi, box, textbox: Boolean(box),
+                bytes: "", spans: [], reference });
+        }
     }
 
     try {
         listeners.push(Interceptor.attach(at(0x301b20), {
             onEnter() {
+                entries++;
                 this.outer = stack.get(this.threadId);
                 const caller = callers.get(this.returnAddress.toString());
-                this.frame = caller ? { caller, runs: [], bodyTexts: [], boundary: false } : null;
+                this.frame = caller ? { caller, runs: [], bodies: [], bodyTexts: [], commands: [],
+                    boundary: reference ? false : null } : null;
+                if (this.frame) {
+                    // Keep the entry stack pointer. Locals become valid only after the prologue.
+                    const s = this.context.rsp;
+                    this.frame.entryStack = s;
+                    if (s.add(0xd0).readS32() === 3) {
+                        const source = s.add(0x28).readPointer();
+                        const offset = s.add(0x88).readPointer();
+                        const n = offset.isNull() ? 0 : offset.readU64().toNumber();
+                        if (!source.isNull() && Number.isSafeInteger(n) && n >= 0 && n < 4096) {
+                            this.frame.entrySource = source.add(n);
+                            this.frame.entryOffset = n;
+                            const out = s.add(0x90).readPointer();
+                            if (!out.isNull() && !s.add(0x70).readU8() && s.add(0x78).readU8()) {
+                                this.frame.output = out;
+                                this.frame.before = out.readU64().toNumber();
+                            }
+                        }
+                    }
+                }
                 stack.set(this.threadId, this.frame);
                 if (caller) results.entriesByReturn[caller] = (results.entriesByReturn[caller] ?? 0) + 1;
             },
             onLeave() {
+                leaves++;
                 if (this.outer) stack.set(this.threadId, this.outer);
                 else stack.delete(this.threadId);
                 if (this.frame?.eligible && !done) {
@@ -142,6 +289,20 @@ function observe(target = null) {
                     }
                     const { caller, textbox, boundary, runs } = this.frame;
                     const record = { caller, textbox, boundary, ...compareCapturedProjection(this.frame), runs };
+                    record.entryAgrees = Boolean(this.frame.entrySource?.equals(this.frame.start));
+                    if (this.frame.output && this.frame.end !== undefined) {
+                        const relative = n => Number.isSafeInteger(n) && n >= this.frame.entryOffset &&
+                            n - this.frame.entryOffset <= 4096 ? n - this.frame.entryOffset : null;
+                        record.cursorOutput = { before: relative(this.frame.before),
+                            after: relative(this.frame.output.readU64().toNumber()), afterBoundary: this.frame.end + 1 };
+                    }
+                    if (this.frame.end !== undefined) {
+                        const key = JSON.stringify([caller, String(this.frame.box), String(this.frame.start),
+                            byteString(this.frame.start, this.frame.end + 1), this.frame.bodies.map(b =>
+                                [b.text, b.run.origin, b.run.height, b.advances])]);
+                        if (!layouts.has(key)) layouts.set(key, layouts.size + 1);
+                        record.layoutId = layouts.get(key);
+                    }
                     if (target) {
                         record.preparedExact = target.current() && this.frame.end + 1 === target.bytes.length &&
                             byteString(target.entry, target.bytes.length) === target.bytes;
@@ -153,31 +314,27 @@ function observe(target = null) {
                 }
             },
         }));
-        listeners.push(Interceptor.attach(at(0x301e76), function () {
+        if (reference) listeners.push(Interceptor.attach(at(0x301e76), function () {
             if (done) return;
             if (++results.cursorVisits > 512) return stopDraw?.("cursor budget reached");
             const frame = stack.get(this.threadId);
             if (!frame) return;
             try {
                 const c = this.context;
-                if (frame.eligible === undefined) {
-                    frame.eligible = c.rbp.sub(0x80).readS32() === 3;
-                    if (target) {
-                        frame.eligible &&= frame.caller === "3019c5" && target.current() &&
-                            c.rsi.equals(target.entry) && qualifies(c) &&
-                            byteString(target.entry, target.bytes.length) === target.bytes;
-                    }
-                    if (frame.eligible) {
-                        results.mode3Frames++;
-                        frame.textbox = frame.caller === "3019c5" && qualifies(c);
-                        Object.assign(frame, { base: c.rbp, start: c.rsi, bytes: "", spans: [] });
-                    }
-                }
+                if (frame.eligible === undefined) initialize(frame, c);
                 if (!frame.eligible) return;
                 if (!c.rbp.equals(frame.base) || c.rsi.compare(frame.start) < 0 ||
                     c.rsi.compare(frame.start.add(4096)) >= 0) throw new Error("cursor outside frame");
                 reconcile(frame, bodyBytes(frame.base));
                 const lead = c.rsi.readU8();
+                const offset = c.rsi.sub(frame.start).toInt32();
+                if (frame.commandStart !== undefined) {
+                    if (offset > frame.commandStart) frame.commands.push([frame.commandStart, offset]);
+                    frame.commandStart = undefined;
+                }
+                if (lead === 35 && c.rbp.sub(0x30).readPointer().add(0x2452).readU8() === 0) {
+                    frame.commandStart = offset;
+                }
                 frame.boundary ||= lead === 0 || lead === 2;
                 if (frame.boundary && frame.end === undefined) frame.end = c.rsi.sub(frame.start).toInt32();
                 if (lead < 0x20 || lead === 0x23 || lead === 0x5c) return;
@@ -190,9 +347,20 @@ function observe(target = null) {
                 stopDraw?.("cursor observation failed");
             }
         }));
-        stopDraw = watchNativeRuns(sites, tid => !done && stack.get(tid)?.eligible,
+        stopDraw = watchNativeRuns(sites, tid => !done && Boolean(stack.get(tid)) &&
+            (!reference || stack.get(tid).eligible),
             (tid, c, text) => {
                 const frame = stack.get(tid);
+                if (!reference && frame.eligible === undefined) {
+                    const base = frame.entryStack.sub(0x488);
+                    if (!frame.entrySource) {
+                        frame.eligible = false;
+                        return;
+                    }
+                    initialize(frame, { rbp: base, rsi: frame.entrySource });
+                    if (frame.eligible) frame.end = target ? target.bytes.length - 1 : snapshotEnd(frame.start);
+                }
+                if (!frame.eligible) return;
                 if (frame.runs.length >= 16) throw new Error("frame run budget reached");
                 const body = c.rdi.equals(frame.base.add(0x190));
                 const aux = c.rdi.equals(frame.base.add(0x290));
@@ -210,9 +378,21 @@ function observe(target = null) {
                     if (id >= count) break;
                     if (keys.add(8 * id).readU32() === chars[i].codePointAt(0)) run.keyMatches++;
                 }
+                if (body || aux) run.anchor = savedAnchor(image, frame, c, run.buffer);
                 if (!body) return;
-                run.anchor = delimiterAnchor(image, frame, c);
                 frame.bodyTexts.push(text);
+                const item = { run, text, bytes: byteString(c.rdi, c.rbx.toInt32()) };
+                frame.bodies.push(item);
+                try {
+                    const metrics = readNativeRun(c, text, true);
+                    run.origin = [metrics.x, metrics.y];
+                    run.height = metrics.height;
+                    item.advances = metrics.advances;
+                    run.totalAdvance = metrics.advances.reduce((sum, n) => sum + n, 0);
+                } catch (_) {
+                    run.metricsUnavailable = true;
+                }
+                if (!reference) return;
                 reconcile(frame, bodyBytes(frame.base));
                 if (!frame.spans || frame.spans.length !== chars.length ||
                     frame.bytes.length !== c.rbx.toInt32()) return;
@@ -231,19 +411,17 @@ function observe(target = null) {
                     run.precedingSingleByte = separator < 0x20 ? separator : "printable";
                 }
                 frame.lastBodyEnd = end;
-                try {
-                    const metrics = readNativeRun(c, text, true);
-                    run.origin = [metrics.x, metrics.y];
-                    run.height = metrics.height;
-                    run.totalAdvance = metrics.advances.reduce((sum, n) => sum + n, 0);
-                } catch (_) {
-                    run.metricsUnavailable = true;
-                }
             }, finish);
     } catch (_) {
         if (stopDraw) stopDraw("probe setup failed");
         else finish("probe setup failed", 0);
     }
+}
+
+function measure(target = null) {
+    if (!compareWindows) return observe(target);
+    observe(target, true, trace => setTimeout(() =>
+        observe(target, false, draws => send({ trace, draws })), 100));
 }
 
 // Use the existing capture sites for a single naturally prepared and displayed
@@ -258,7 +436,7 @@ function nextRejected() {
     const timer = setTimeout(() => {
         for (const listener of prepare) listener.detach();
         display.detach();
-        send({ outcome: "no fresh rejected page in the 45-second window", preparations: generation });
+        send({ outcome: "no matching fresh page in the 45-second window", preparations: generation });
     }, 45000);
     for (const rva of [0x3e0408, 0x3d96e1]) {
         const site = base.add(rva);
@@ -275,7 +453,7 @@ function nextRejected() {
                 for (const page of captureDecoder(source)) {
                     const gate = page.geometryDetail ??
                         (!page.ordinary && !page.preparedEntry ? "outside-ordinary" : null);
-                    if (!gate || page.end.readU8() !== 2) continue;
+                    if ((wantMarkup ? !page.text.includes("#") : !gate) || page.end.readU8() !== 2) continue;
                     const separator = page.start.compare(source) > 0 && page.start.sub(1).readU8() === 3;
                     const entry = separator ? page.start.sub(1) : page.start;
                     const size = page.end.sub(entry).toInt32() + 1;
@@ -298,10 +476,10 @@ function nextRejected() {
         display.detach();
         setTimeout(() => {
             // Preparation listeners continue to detect replacements until the host unloads.
-            observe(page);
+            measure(page);
         }, 1500);
     });
 }
 
 if (waitForRejected) nextRejected();
-else observe();
+else measure();
