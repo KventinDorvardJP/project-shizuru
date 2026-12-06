@@ -1,5 +1,7 @@
 # Resume issue #10
 
+**Round two.** The [new corpus experiments](round-two.md) establish that only two of the 52 predicted gapped occurrences have an interior same-line gap. A model using a flush boundary and a unique ordered placement recovered the three discontiguous runs that a raw suffix missed. Five real compiled ruby tokens have equal base and payload text. Source-order ambiguity affected all 17 paired characters. The next comparison is the independent draw-only observer against the per-character reference on a matched live layout.
+
 **State on 2026-12-06.** The central feasibility question has a positive answer for one freshly prepared, source-rejected Japanese CS3 dialogue page. The per-character trace mapped 28/28 body characters to captured indices and native geometry across three redraws. The separate saved-cursor method verified one of its two rows and both rows on another textbox. A six-line surface used the same parser through a different caller and exposed a decoder mismatch on `0x0a`. The probes detached. The issue remains open for owner review.
 
 - [Research record and recommendation](README.md) gives the build and log hashes, the 306/526 baseline, offline candidate classifications for the 220 failures and the limits of the 52 predicted mappings with gaps.
