@@ -128,12 +128,35 @@ function inspectRuby(bytes, captured, fileKey, entry, seen, pointer) {
         const adjacent = match.index >= match[2].length &&
             raw.slice(match.index - match[2].length, match.index) === match[2];
         const result = { inCapture: captured.includes(payload), adjacent, scalarChecks: 0, bodyOnly: 0,
-            potentiallyAmbiguous: 0 };
+            potentiallyAmbiguous: 0, masking: null };
+        // Keep the old text projection, removing only this candidate annotation
+        // token from its possible source units. Verify newly unique origins by
+        // mutating the proposed byte interval through the independent decoder.
+        let units;
+        try { units = sourceUnits(raw); } catch { /* outside the source-unit model */ }
+        const origins = units && captureOrigins(units, captured);
+        if (origins) {
+            const end = match.index + match[0].length;
+            const outside = units.filter(u => u.end <= match.index || u.start >= end);
+            const masked = captureOrigins(outside, captured);
+            const stats = { embedding: Boolean(masked), ambiguousBefore: 0, resolved: 0, confirmed: 0,
+                contradicted: 0, indeterminate: 0 };
+            const chars = [...captured];
+            for (let j = 0; j < origins.length; j++) {
+                if (origins[j]) continue;
+                stats.ambiguousBefore++;
+                if (!masked?.[j]) continue;
+                stats.resolved++;
+                const { start: a, end: b } = masked[j];
+                const index = substitute(bytes, a, b, chars, pointer);
+                if (index === j) stats.confirmed++;
+                else if (index === null) stats.indeterminate++;
+                else stats.contradicted++;
+            }
+            result.masking = stats;
+        }
         if (adjacent && result.inCapture) {
             result.baseCheck = { units: Number(match[1]), payload };
-            let units;
-            try { units = sourceUnits(raw); } catch { continue; }
-            const origins = captureOrigins(units, captured);
             let shift = 0;
             for (const c of payload) {
                 const length = Buffer.byteLength(c);

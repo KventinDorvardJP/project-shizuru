@@ -1,5 +1,4 @@
-// Loaded with sen3_sample.js by observe.py after the executable hash check.
-// Each byte occupies one JS string slot for exact comparison. No text leaves the probe.
+// Each byte occupies one JS string slot. Only the opt-in local specimen contains raw text.
 function byteString(address, count) {
     return String.fromCharCode(...new Uint8Array(address.readByteArray(count)));
 }
@@ -9,6 +8,37 @@ function bodyBytes(frame) {
     const end = buffer.indexOf("\0");
     if (end < 0) throw new Error("body scratch lacks a terminator");
     return buffer.slice(0, end);
+}
+
+// These copies use the qualified run length, active font and the same metric
+// fields as readNativeRun. Preserve measured operands before applying its guards.
+function specimenDraw(c, size) {
+    const data = { length: size, reg: {} };
+    for (const key of ["rip", "rbp", "rdi", "rbx", "r10", "r11", "r15"]) data.reg[key] = String(c[key]);
+    if (size < 1 || size > 96) return data;
+    data.bytes = byteString(c.rdi, size);
+    const chars = Array.from(c.rdi.readUtf8String(size));
+    const table = c.r15.add(0x48).readPointer();
+    const keys = c.r15.add(0x58).readPointer();
+    const count = table.add(8).readU32();
+    const keyCount = c.r15.add(0x50).readPointer().add(8).readU32();
+    const heightBits = c.rbp.add(0x190).readU32();
+    data.metrics = { fixed: c.r15.add(0x60).readS32(), half: c.r15.add(0x64).readS32(),
+        units: c.r15.add(0x50).readPointer().add(2).readU16(), heightBits,
+        stretchBits: c.rbp.add(0x198).readU32(), xBits: c.rbp.sub(0x60).readU32(),
+        yBits: c.rbp.sub(0x68).readU32(), transform: String(c.rbp.sub(0x38).readPointer()) };
+    data.sentinel = c.r10.add(4 * chars.length).readS32();
+    data.glyphs = [];
+    for (let i = 0; i < chars.length; i++) {
+        const id = c.r10.add(4 * i).readU32();
+        const glyph = { id };
+        data.glyphs.push(glyph);
+        if (id >= count || id >= keyCount) continue;
+        glyph.key = keys.add(8 * id).readU32();
+        const offset = table.add(0x44 + 8 * id).readU32();
+        if (offset > 0) glyph.metricBytes = byteString(table.add(offset), 11);
+    }
+    return data;
 }
 
 const layouts = new Map();
@@ -203,6 +233,8 @@ function observe(target = null, reference = true, complete = send) {
     const began = Date.now();
     let entries = 0;
     let leaves = 0;
+    let sequence = 0;
+    if (saveSpecimen) Object.assign(results, { invocations: [], imageBase: String(image.base), startUnixMs: began });
     const parserReturns = [0x30113e, 0x3013fb, 0x3016be, 0x30182a, 0x3019c5, 0x301b09];
     const callers = new Map(parserReturns.map(ret => {
         if (at(ret - 5).readU8() !== 0xe8 || ret + at(ret - 4).readS32() !== 0x301b20) {
@@ -245,6 +277,8 @@ function observe(target = null, reference = true, complete = send) {
             results.mode3Frames++;
             Object.assign(frame, { base: c.rbp, start: c.rsi, box, textbox: Boolean(box),
                 bytes: "", spans: [], reference });
+            if (saveSpecimen) Object.assign(frame.copy, { parserBase: String(c.rbp),
+                effectiveParserStart: String(c.rsi), box: box ? String(box) : null });
         }
     }
 
@@ -260,6 +294,12 @@ function observe(target = null, reference = true, complete = send) {
                     // Keep the entry stack pointer. Locals become valid only after the prologue.
                     const s = this.context.rsp;
                     this.frame.entryStack = s;
+                    if (saveSpecimen) {
+                        const copy = { entry: ++sequence, caller, tid: this.threadId, stack: String(s),
+                            mode: s.add(0xd0).readS32(), dispatch: [], draws: [] };
+                        results.invocations.push(copy);
+                        this.frame.copy = copy;
+                    }
                     if (s.add(0xd0).readS32() === 3) {
                         const source = s.add(0x28).readPointer();
                         const offset = s.add(0x88).readPointer();
@@ -267,6 +307,8 @@ function observe(target = null, reference = true, complete = send) {
                         if (!source.isNull() && Number.isSafeInteger(n) && n >= 0 && n < 4096) {
                             this.frame.entrySource = source.add(n);
                             this.frame.entryOffset = n;
+                            if (saveSpecimen) Object.assign(this.frame.copy, { source: String(source),
+                                inputOffset: n, effectiveSource: String(this.frame.entrySource) });
                             const out = s.add(0x90).readPointer();
                             if (!out.isNull() && !s.add(0x70).readU8() && s.add(0x78).readU8()) {
                                 this.frame.output = out;
@@ -280,6 +322,15 @@ function observe(target = null, reference = true, complete = send) {
             },
             onLeave() {
                 leaves++;
+                const frame = this.frame;
+                if (saveSpecimen && frame?.copy) {
+                    const copy = frame.copy;
+                    copy.exit = ++sequence;
+                    if (frame.start && frame.end !== undefined) {
+                        copy.pageBytes = byteString(frame.start, frame.end + 1);
+                        copy.boundaryAtDispatch = frame.boundary;
+                    }
+                }
                 if (this.outer) stack.set(this.threadId, this.outer);
                 else stack.delete(this.threadId);
                 if (this.frame?.eligible && !done) {
@@ -328,6 +379,18 @@ function observe(target = null, reference = true, complete = send) {
                 reconcile(frame, bodyBytes(frame.base));
                 const lead = c.rsi.readU8();
                 const offset = c.rsi.sub(frame.start).toInt32();
+                if (saveSpecimen) {
+                    if (!frame.copy.dispatch.length) {
+                        frame.copy.parserBase = String(c.rbp);
+                        frame.copy.firstCursor = String(frame.start);
+                        frame.copy.box = frame.box ? String(frame.box) : null;
+                        try { frame.copy.entryBytes = byteString(frame.start, snapshotEnd(frame.start) + 1); }
+                        catch (_) { frame.copy.entryReadFailed = true; }
+                    }
+                    frame.copy.dispatch.push({ seq: ++sequence, offset, lead, scratch: frame.bytes,
+                        parserLocals: byteString(c.rbp.sub(0x80), 0x80), r11: String(c.r11),
+                        commandFlag: c.rbp.sub(0x30).readPointer().add(0x2452).readU8() });
+                }
                 if (frame.commandStart !== undefined) {
                     if (offset > frame.commandStart) frame.commands.push([frame.commandStart, offset]);
                     frame.commandStart = undefined;
@@ -358,7 +421,10 @@ function observe(target = null, reference = true, complete = send) {
                         return;
                     }
                     initialize(frame, { rbp: base, rsi: frame.entrySource });
-                    if (frame.eligible) frame.end = target ? target.bytes.length - 1 : snapshotEnd(frame.start);
+                    if (frame.eligible) {
+                        frame.end = target ? target.bytes.length - 1 : snapshotEnd(frame.start);
+                        if (saveSpecimen) frame.copy.entryBytes = byteString(frame.start, frame.end + 1);
+                    }
                 }
                 if (!frame.eligible) return;
                 if (frame.runs.length >= 16) throw new Error("frame run budget reached");
@@ -366,6 +432,16 @@ function observe(target = null, reference = true, complete = send) {
                 const aux = c.rdi.equals(frame.base.add(0x290));
                 const run = { buffer: body ? "body" : aux ? "auxiliary" : "other" };
                 frame.runs.push(run);
+                if (saveSpecimen) {
+                    const copy = { seq: ++sequence, buffer: run.buffer };
+                    frame.copy.draws.push(copy);
+                    try {
+                        copy.parserLocals = byteString(frame.base.sub(0x80), 0x80);
+                        copy.data = specimenDraw(c, c.rbx.toInt32());
+                        if (body || aux) copy.anchor = savedAnchor(image, frame, c, run.buffer);
+                        if (body) copy.scratch = bodyBytes(frame.base);
+                    } catch (_) { copy.incomplete = true; }
+                }
                 if (!text) return;
                 const chars = Array.from(text);
                 run.glyphs = chars.length;
@@ -419,9 +495,15 @@ function observe(target = null, reference = true, complete = send) {
 }
 
 function measure(target = null) {
-    if (!compareWindows) return observe(target);
+    function finish(result) {
+        if (saveSpecimen && target) result.preparation = { entryBytes: target.bytes, text: target.text,
+            gate: target.gate, entry: String(target.entry), stillCurrentAtEnd: target.current() };
+        send(result);
+    }
+    if (!compareWindows) return observe(target, true, finish);
+    const delay = saveSpecimen && target ? 750 : 100;
     observe(target, true, trace => setTimeout(() =>
-        observe(target, false, draws => send({ trace, draws })), 100));
+        observe(target, false, draws => finish({ trace, draws, delayMs: delay })), delay));
 }
 
 // Use the existing capture sites for a single naturally prepared and displayed
@@ -453,7 +535,7 @@ function nextRejected() {
                 for (const page of captureDecoder(source)) {
                     const gate = page.geometryDetail ??
                         (!page.ordinary && !page.preparedEntry ? "outside-ordinary" : null);
-                    if ((wantMarkup ? !page.text.includes("#") : !gate) || page.end.readU8() !== 2) continue;
+                    if ((!anyPage && (wantMarkup ? !page.text.includes("#") : !gate)) || page.end.readU8() !== 2) continue;
                     const separator = page.start.compare(source) > 0 && page.start.sub(1).readU8() === 3;
                     const entry = separator ? page.start.sub(1) : page.start;
                     const size = page.end.sub(entry).toInt32() + 1;
@@ -477,7 +559,7 @@ function nextRejected() {
         setTimeout(() => {
             // Preparation listeners continue to detect replacements until the host unloads.
             measure(page);
-        }, 1500);
+        }, saveSpecimen ? 0 : 1500);
     });
 }
 

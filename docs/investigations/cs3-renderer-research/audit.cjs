@@ -4,22 +4,18 @@ const { join } = require("node:path");
 const { createHash } = require("node:crypto");
 const { decodePages } = require("../../../shizuru/sen3.js");
 const { auditOrigins, inspectRuby } = require("./audit-origins.cjs");
+const { pointer, utf8 } = require("./offline-decoder.cjs");
 
-const [dataDir, ...logs] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const pageId = args[0] === "--page" ? Number(args.splice(0, 2)[1]) : null;
+const [dataDir, ...logs] = args;
 if (!dataDir || !logs.length) throw new Error("Expected CS3 data directory and original log paths");
-const failures = logs.flatMap(path => readFileSync(path, "utf8").trim().split(/\r?\n/)
-    .map(line => JSON.parse(line)).filter(row => row.type === "geometry-failure"));
-const byText = new Map(failures.map(row => [row.text, []]));
-const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-
-function pointer(bytes, i = 0) {
-    return {
-        add: n => pointer(bytes, i + n),
-        readU8: () => bytes.readUInt8(i),
-        readUtf8String: n => utf8.decode(bytes.subarray(i, i + n)),
-        readByteArray: n => Uint8Array.from(bytes.subarray(i, i + n)).buffer,
-    };
+if (pageId !== null && (!Number.isSafeInteger(pageId) || pageId <= 0 || logs.length !== 1)) {
+    throw new Error("--page requires a positive page ID and one original session log");
 }
+const records = logs.flatMap(path => readFileSync(path, "utf8").trim().split(/\r?\n/).map(JSON.parse));
+const failures = records.filter(row => row.type === "geometry-failure");
+const byText = new Map(failures.map(row => [row.text, []]));
 
 function increment(table, key) {
     table[key] = (table[key] ?? 0) + 1;
@@ -204,6 +200,8 @@ for (const row of failures) {
 }
 const ruby = { tokens: rubyTokens.size, inCapture: 0, adjacent: 0, widthMatchedBase: 0,
     scalarChecks: 0, bodyOnly: 0, potentiallyAmbiguous: 0 };
+const rubyMasking = { projectable: 0, embeddingPreserved: 0, tokensWithGain: 0,
+    ambiguousBefore: 0, resolved: 0, confirmed: 0, contradicted: 0, indeterminate: 0 };
 for (const record of rubyTokens.values()) {
     for (const key of ["inCapture", "adjacent", "scalarChecks", "bodyOnly", "potentiallyAmbiguous"]) {
         ruby[key] += Number(record[key]);
@@ -218,8 +216,20 @@ for (const record of rubyTokens.values()) {
         }
         if (width === record.baseCheck.units) ruby.widthMatchedBase++;
     }
+    if (record.masking) {
+        rubyMasking.projectable++;
+        rubyMasking.embeddingPreserved += Number(record.masking.embedding);
+        rubyMasking.tokensWithGain += Number(record.masking.resolved > 0);
+        for (const key of ["ambiguousBefore", "resolved", "confirmed", "contradicted", "indeterminate"]) {
+            rubyMasking[key] += record.masking[key];
+        }
+    }
 }
+const { timing, describePage } = require("./log-evidence.cjs");
+const selected = failures.filter(row => row.page_id === pageId);
+if (pageId !== null && selected.length !== 1) throw new Error("Expected one failure for the selected ID");
 console.log(JSON.stringify({ files, scriptsSha256: scriptDigest.digest("hex"),
     occurrences: failures.length, matchCounts, families, projections,
     fontSha256, slots, indexed, codePoints, distinctKeys: keys.size, absent,
-    origins: auditOrigins(failures, byText, pointer), ruby }, null, 2));
+    origins: auditOrigins(failures, byText, pointer), ruby, rubyMasking, failureTiming: timing(records, failures),
+    ...(selected.length ? { selectedPage: describePage(records, selected[0], byText) } : {}) }, null, 2));

@@ -3,6 +3,9 @@
 import json
 import argparse
 import ctypes
+import gzip
+from hashlib import sha256
+from time import time_ns
 from ctypes import wintypes
 from pathlib import Path
 from queue import Empty, Queue
@@ -32,8 +35,12 @@ def main():
                         help="wait up to 45 seconds for a naturally displayed, source-rejected page")
     selection.add_argument("--next-markup", action="store_true",
                            help="select a fresh capture retaining a hash anywhere in the page")
+    selection.add_argument("--next-page", action="store_true",
+                           help="select the next naturally prepared and displayed page, including ordinarily eligible pages")
     parser.add_argument("--compare", action="store_true",
                         help="take a second window without the per-character dispatch hook")
+    parser.add_argument("--specimen", action="store_true",
+                        help="save original text-renderer operands and event order privately under .local")
     args = parser.parse_args()
     device = frida.get_local_device()
     processes = device.enumerate_processes(scope="full")
@@ -46,10 +53,12 @@ def main():
     source += "\nconst captureDecoder = (() => { const module = {exports: {}};\n"
     source += sen3.SCRIPT.read_text(encoding="utf-8")
     source += "\nreturn module.exports.decodePages; })();\n"
-    waiting = args.next_rejected or args.next_markup
+    waiting = args.next_rejected or args.next_markup or args.next_page
     source += f"const waitForRejected = {json.dumps(waiting)};\n"
     source += f"const wantMarkup = {json.dumps(args.next_markup)};\n"
+    source += f"const anyPage = {json.dumps(args.next_page)};\n"
     source += f"const compareWindows = {json.dumps(args.compare)};\n"
+    source += f"const saveSpecimen = {json.dumps(args.specimen)};\n"
     source += (HERE / "projection.js").read_text(encoding="utf-8") + "\n"
     source += "\n" + (HERE / "observe.js").read_text(encoding="utf-8")
     messages = Queue()
@@ -63,8 +72,22 @@ def main():
             event = messages.get(timeout=50 if waiting else 4)
             if event["type"] != "send":
                 raise RuntimeError(event.get("description", "Probe error"))
-            print(json.dumps({**event["payload"], "gameForegroundBefore": foreground_before,
-                              "gameForegroundAfter": game_foreground(target.pid)}, indent=2))
+            result = {**event["payload"], "gameForegroundBefore": foreground_before,
+                      "gameForegroundAfter": game_foreground(target.pid)}
+            if args.specimen:
+                root = HERE.parents[2] / ".local"
+                root.mkdir(exist_ok=True)
+                output = root / f"i10-render-{time_ns()}.json.gz"
+                result.update(schema="cs3-render-observation/1", imageSha256=sen3.IMAGE_SHA256,
+                              observerSha256=sha256(source.encode()).hexdigest(),
+                              waitedForPreparation=waiting, pid=target.pid)
+                payload = json.dumps(result, separators=(",", ":"), ensure_ascii=True).encode()
+                with output.open("xb") as out:
+                    out.write(gzip.compress(payload, mtime=0))
+                print(json.dumps({"privateFile": output.name, "jsonBytes": len(payload),
+                                  "gzipBytes": output.stat().st_size, "jsonSha256": sha256(payload).hexdigest()}))
+            else:
+                print(json.dumps(result, indent=2))
         except Empty:
             raise SystemExit("No completed window before the host deadline.")
         finally:
