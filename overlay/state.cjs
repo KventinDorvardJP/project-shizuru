@@ -1,16 +1,18 @@
 const MAX_WIDTH = 1920;
 const MAX_HEIGHT = 1080;
+const NATIVE_FAILURE_NOTICE_MS = 2500;
 
-function viewportStatus(view, fullClient, lookup = false) {
+function viewportStatus(view, fullClient) {
   if (!view) return 'waiting for window';
-  if (view.State !== 'windowed') return view.State;
+  if (view.State !== 'windowed' && view.State !== 'fullscreen-window') return view.State;
   if (!fullClient) return 'full-client viewport unconfirmed';
-  if (lookup && (view.Width !== 1280 || view.Height !== 720)) return 'lookup trial requires 1280×720';
-  if (!((view.Width === 1280 && view.Height === 720) ||
-        (view.Width === MAX_WIDTH && view.Height === MAX_HEIGHT))) {
-    return 'unsupported client size';
-  }
-  return 'full-client windowed';
+  if (view.Width === MAX_WIDTH && view.Height === MAX_HEIGHT) return `full-client ${view.State}`;
+  if (view.State === 'windowed' && view.Width === 1280 && view.Height === 720) return 'full-client windowed';
+  return 'unsupported client size';
+}
+
+function admittedViewport(status) {
+  return status === 'full-client windowed' || status === 'full-client fullscreen-window';
 }
 
 function projectCell(cell, view) {
@@ -50,16 +52,17 @@ class OverlayState {
     this.session = null;
     this.view = null;
     this.page = null;
+    this.notice = null;
     this.positionRevision = 0;
   }
 
   end() {
-    this.session = this.view = this.page = null;
+    this.session = this.view = this.page = this.notice = null;
     this.positionRevision = 0;
     this.revision++;
   }
 
-  backend(event) {
+  backend(event, now = performance.now()) {
     if (event.type === 'session-start') {
       if (this.session?.session_id === event.session_id) return;
       this.end();
@@ -71,15 +74,21 @@ class OverlayState {
       this.end();
       return;
     }
+    if (event.type === 'position-native') {
+      this.nativeFailure(event, now);
+      return;
+    }
     if (event.type !== 'active-page' || !Number.isSafeInteger(event.page_id) || event.page_id <= 0) return;
     if (event.state === 'pending') {
       if (this.page && event.page_id <= this.page.page_id) return;
       const openedNs = event.captured_ns === null ? null : BigInt(event.captured_ns ?? event.received_ns);
       this.page = { ...event, openedNs };
+      this.notice = null;
       this.positionRevision = 0;
     } else if (event.page_id === this.page?.page_id && this.page.state !== 'invalidated') {
       if (event.state === 'invalidated') {
         this.page = { ...event, openedNs: this.page.openedNs };
+        this.notice = null;
         return;
       }
       if (!['sampled', 'unavailable'].includes(event.state)) return;
@@ -94,7 +103,18 @@ class OverlayState {
       if (revision === null) return;
       this.positionRevision = revision;
       this.page = { ...event, openedNs: this.page.openedNs };
+      this.nativeFailure(event, now);
     }
+  }
+
+  nativeFailure(event, now) {
+    if (!this.options.gameplay || this.notice || !this.page || event.page_id !== this.page.page_id ||
+        this.page.state === 'invalidated' || event.state !== 'unavailable' ||
+        (event.position_source ?? 'native-qualified') !== 'native-qualified' ||
+        ['prepared page changed during sampling', 'bound textbox changed during sampling'].includes(event.detail) ||
+        (event.viewport_epoch !== undefined && event.viewport_epoch !== this.view?.epoch) ||
+        this.presentation()) return;
+    this.notice = { epoch: this.view.epoch, expires: now + NATIVE_FAILURE_NOTICE_MS };
   }
 
   viewport(view) {
@@ -104,8 +124,8 @@ class OverlayState {
 
   presentation() {
     const { view, page, options } = this;
-    const viewport = viewportStatus(view, options.fullClient, options.lookup);
-    if (viewport !== 'full-client windowed') return viewport;
+    const viewport = viewportStatus(view, options.fullClient);
+    if (!admittedViewport(viewport)) return viewport;
     if (page && (page.openedNs === null || page.openedNs <= BigInt(view.epoch_ns))) return 'waiting for a fresh page';
     if (page?.viewport_epoch !== undefined && page.viewport_epoch !== view.epoch) {
       return 'waiting for a current position result';
@@ -128,12 +148,12 @@ class OverlayState {
     };
   }
 
-  scene(selection = null) {
+  scene(selection = null, now = performance.now()) {
     const { view, page, session, options } = this;
-    if (!session || !view || view.State !== 'windowed') return null;
-    const viewport = viewportStatus(view, options.fullClient, options.lookup);
-    // The experimental renderer is sized to the client so GSM positions within it.
-    if (options.lookup && (view.Width !== 1280 || view.Height !== 720)) return null;
+    if (!session || !view) return null;
+    // A debug panel can explain a missing operator confirmation in an otherwise suitable window.
+    const viewport = viewportStatus(view, true);
+    if (!admittedViewport(viewport)) return null;
     const sampled = page?.state === 'sampled';
     const bound = sampled && page.dismissal_bound === true;
     const suppression = this.presentation();
@@ -144,17 +164,23 @@ class OverlayState {
     const detail = page?.detail || page?.reason;
     const cells = eligible && (options.boundaries || options.indices)
       ? page.cells.map(cell => projectCell(cell, view)) : [];
-    if (!options.status && !cells.length && !selection) return null;
+    if (suppression) selection = null;
+    const notice = !suppression && this.notice?.epoch === view.epoch && now < this.notice.expires
+      ? this.notice : null;
+    if (!options.status && !cells.length && !selection && !notice) return null;
+    const sceneIdentity = [this.revision, view.epoch, selection?.id, notice?.expires];
+    if (!options.gameplay) sceneIdentity.push(page?.page_id, this.positionRevision, outcome, binding, detail,
+      page?.visits, suppression);
     return {
-      key: JSON.stringify([this.revision, view.epoch, page?.page_id, this.positionRevision, outcome, binding, detail, page?.visits,
-        suppression, selection?.id]),
+      key: JSON.stringify(sceneIdentity),
       epoch: view.epoch,
-      width: Math.min(view.Width, MAX_WIDTH),
-      height: Math.min(view.Height, MAX_HEIGHT),
+      width: view.Width,
+      height: view.Height,
       boundaries: options.boundaries,
       indices: options.indices,
       cells,
       selection,
+      notice,
       status: options.status ? [
         `Session ${session.session_id}   Page ${page?.page_id ?? '—'}`,
         `Backend ${outcome}${page?.position_source === 'ocr' ? ' (OCR)' : ''}   Cells ${page?.cells?.length ?? 0}   Visits ${page?.visits ?? '—'}   Dismissal ${binding}`,

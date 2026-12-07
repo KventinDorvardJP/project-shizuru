@@ -40,8 +40,8 @@ class SpecimenLimits:
                 raise ValueError(f"{name} must be an integer from {low} to {high}")
             return value
 
-        files = option("SHIZURU_SPECIMEN_FILES", 24, 1, 256)
-        mib = option("SHIZURU_SPECIMEN_MIB", 64 if ocr else 16, 1, 256)
+        files = option("SHIZURU_SPECIMEN_FILES", 24, 1, 1024)
+        mib = option("SHIZURU_SPECIMEN_MIB", 64 if ocr else 16, 1, 8192)
         controls = option("SHIZURU_SPECIMEN_CONTROLS", min(4, files), 0, files)
         return cls(files, mib * 1024 * 1024, controls)
 
@@ -137,6 +137,7 @@ class SpecimenWriter:
         self.stats = dict(written=0, bytes_written=0, queue_dropped=0, queue_coalesced=0,
                           queue_high_water=0, disk_errors=0, skipped=0, pruned=0)
         self.stats.update(images_written=0, image_bytes_written=0, image_omitted=0, ocr_unassociated=0)
+        self.stats.update(save_attempts=0, save_total_ns=0, save_max_ns=0)
         self.transport = {"dropped": 0, "coalesced": 0}
         self.worker = Thread(target=self._consume, name="cs3-specimens", daemon=True)
         self.worker.start()
@@ -250,12 +251,46 @@ class SpecimenWriter:
                     return
                 _, artifact = self.pending.popitem(last=False)
                 artifact["writer"] = self.stats.copy()
+            started = perf_counter_ns()
             try:
                 self._save(artifact)
             except (OSError, ValueError, OverflowError) as error:
                 self.stats["disk_errors"] += 1
                 if self.stats["disk_errors"] == 1:
                     status(f"CS3 specimen write failed ({type(error).__name__}): {error}")
+            finally:
+                elapsed = perf_counter_ns() - started
+                self.stats["save_attempts"] += 1
+                self.stats["save_total_ns"] += elapsed
+                self.stats["save_max_ns"] = max(self.stats["save_max_ns"], elapsed)
+
+    def _inventory(self):
+        """Return completed metadata and its associated sidecar sizes under the writer lock."""
+        metadata = {}
+        images = {}
+        with os.scandir(self.directory) as entries:
+            for entry in entries:
+                filename = entry.name
+                if match := FILE_NAME.fullmatch(filename):
+                    stem = filename.rsplit("-", 1)[0]
+                    metadata.setdefault(stem, []).append((filename, match[1], entry.stat()))
+                elif match := PIXEL_NAME.fullmatch(filename):
+                    images[match[1]] = entry.stat().st_size
+                elif filename.endswith(".partial") and (FILE_NAME.fullmatch(filename[:-8]) or
+                                                        PIXEL_NAME.fullmatch(filename[:-8])):
+                    (self.directory / filename).unlink()
+        for stem in images.keys() - metadata.keys():
+            (self.directory / f"{stem}.bgra.gz").unlink()
+        files = []
+        for stem, checkpoints in metadata.items():
+            # An interrupted change of classification can leave both metadata names.
+            # Keep the last installed snapshot and its shared sidecar.
+            checkpoints.sort(key=lambda entry: entry[2].st_mtime_ns, reverse=True)
+            filename, kind, info = checkpoints[0]
+            for duplicate, _, _ in checkpoints[1:]:
+                (self.directory / duplicate).unlink()
+            files.append((stem, self.directory / filename, kind, info.st_size + images.get(stem, 0)))
+        return files
 
     def _save(self, artifact):
         packet = artifact["native"]
@@ -271,16 +306,7 @@ class SpecimenWriter:
         image = self.directory / f"{name}.bgra.gz"
         previous = None
         with directory_lock(self.directory):
-            # All writers create their temporary files under this lock, so any
-            # leftover owned temporary here came from a terminated writer.
-            paths = list(self.directory.iterdir())
-            metadata = {path.name.rsplit("-", 1)[0] for path in paths if FILE_NAME.fullmatch(path.name)}
-            for file in paths:
-                match = PIXEL_NAME.fullmatch(file.name)
-                if ((file.name.endswith(".partial") and (FILE_NAME.fullmatch(file.name[:-8]) or
-                                                         PIXEL_NAME.fullmatch(file.name[:-8]))) or
-                        (match and match[1] not in metadata)):
-                    file.unlink()
+            inventory = self._inventory()
             image_bytes, new_image = self._image(artifact, pixels, image)
             compressed = self._metadata(artifact)
             if image_bytes + len(compressed) > self.limits.bytes and image_bytes:
@@ -293,16 +319,11 @@ class SpecimenWriter:
                 return
             size_incoming = len(compressed) + image_bytes
             files = []
-            for path in self.directory.iterdir():
-                match = FILE_NAME.fullmatch(path.name)
-                if not match:
-                    continue
-                companion = self.directory / (path.name.rsplit("-", 1)[0] + ".bgra.gz")
-                size = path.stat().st_size + (companion.stat().st_size if companion.exists() else 0)
-                if path.name.startswith(f"{name}-"):
-                    previous = (path, size)
+            for stem, path, label, size in inventory:
+                if stem == name:
+                    previous = path
                 else:
-                    files.append((path, match[1], size))
+                    files.append((path, label, size))
             files.sort(key=lambda item: (item[1] != "control", item[0].name))
             total = sum(size for _, _, size in files)
             controls = sum(label == "control" for _, label, _ in files)
@@ -319,7 +340,7 @@ class SpecimenWriter:
             if kind == "control" and (len(files) - len(victims) >= self.limits.files
                     or total + size_incoming > self.limits.bytes or controls >= self.limits.controls):
                 if packet["final"] and previous is not None:
-                    self._remove(previous[0])
+                    self._remove(previous)
                     self.stats["pruned"] += 1
                 self.stats["skipped"] += 1
                 return
@@ -342,8 +363,8 @@ class SpecimenWriter:
                 temporary.replace(destination)
                 if not image_bytes:
                     image.unlink(missing_ok=True)
-                if previous is not None and previous[0] != destination:
-                    previous[0].unlink()
+                if previous is not None and previous != destination:
+                    previous.unlink()
                 for victim in victims:
                     self._remove(victim)
                     self.stats["pruned"] += 1

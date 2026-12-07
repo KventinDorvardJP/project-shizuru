@@ -39,7 +39,8 @@ def contains_center(box, other):
 def scan(job):
     view = job.view
     width, height = view["Width"], view["Height"]
-    args = (view["hwnd"], view["pid"], width, height, view["Dpi"], "pixels" if job.retain else "geometry")
+    args = (view["hwnd"], view["pid"], width, height, view["Dpi"], view["state"],
+            "pixels" if job.retain else "geometry")
     try:
         process = subprocess.run([WORKER, *map(str, args)], capture_output=True, timeout=2.5,
                                  creationflags=subprocess.CREATE_NO_WINDOW, check=False)
@@ -103,10 +104,11 @@ class OcrFallback:
 
     def current_view(self):
         view = self.viewport.latest(self.pid)
-        if (view and view["state"] == "windowed" and view["full_client"] and view["hwnd"] and
-                ((view["Width"], view["Height"]) == (1280, 720) or
-                 (not self.lookup and (view["Width"], view["Height"]) == (1920, 1080))) and self.capture_ns and
-                self.capture_ns > int(view["epoch_ns"])):
+        if not (view and view["full_client"] and view["hwnd"] and self.capture_ns
+                and self.capture_ns > int(view["epoch_ns"])):
+            return None
+        layout = (view["state"], view["Width"], view["Height"])
+        if layout in (("windowed", 1280, 720), ("windowed", 1920, 1080), ("fullscreen-window", 1920, 1080)):
             return view
         return None
 
@@ -186,7 +188,8 @@ class OcrFallback:
         self.active.emit(summary)
         if self.active.specimens:
             self.active.specimens.ocr(job.page, {**summary, "frame": frame, "cells": list(map(asdict, cells)),
-                                                "viewport": {key: job.view[key] for key in ("epoch", "epoch_ns", "Width", "Height", "Dpi", "X", "Y")},
+                                                "viewport": {key: job.view[key] for key in (
+                                                    "state", "epoch", "epoch_ns", "Width", "Height", "Dpi", "X", "Y")},
                                                 "requested_qpc_ns": str(job.started), "binding_at_request": job.bound,
                                                 "lookup_indices": job.indices}, pixels)
 

@@ -273,6 +273,8 @@ Use native positioning where feasible or an appropriate alternative where necess
 
 Keep Python/Frida capture and validate Electron with the existing Win32 layered presenter and Yomitan bridge. Check dependency and license compatibility. Prefer qualified native geometry and fall back to local OCR positions for authoritative native text. Convert code-point indices to UTF-16 offsets at the JavaScript/DOM boundary. [Focused OCR trial and remaining qualification](docs/investigations/cs3-ocr-fallback-validation.md)
 
+Issue #14 extends the desktop overlay to the native 1920 × 1080 borderless mode with a clean gameplay presentation and larger private evidence retention. [Gameplay setup](README.md#1080p-fullscreen-gameplay) · [Assignment](https://github.com/KventinDorvardJP/project-shizuru/issues/14)
+
 Start with hold-Shift lookup and Left/Right character navigation in reading order. Release Shift or lose game focus to stop lookup input and dismiss it. Up/Down scroll a visible dictionary popup without moving selection or depending on the locked mouse cursor. Verify held-key scrolling where practical, behavior with the popup hidden, and unintended gameplay input. Keep modifier configuration a candidate and defer native mouse unlocking. [Issue #5 keyboard requirements](https://github.com/KventinDorvardJP/project-shizuru/issues/5#issuecomment-7380626526)
 
 Before using the active-page diagnostic for lookup, verify a reliable signal for textbox dismissal and changes to visibility.

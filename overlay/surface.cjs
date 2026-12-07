@@ -9,10 +9,8 @@ function configureSurface() {
 }
 
 function createSurface(lookupSession) {
-  const width = lookupSession ? 1280 : MAX_WIDTH;
-  const height = lookupSession ? 720 : MAX_HEIGHT;
   const window = new BrowserWindow({
-    width, height, useContentSize: true, enableLargerThanScreen: true,
+    width: MAX_WIDTH, height: MAX_HEIGHT, useContentSize: true, enableLargerThanScreen: true,
     show: false, frame: false, transparent: true, focusable: false, backgroundColor: '#00000000',
     webPreferences: {
       offscreen: true, sandbox: true, contextIsolation: true, backgroundThrottling: false,
@@ -21,7 +19,7 @@ function createSurface(lookupSession) {
     },
   });
   // Windows may constrain initial HWND placement to the desktop work area.
-  window.setContentSize(width, height);
+  window.setContentSize(MAX_WIDTH, MAX_HEIGHT);
   window.webContents.setFrameRate(12);
   window.webContents.stopPainting();
   return window;

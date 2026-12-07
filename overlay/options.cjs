@@ -13,6 +13,7 @@ function parseOptions(args) {
       indices: { type: 'boolean' },
       'no-status': { type: 'boolean' },
       'no-boundaries': { type: 'boolean' },
+      gameplay: { type: 'boolean' },
       'shadow-native': { type: 'boolean' },
       specimens: { type: 'boolean' },
       ocr: { type: 'boolean' },
@@ -22,6 +23,9 @@ function parseOptions(args) {
       log: { type: 'boolean' },
     },
   });
+  if (values.gameplay && (!values['full-client'] || values.indices || values['yomitan-settings'])) {
+    throw new Error('Use --gameplay with --full-client. Launch separately for indices or Yomitan settings.');
+  }
   if (values.yomitan && (!values['full-client'] || values['yomitan-settings'])) {
     throw new Error('Use --yomitan with --full-client, or open --yomitan-settings separately.');
   }

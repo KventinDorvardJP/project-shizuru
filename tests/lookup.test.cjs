@@ -109,10 +109,11 @@ test('lookup uses the existing viewport, page, binding and geometry admission ch
   sample(5, '108');
   active(5, { state: 'invalidated', reason: 'native-reset' });
   assert.equal(state.lookupPage(), null);
-  state.viewport({ ...view, epoch: 4, epoch_ns: '109', Width: 1920, Height: 1080 });
+  state.viewport({ ...view, epoch: 4, epoch_ns: '109', Width: 1920, Height: 1080, State: 'fullscreen-window' });
   sample(6, '110');
-  assert.equal(state.lookupPage(), null);
+  assert.equal(state.lookupPage().cells[0].width, 40);
   state.viewport({ ...view, epoch: 5, epoch_ns: '111' });
+  assert.equal(state.lookupPage(), null);
   sample(7, '112');
   assert.ok(state.lookupPage());
   state.backend({ ...session, type: 'session-end' });

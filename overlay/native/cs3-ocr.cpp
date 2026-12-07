@@ -41,7 +41,7 @@ struct View {
     POINT client{};
 };
 
-static View measure(HWND window, DWORD pid, int width, int height, UINT dpi) {
+static View measure(HWND window, DWORD pid, int width, int height, UINT dpi, bool fullscreenWindow) {
     DWORD owner = 0;
     GetWindowThreadProcessId(window, &owner);
     RECT client{};
@@ -50,12 +50,21 @@ static View measure(HWND window, DWORD pid, int width, int height, UINT dpi) {
         GetDpiForWindow(window) != dpi || !GetClientRect(window, &client) ||
         client.right != width || client.bottom != height) throw hresult_error(E_ABORT);
     check_bool(ClientToScreen(window, &view.client));
+    const bool framed = (GetWindowLongW(window, GWL_STYLE) & WS_CAPTION) == WS_CAPTION;
+    if (framed == fullscreenWindow) throw hresult_error(E_ABORT);
+    RECT desktop{view.client.x, view.client.y, view.client.x + width, view.client.y + height};
+    MONITORINFO monitor{sizeof(MONITORINFO)};
+    RECT visible{};
+    if (!GetMonitorInfoW(MonitorFromRect(&desktop, MONITOR_DEFAULTTONULL), &monitor) ||
+        !IntersectRect(&visible, &desktop, &monitor.rcMonitor) || !EqualRect(&desktop, &visible) ||
+        (fullscreenWindow && !EqualRect(&desktop, &monitor.rcMonitor))) throw hresult_error(E_ABORT);
     check_hresult(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &view.frame, sizeof(view.frame)));
     return view;
 }
 
-static std::vector<uint8_t> capture(HWND window, DWORD pid, int width, int height, UINT dpi, JsonObject output) {
-    const auto before = measure(window, pid, width, height, dpi);
+static std::vector<uint8_t> capture(HWND window, DWORD pid, int width, int height, UINT dpi,
+                                    bool fullscreenWindow, JsonObject output) {
+    const auto before = measure(window, pid, width, height, dpi, fullscreenWindow);
     auto factory = get_activation_factory<GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
     GraphicsCaptureItem item{nullptr};
     check_hresult(factory->CreateForWindow(window, guid_of<GraphicsCaptureItem>(), put_abi(item)));
@@ -112,7 +121,7 @@ static std::vector<uint8_t> capture(HWND window, DWORD pid, int width, int heigh
         memcpy(pixels.data() + size_t(row) * width * 4, static_cast<uint8_t*>(mapped.pData) + size_t(row) * mapped.RowPitch,
             size_t(width) * 4);
     context->Unmap(staging.get(), 0);
-    const auto after = measure(window, pid, width, height, dpi);
+    const auto after = measure(window, pid, width, height, dpi, fullscreenWindow);
     if (!EqualRect(&before.frame, &after.frame) || before.client.x != after.client.x || before.client.y != after.client.y)
         throw hresult_error(E_ABORT);
     frame.Close();
@@ -169,19 +178,21 @@ static void recognize(const std::vector<uint8_t>& pixels, int width, int height,
 int wmain(int argc, wchar_t** argv) {
     // The host owns the lifetime, verifies the game image and passes the tracked HWND.
     // Output is one UTF-8 JSON line followed by optional packed, unchanged client BGRA.
-    if (argc != 7) return 2;
+    if (argc != 8) return 2;
     const auto window = reinterpret_cast<HWND>(_wcstoui64(argv[1], nullptr, 10));
     const auto pid = wcstoul(argv[2], nullptr, 10);
     const auto width = _wtoi(argv[3]), height = _wtoi(argv[4]);
     const auto dpi = wcstoul(argv[5], nullptr, 10);
-    const bool retain = wcscmp(argv[6], L"pixels") == 0;
-    if (!((width == 1280 && height == 720) || (width == 1920 && height == 1080))) return 2;
+    const bool fullscreenWindow = wcscmp(argv[6], L"fullscreen-window") == 0;
+    if (!fullscreenWindow && wcscmp(argv[6], L"windowed") != 0) return 2;
+    const bool retain = wcscmp(argv[7], L"pixels") == 0;
+    if (!((!fullscreenWindow && width == 1280 && height == 720) || (width == 1920 && height == 1080))) return 2;
     try {
         init_apartment(apartment_type::multi_threaded);
         check_bool(SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2));
         if (!GraphicsCaptureSession::IsSupported()) throw hresult_not_implemented();
         JsonObject output;
-        auto pixels = capture(window, pid, width, height, dpi, output);
+        auto pixels = capture(window, pid, width, height, dpi, fullscreenWindow, output);
         try {
             recognize(pixels, width, height, output);
         } catch (const hresult_error& error) {

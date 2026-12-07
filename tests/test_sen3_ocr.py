@@ -110,6 +110,17 @@ class LifecycleTests(unittest.TestCase):
         self.complete()
         self.assertEqual(self.events[-1]["reason"], "frame-after-viewport-change")
 
+    def test_lookup_accepts_1080p_fullscreen_window_and_rejects_unsafe_layouts(self):
+        fullscreen = {**self.view, "State": "fullscreen-window", "Width": 1920, "Height": 1080}
+        self.viewport.add(fullscreen)
+        self.assertIsNotNone(self.ocr.current_view())
+        self.job()
+        self.complete()
+        self.assertEqual(self.events[-1]["disposition"], "published")
+        for changes in ({"State": "background"}, {"full_client": False}, {"Width": 1280, "Height": 720}):
+            self.viewport.add({**fullscreen, **changes})
+            self.assertIsNone(self.ocr.current_view())
+
     def test_shift_starts_while_native_is_still_pending_and_unbound_work_is_withheld(self):
         self.ocr.worker = lambda job: ({"compositor_ns": str(job.started)}, [], b"")
         self.ocr.poll()
@@ -245,7 +256,7 @@ class ImageTests(unittest.TestCase):
 
     def test_compositor_clock_can_lead_dequeue_but_cannot_precede_the_request(self):
         now = perf_counter_ns()
-        view = dict(hwnd="123", pid=123, Width=1280, Height=720, Dpi=96)
+        view = dict(hwnd="123", pid=123, Width=1280, Height=720, Dpi=96, state="windowed")
         job = Job(1, 1, view, now - 100_000_000, 1, "fallback", False, True, "北海道", [0, 1, 2])
         frame = dict(dequeued_ns=str(now - 20_000_000), compositor_ns=str(now - 16_000_000),
                      angle=0, lines=[glyphs("北海道", 1, 1)])

@@ -20,38 +20,50 @@ if (process.versions.electron) {
       [lookupBefore.textContent, lookupTarget.textContent];
     `);
     assert.deepEqual(projected, ['𠮷', '文次']);
-    const tokens = [0xF18943, 0x353807];
+    const tokens = [0xF18943, 0x353807, 0xE70735];
     let scene = 0;
     const send = () => {
+      const width = scene === 1 ? 1920 : 1280;
+      const height = scene === 1 ? 1080 : 720;
+      window.setContentSize(width, height);
       contents.startPainting();
       contents.send('scene', {
-        width: 1280, height: 720, token: tokens[scene], boundaries: true, indices: false,
-        status: scene === 0 ? null : ['Session fixture', 'Backend unavailable', 'Overlay waiting',
+        width, height, token: tokens[scene], boundaries: true, indices: false,
+        status: scene !== 2 ? null : ['Session fixture', 'Backend unavailable', 'Overlay waiting',
           'Native visibility unverified', 'Backend detail repeated lines'],
         cells: scene === 0 ? [{ index: 0, x: 80, y: 80, width: 20, height: 20 }] : [],
-        selection: scene === 0 ? { id: 1, text: '𠮷文\n次',
-          box: { index: 3, x: 120, y: 120, width: 20, height: 20 } } : null,
+        notice: scene === 1 ? { expires: 2500 } : null,
+        selection: scene !== 2 ? { id: scene + 1, text: '𠮷文\n次',
+          box: { index: 3, x: scene === 1 ? 1870 : 120, y: scene === 1 ? 1030 : 120,
+            width: 20, height: 20 } } : null,
       });
     };
     contents.on('paint', (_event, _dirty, image) => {
       const marker = image.crop({ x: 0, y: 0, width: 1, height: 1 }).toBitmap({ scaleFactor: 1 });
       if (marker.length !== 4 || marker.readUInt32LE(0) !== 0xFF000000 + tokens[scene]) return;
-      const bitmap = image.crop({ x: 0, y: 0, width: 1280, height: 720 }).toBitmap({ scaleFactor: 1 });
+      const { width, height } = image.getSize(1);
+      assert.deepEqual({ width, height }, scene === 1 ? { width: 1920, height: 1080 } : { width: 1280, height: 720 });
+      const bitmap = image.toBitmap({ scaleFactor: 1 });
       assert.equal(bitmap.readUInt32LE(0), marker.readUInt32LE(0));
-      assert.deepEqual(image.getSize(1), { width: 1920, height: 1080 });
       assert.deepEqual(image.getScaleFactors(), [1]);
-      assert.equal(bitmap.length, 1280 * 720 * 4);
-      assert.equal(bitmap.readUInt32LE(4 * (90 * 1280 + 90)), 0);
-      assert.equal(Boolean(bitmap.readUInt32LE(4 * (90 * 1280 + 80))), scene === 0);
-      assert.equal(Boolean(bitmap.readUInt32LE(4 * (130 * 1280 + 120))), scene === 0);
-      assert.equal(Boolean(bitmap.readUInt32LE(4 * (709 * 1280 + 10))), scene === 1);
+      assert.equal(bitmap.length, width * height * 4);
+      const pixel = (x, y) => bitmap.readUInt32LE(4 * (y * width + x));
+      assert.equal(pixel(90, 90), 0);
+      assert.equal(Boolean(pixel(80, 90)), scene === 0);
+      assert.equal(Boolean(pixel(120, 130)), scene === 0);
+      assert.equal(Boolean(pixel(10, 709)), scene === 2);
+      if (scene === 1) {
+        assert.ok(pixel(1870, 1040));
+        assert.ok(pixel(1900, 20));
+        assert.equal(pixel(1880, 1040), 0);
+      }
       contents.stopPainting();
       scene++;
       if (scene < tokens.length) {
         setImmediate(send);
       } else {
         clearTimeout(timeout);
-        console.log('Electron produced a 1× 1920×1080 bitmap with a transparent 720p outline and cleared it.');
+        console.log('Electron rendered 1× 720p → 1080p → 720p scenes, including the edge selection and notice.');
         app.exit(0);
       }
     });

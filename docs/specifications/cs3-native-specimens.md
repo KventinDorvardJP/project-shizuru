@@ -53,11 +53,13 @@ At most one Frida packet awaits acknowledgment, with four pending records in the
 
 | Environment variable | Default | Accepted range |
 | --- | ---: | --- |
-| `SHIZURU_SPECIMEN_FILES` | 24 | 1–256 |
-| `SHIZURU_SPECIMEN_MIB` | 16, or 64 with OCR | 1–256 MiB |
+| `SHIZURU_SPECIMEN_FILES` | 24 | 1–1024 |
+| `SHIZURU_SPECIMEN_MIB` | 16, or 64 with OCR | 1–8192 MiB |
 | `SHIZURU_SPECIMEN_CONTROLS` | 4, capped by the file limit | 0 through the file limit |
 
 The writer applies the limits to its completed gzip files when saving. It prefers pruning older successful comparisons before failures. A new comparison can be skipped to preserve failures. Atomic updates require temporary space up to the size of one new packet in addition to the installed files. A subsequent write removes any owned temporary file left by an interrupted writer. Keep private specimens outside version control.
+
+For ordinary 1080p gameplay collection, set the limits to 512 specimens, 4096 MiB and 16 controls. The directory inventory counts sidecar bytes with the matching metadata in one pass. These limits change retention on disk. The packet, queue, raw pixel cache and OCR work bounds stay fixed. Shutdown totals include writer save count, total time and maximum time in nanoseconds. [Gameplay command](../../README.md#1080p-fullscreen-gameplay)
 
 ## Validation on December 7, 2026
 

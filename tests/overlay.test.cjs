@@ -41,20 +41,62 @@ test('physical 720p and 1080p mapping retains fractional widths, with desktop or
     { index: 13, x: 540, y: 75, width: 32.375, height: 42 });
 });
 
-test('known-size, framed and operator-confirmed full-client geometry are all required', () => {
+test('admission requires a supported framed or monitor-filling physical client and operator confirmation', () => {
   assert.equal(viewportStatus(layout, false), 'full-client viewport unconfirmed');
   assert.equal(viewportStatus({ ...layout, Width: 1600, Height: 900 }, true), 'unsupported client size');
   assert.equal(viewportStatus({ ...layout, Width: 1280, Height: 800 }, true), 'unsupported client size');
   const state = started();
   sampled(state);
-  state.viewport({ ...layout, epoch: 4, State: 'windowed-mode-required' });
+  state.viewport({ ...layout, epoch: 4, State: 'unsupported-unframed-window' });
   assert.equal(state.scene(), null);
   state.viewport({ ...layout, epoch: 5, State: 'geometry-unavailable' });
   assert.equal(state.scene(), null);
   state.viewport({ ...layout, epoch: 6, epoch_ns: '200', Width: 1280, Height: 800 });
   sampled(state, 2, '205');
+  assert.equal(state.scene(), null);
+  assert.equal(state.presentation(), 'unsupported client size');
+  state.viewport({ ...layout, epoch: 7, State: 'fullscreen-window' });
+  assert.equal(state.scene(), null);
+  state.viewport({ ...layout, epoch: 8, epoch_ns: '210', State: 'fullscreen-window', Width: 1920, Height: 1080 });
   assert.deepEqual(state.scene().cells, []);
-  assert.match(state.scene().status[2], /unsupported client size/);
+  sampled(state, 3, '215');
+  assert.equal(state.scene().cells[0].width, 32.375);
+});
+
+test('gameplay reports a current native failure once alongside OCR lookup and retires it on viewport change', () => {
+  const state = started({ gameplay: true, status: false, boundaries: false, lookup: true });
+  const send = (fields, now) => state.backend({ type: 'position-native', session_id: 'a', page_id: 1,
+    position_source: 'native-qualified', ...fields }, now);
+  event(state, 1, { state: 'pending', received_ns: '101' });
+  assert.equal(state.scene(null, 10), null);
+  send({ state: 'unavailable', detail: 'bound textbox changed during sampling' }, 20);
+  send({ state: 'unavailable', viewport_epoch: 2 }, 20);
+  assert.equal(state.scene(null, 20), null);
+  event(state, 1, { state: 'sampled', position_source: 'ocr', viewport_epoch: 3, position_revision: 1,
+    dismissal_bound: true, lookup_text: '文'.repeat(14), cells: [cell] });
+  const selection = { id: 1, box: state.lookupPage().cells[0] };
+  send({ state: 'unavailable', detail: 'unsupported controls' }, 100);
+  const shown = state.scene(selection, 150);
+  assert.equal(shown.selection, selection);
+  assert.ok(shown.notice);
+  assert.equal(shown.status, null);
+  assert.deepEqual(shown.cells, []);
+  const noticeOnly = state.scene(null, 150);
+  event(state, 1, { state: 'sampled', position_source: 'ocr', viewport_epoch: 3, position_revision: 2,
+    dismissal_bound: true, lookup_text: '文'.repeat(14), cells: [{ ...cell, left: 570 }] });
+  assert.equal(state.scene(null, 200).key, noticeOnly.key);
+  send({ state: 'unavailable' }, 2500);
+  assert.equal(state.scene(selection, 2601).notice, null);
+  assert.equal(state.scene(null, 2601), null);
+  state.viewport({ ...layout, State: 'background', epoch: 4, epoch_ns: '200' });
+  state.viewport({ ...layout, epoch: 5, epoch_ns: '210' });
+  send({ state: 'unavailable' }, 2700);
+  assert.equal(state.scene(selection, 2701), null);
+  event(state, 2, { state: 'pending', received_ns: '211' });
+  event(state, 2, { state: 'unavailable', detail: 'unsupported controls' });
+  assert.ok(state.scene().notice);
+  event(state, 2, { state: 'invalidated', reason: 'native-close' });
+  assert.equal(state.scene(), null);
 });
 
 test('native close and reset permanently retire the matching page and reject delayed results', () => {

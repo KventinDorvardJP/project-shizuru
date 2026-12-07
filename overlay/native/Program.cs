@@ -41,8 +41,7 @@ internal static class Program
                     case 1:
                         window.Invoke(() => tracker.SetTarget(checked((uint)argument), width));
                         break;
-                    case 2 when width is > 0 and <= 1920 && height is > 0 and <= 1080:
-                    case 4 when width == 1280 && height == 720:
+                    case 2 or 4 when Tracker.IsSupportedSize(width, height):
                         var pixels = new byte[width * height * 4];
                         stream.ReadExactly(pixels);
                         window.Invoke(() => tracker.Present(argument, width, height, pixels, command == 4));
@@ -153,11 +152,20 @@ internal sealed class Tracker : IDisposable
     {
         var foreground = Win32.GetForegroundWindow();
         if (!BelongsToTarget(target) || !Win32.IsWindowVisible(target)) target = IntPtr.Zero;
-        if (target == IntPtr.Zero && BelongsToTarget(foreground) && Win32.GetWindow(foreground, 4) == IntPtr.Zero
-            && (Win32.GetWindowLong(foreground, -16) & 0x00C00000) == 0x00C00000)
-            target = foreground;
+        if (target != foreground && BelongsToTarget(foreground) && Win32.GetWindow(foreground, 4) == IntPtr.Zero
+            && Win32.IsWindowVisible(foreground))
+        {
+            var candidate = MeasureClient(foreground);
+            if (candidate.State == "fullscreen-window" ||
+                (candidate.State == "windowed" && IsSupportedSize(candidate.Width, candidate.Height)) ||
+                (target == IntPtr.Zero && HasCaption(foreground)))
+                target = foreground;
+        }
 
-        var snapshot = Measure(foreground);
+        var snapshot = target == IntPtr.Zero ? new Snapshot(target, "no-target", 0, 0, 0, 0, 0)
+            : Win32.IsIconic(target) ? new(target, "minimized", 0, 0, 0, 0, 0)
+            : target != foreground ? new(target, "background", 0, 0, 0, 0, 0)
+            : MeasureClient(target);
         if (last is null || forceEpoch || last.Value.Layout != snapshot.Layout)
         {
             SetLookupGate(0, 0);
@@ -192,28 +200,33 @@ internal sealed class Tracker : IDisposable
         return owner == pid;
     }
 
-    private Snapshot Measure(IntPtr foreground)
-    {
-        if (target == IntPtr.Zero) return new(target, "no-target", 0, 0, 0, 0, 0);
-        if (Win32.IsIconic(target)) return new(target, "minimized", 0, 0, 0, 0, 0);
-        if (target != foreground || !Win32.IsWindowVisible(target))
-            return new(target, "background", 0, 0, 0, 0, 0);
+    public static bool IsSupportedSize(int width, int height) =>
+        (width, height) is (1280, 720) or (1920, 1080);
 
+    private static bool HasCaption(IntPtr handle) =>
+        (Win32.GetWindowLong(handle, -16) & 0x00C00000) == 0x00C00000;
+
+    private static Snapshot MeasureClient(IntPtr handle)
+    {
         var origin = new Point();
-        if (!Win32.GetClientRect(target, out var bounds) || !Win32.ClientToScreen(target, ref origin))
-            return new(target, "geometry-unavailable", 0, 0, 0, 0, 0);
-        var dpi = Win32.GetDpiForWindow(target);
+        if (!Win32.GetClientRect(handle, out var bounds) || !Win32.ClientToScreen(handle, ref origin))
+            return new(handle, "geometry-unavailable", 0, 0, 0, 0, 0);
+        var dpi = Win32.GetDpiForWindow(handle);
         var width = bounds.Right;
         var height = bounds.Bottom;
         var desktop = new Win32.Rect(origin.X, origin.Y, origin.X + width, origin.Y + height);
         var monitor = Win32.MonitorFromRect(ref desktop, 0);
         var monitorInfo = new Win32.MonitorInfo { Size = System.Runtime.InteropServices.Marshal.SizeOf<Win32.MonitorInfo>() };
-        var framed = (Win32.GetWindowLong(target, -16) & 0x00C00000) == 0x00C00000;
-        var state = !framed ? "windowed-mode-required"
-            : dpi == 0 || width <= 0 || height <= 0 || monitor == IntPtr.Zero ||
-              !Win32.GetMonitorInfo(monitor, ref monitorInfo) || !monitorInfo.Monitor.Contains(desktop)
-                ? "geometry-unavailable" : "windowed";
-        return new(target, state, origin.X, origin.Y, width, height, dpi, monitor);
+        var state = "geometry-unavailable";
+        if (dpi != 0 && width > 0 && height > 0 && monitor != IntPtr.Zero &&
+            Win32.GetMonitorInfo(monitor, ref monitorInfo) && monitorInfo.Monitor.Contains(desktop))
+        {
+            // This describes window geometry. It does not identify the swap chain's presentation mode.
+            state = HasCaption(handle) ? "windowed"
+                : (width, height) is (1920, 1080) && desktop.Contains(monitorInfo.Monitor) ? "fullscreen-window"
+                : "unsupported-unframed-window";
+        }
+        return new(handle, state, origin.X, origin.Y, width, height, dpi, monitor);
     }
 
     public void SetLookupGate(int gate, int gateEpoch)
@@ -270,7 +283,8 @@ internal sealed class Tracker : IDisposable
     public void Present(int identity, int width, int height, byte[] pixels, bool lookup)
     {
         var snapshot = Refresh();
-        if (snapshot.State != "windowed" || width > snapshot.Width || height > snapshot.Height)
+        if (snapshot.State is not ("windowed" or "fullscreen-window") ||
+            width != snapshot.Width || height != snapshot.Height)
             return;
         if (lookup ? lookupGate == 0 || identity != lookupGate || !KeyDown(0x10) : identity != epoch) return;
         window.Present(new Point(snapshot.X, snapshot.Y), new Point(width, height), pixels);

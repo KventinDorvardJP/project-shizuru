@@ -298,6 +298,8 @@ The preferred method for each game should be determined by reliability and pract
 
 CS3 uses opt-in local Japanese Windows OCR with Windows Graphics Capture when qualified native geometry is unavailable. The CS3 adapter binds the prepared dialogue occurrence to its textbox. Pixels supply candidate positions for its native lookup projection. Qualified native cells take priority. [Issue #13](https://github.com/KventinDorvardJP/project-shizuru/issues/13) · [Positioning contract](docs/specifications/cs3-positioning-contract.md)
 
+CS3's 1080p fullscreen workflow uses the game's native borderless mode with the existing desktop layered presenter. The physical client determines both Electron's offscreen viewport and the prepared bitmap, so the renderer, OCR crop, selection and popup use the same bounds. [Issue #14](https://github.com/KventinDorvardJP/project-shizuru/issues/14) · [Gameplay setup](README.md#1080p-fullscreen-gameplay)
+
 ### 7.4. Coordinate representation
 
 Status: Undecided

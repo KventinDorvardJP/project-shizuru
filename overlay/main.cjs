@@ -15,15 +15,15 @@ const { LookupState } = require('./lookup-state.cjs');
 const root = resolve(__dirname, '..');
 const python = join(root, '.venv', 'Scripts', 'python.exe');
 const presenter = join(__dirname, 'native', 'bin', 'Release', 'net10.0-windows', 'Presenter.exe');
-const args = new Set(process.argv.slice(2));
 const controlPipe = process.argv.slice(2).find(arg => arg.startsWith('--control-pipe='))?.slice(15);
 const values = parseOptions(process.argv.slice(2).filter(arg => !arg.startsWith('--control-pipe=')));
 const { log: logMode } = values;
 const state = new OverlayState({
-  fullClient: args.has('--full-client'),
-  boundaries: !args.has('--no-boundaries'),
-  indices: args.has('--indices'),
-  status: !args.has('--no-status'),
+  fullClient: Boolean(values['full-client']),
+  gameplay: Boolean(values.gameplay),
+  boundaries: !values.gameplay && !values['no-boundaries'],
+  indices: Boolean(values.indices),
+  status: !values.gameplay && !values['no-status'],
   ...(values.yomitan ? { lookup: true } : {}),
 });
 const lookup = new LookupState();
@@ -33,6 +33,7 @@ app.setPath('userData', profile);
 configureSurface();
 
 let surface;
+let surfaceWidth;
 let backendChild;
 let tracker;
 let stopping = false;
@@ -46,6 +47,7 @@ let missedFrame = false;
 let scrollPopup;
 let lookupBlocked;
 let paintTimeout;
+let noticeTimeout;
 let lastViewport;
 let lastSuppression;
 let log;
@@ -53,6 +55,8 @@ let viewportWriting = false;
 let viewportPending;
 let ocrHeld = false;
 let ocrGesture = 0;
+const frameTiming = { scenes_painted: 0, bitmaps_sent: 0, bytes_sent: 0,
+  first_bitmap_total_ms: 0, first_bitmap_max_ms: 0, pipe_total_ms: 0, pipe_max_ms: 0 };
 
 function sendViewport(snapshot) {
   if ((!values.specimens && !values.ocr) || stopping) return;
@@ -133,6 +137,7 @@ function update() {
   sceneKey = next?.key;
   conceal();
   clearTimeout(paintTimeout);
+  clearTimeout(noticeTimeout);
   waitingForFrame = Boolean(next);
   if (!selection && scene?.selection) {
     surface.webContents.send('dismiss-lookup');
@@ -144,8 +149,13 @@ function update() {
     return;
   }
   token = token % 0xFFFFFF + 1;
-  scene = { ...next, token, lookupGate: lookup.gate };
+  scene = { ...next, token, lookupGate: lookup.gate, requestedAt: performance.now() };
+  if (next.notice) noticeTimeout = setTimeout(update, Math.max(1, Math.ceil(next.notice.expires - performance.now()) + 1));
   if (selection) overlayMessage(`Lookup page ${state.page.page_id} cell ${selection.box.index}, request ${selection.id}.`);
+  if (surfaceWidth !== next.width) {
+    surface.setContentSize(next.width, next.height);
+    surfaceWidth = next.width;
+  }
   surface.webContents.startPainting();
   surface.webContents.send('scene', scene);
   paintTimeout = setTimeout(() => fail(new Error('No current 1× overlay bitmap arrived.')), 4000);
@@ -157,10 +167,12 @@ function paint(_event, _dirty, image) {
     missedFrame = true;
     return;
   }
+  const marker = image.crop({ x: 0, y: 0, width: 1, height: 1 }).toBitmap({ scaleFactor: 1 });
+  if (marker.length !== 4 || marker.readUInt32LE(0) !== (0xFF000000 + scene.token)) return;
   const size = image.getSize(1);
   const scales = image.getScaleFactors();
   const { width, height, epoch } = scene;
-  if (size.width < width || size.height < height || !scales.includes(1)) {
+  if (size.width !== width || size.height !== height || !scales.includes(1)) {
     const identity = `session ${state.session.session_id} page ${state.page?.page_id ?? '—'}`;
     overlayMessage(`Overlay suppressed (${identity}): compositor supplied ${size.width}×${size.height} at ${scales}× for ${width}×${height}.`);
     log?.suppression(state.session.session_id, state.page?.page_id, 'unsuitable compositor bitmap');
@@ -173,14 +185,19 @@ function paint(_event, _dirty, image) {
     }
     return;
   }
-  const marker = image.crop({ x: 0, y: 0, width: 1, height: 1 }).toBitmap({ scaleFactor: 1 });
-  if (marker.length !== 4 || marker.readUInt32LE(0) !== (0xFF000000 + scene.token)) return;
-  const bitmap = image.crop({ x: 0, y: 0, width, height }).toBitmap({ scaleFactor: 1 });
+  const bitmap = image.toBitmap({ scaleFactor: 1 });
   if (bitmap.length !== width * height * 4) {
     fail(new Error('Unexpected byte count in the overlay bitmap.'));
     return;
   }
   bitmap.fill(0, 0, 4);
+  const sentAt = performance.now();
+  if (waitingForFrame) {
+    const elapsed = sentAt - scene.requestedAt;
+    frameTiming.scenes_painted++;
+    frameTiming.first_bitmap_total_ms += elapsed;
+    frameTiming.first_bitmap_max_ms = Math.max(frameTiming.first_bitmap_max_ms, elapsed);
+  }
   waitingForFrame = false;
   writingFrame = true;
   clearQueued = false;
@@ -189,7 +206,15 @@ function paint(_event, _dirty, image) {
   command(scene.selection ? 4 : 2, scene.selection ? scene.lookupGate : epoch, width, height);
   tracker.stdin.write(bitmap, error => {
     writingFrame = false;
-    if (error) fail(error);
+    if (error) {
+      fail(error);
+    } else {
+      const elapsed = performance.now() - sentAt;
+      frameTiming.bitmaps_sent++;
+      frameTiming.bytes_sent += bitmap.length;
+      frameTiming.pipe_total_ms += elapsed;
+      frameTiming.pipe_max_ms = Math.max(frameTiming.pipe_max_ms, elapsed);
+    }
     if (!stopping && (waitingForFrame || (missedFrame && scene?.selection))) surface.webContents.invalidate();
     missedFrame = false;
   });
@@ -204,6 +229,7 @@ async function stop(code) {
   }
   state.end();
   clearTimeout(paintTimeout);
+  clearTimeout(noticeTimeout);
   // Closing either child pipe is also sufficient if the Electron process is killed.
   await Promise.all([tracker, backendChild].filter(Boolean).map(child => new Promise(done => {
     // In logging modes an exited child can still have buffered stdout/stderr.
@@ -240,6 +266,7 @@ async function stop(code) {
     }
     if (child.exitCode === null && child.signalCode === null) child.stdin.end();
   })));
+  log?.record('presentation-timing', frameTiming);
   log?.finish(code);
   surface?.destroy();
   app.exit(code);
@@ -268,7 +295,7 @@ async function start() {
       if (!show && !dictionaries.length) throw new Error('Import and enable a Japanese dictionary with --yomitan-settings.');
     } catch (error) {
       if (show) throw error;
-      overlayMessage(`Lookup unavailable. ${error.message} Continuing with diagnostics.`);
+      overlayMessage(`Lookup unavailable. ${error.message} Continuing with dialogue capture.`);
       state.options.lookup = false;
       runtime = undefined;
     }
@@ -317,7 +344,7 @@ async function start() {
     if (state.view?.epoch !== snapshot.epoch) ocrHeld = false;
     state.viewport(snapshot);
     if (state.view === snapshot) sendViewport(snapshot);
-    const viewport = viewportStatus(state.view, state.options.fullClient, state.options.lookup);
+    const viewport = viewportStatus(state.view, state.options.fullClient);
     if (viewport !== lastViewport) {
       overlayMessage(`Overlay viewport: ${viewport}.`);
       lastViewport = viewport;
@@ -347,6 +374,10 @@ async function start() {
       const { type, ...detail } = event;
       log?.record(type, detail);
       console.error(JSON.stringify(event));
+      if (event.type === 'position-native') {
+        state.backend(event);
+        update();
+      }
       return;
     }
     if (log) {

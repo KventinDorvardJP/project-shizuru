@@ -8,11 +8,12 @@ function launch() {
   const values = parseOptions(process.argv.slice(2));
   if (values.help) {
     console.log('npm --prefix overlay start -- --full-client [--indices] [--no-status] [--no-boundaries] [--log | --log=failed]');
-    console.log('--full-client confirms the game uses an unletterboxed windowed viewport.');
+    console.log('--full-client confirms the game fills its physical client without letterboxing.');
+    console.log('--gameplay shows only active lookup and brief native positioning failure notices.');
     console.log('--shadow-native reports the additional native mapper in diagnostic output.');
     console.log('--specimens collects bounded private CS3 native positioning specimens.');
     console.log('--ocr enables local Japanese OCR for lookup or specimen collection.');
-    console.log('--full-client --yomitan enables the experimental 1280×720 lookup.');
+    console.log('--full-client --yomitan enables lookup at 1280×720 or 1920×1080.');
     console.log('--yomitan-settings [--import-dictionary <local zip>] opens the isolated Yomitan profile.');
     return;
   }

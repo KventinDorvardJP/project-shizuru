@@ -12,11 +12,15 @@ Issue #11 introduces a position result that can change while the captured dialog
 
 Qualified cells use native 1920 × 1080 coordinates and captured scalar indices. The presenter projects them into the supported client viewport. Dismissal binding and the existing viewport gates still govern presentation eligibility. Positive visibility remains unverified.
 
+Supported physical clients are framed 1280 × 720 and 1920 × 1080 inside one monitor, plus an unframed 1920 × 1080 client exactly covering a monitor in CS3's native borderless mode. `fullscreen-window` describes measured geometry. The game setting and live desktop presentation establish whether the mode is borderless. An HWND, size and style alone cannot establish a swap chain's mode. The monitor, physical size, DPI, foreground state, HWND and framed/fullscreen classification participate in viewport retirement.
+
 ## Lookup projection
 
 `lookup_text` contains the captured text with confirmed invisible command spans removed. An optional `lookup_indices` array maps each projected scalar index back to its captured scalar index. An absent array means the identity mapping. Authored newlines remain in both index spaces and are flattened in the Yomitan DOM adapter for scanning across rows. The adapter converts the selected projected scalar to UTF-16 at the DOM boundary, so supplementary characters retain their correct offsets.
 
 Cells and indices displayed by the overlay retain the captured scalar index. Keyboard selection traverses eligible cells in capture order and supplies a projected index to the DOM when required. On a revision change, the main process clears the current selection, advances the input gate, and invalidates popup request IDs. The native presenter checks the gate on incoming lookup frames, and the Electron renderer uses its scene marker to exclude older bitmaps.
+
+Electron matches its CSS viewport and 1× offscreen bitmap to the admitted client before drawing a scene. Yomitan's popup placement therefore uses the same client bounds as the native presenter. In gameplay mode a current native failure can add one 2.5-second notice to that same scene independently of the active positioning revision. OCR can publish or keep cells through a native failure. Occurrence retirement or a viewport transition clears the notice as well as lookup.
 
 ## OCR fallback
 

@@ -142,7 +142,7 @@ npm.cmd --prefix overlay run build:native
 npm.cmd --prefix overlay start -- --full-client --indices
 ```
 
-Use the qualified Japanese Steam game in framed windowed mode with a 1280 × 720 or 1920 × 1080 **client** fully inside one monitor. Pass `--full-client` only if the game content fills that client without bars. Win32 can measure the client rectangle, while the internal viewport is still unverified. The overlay waits for a fresh captured page after the game window is detected. Keep other capture frontends closed during the check so Shizuru owns the capture session.
+Use the qualified Japanese Steam game with a framed 1280 × 720 or 1920 × 1080 **client** fully inside one monitor, or use the native 1920 × 1080 Fullscreen mode described below. Pass `--full-client` if the game content fills that client without bars. Win32 measures the client rectangle. The overlay waits for a fresh captured page after the game window is detected. Keep other capture frontends closed during the check so Shizuru owns the capture session.
 
 Cyan outlines and a compact status panel are on by default. `--indices` adds zero-based decoded code-point indices. `--no-status` and `--no-boundaries` turn off their respective displays. Dialogue still prints in the terminal. The panel shows the backend outcome, visits and dismissal binding for each session and page. Terminal `active-page` JSON includes `detail` or `reason` when supplied. An omitted `visits` or `dismissal_bound` field means the backend did not report it. A visit count of zero is explicit. Console-only capture still writes dialogue to stdout. The overlay logs presentation suppression separately and labels native visibility as unverified.
 
@@ -160,7 +160,7 @@ For a voiced example, replay the Hamel cutscene and fully reveal and hold the tw
 
 For the verified trailing empty row, replay Lecter’s April 23 camp conversation and hold Rean’s first reply fully revealed. Expect 11 bound cells at indices 0–10 and an unmarked trailing newline at index 11. The terminal reports `trailing_empty_line` and retains the newline in capture. This path requires an exact-start `#k` page with a single nonempty authored row and the binary ending `01 02`. [Replay steps and measurements](docs/investigations/cs3-authored-empty-lines.md#production-overlay-checkpoint-d2)
 
-Move the game window within the same monitor and check alignment again. After Alt+Tab, minimize/restore, a monitor or DPI change, or a client size change, open a fresh page to resume outlines. Try both supported sizes where the desktop fits the framed window. An unconfirmed full-client setting, unsupported size, off-monitor region, borderless or exclusive presentation suppresses outlines. The viewport reason appears in the panel when safe to present it, or in the terminal. Press Ctrl+C in the terminal to shut down. Game exit clears the display and capture waits for the game to restart.
+Move the game window within the same monitor and check alignment again. After Alt+Tab, minimize/restore, a monitor or DPI change, or a change of client size or window mode, open a fresh page to resume outlines. An unconfirmed full-client setting, unsupported size or client outside one monitor suppresses outlines. The terminal reports the viewport reason. Press Ctrl+C in the terminal to shut down. Game exit clears the display and capture waits for the game to restart.
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
@@ -172,9 +172,9 @@ The renderer fixture runs Electron in the interactive Windows session and keeps 
 
 See [overlay validation and limitations](STATUS.md#live-diagnostic-overlay-issue-6) and [code provenance](licenses/overlay-provenance.md).
 
-### Experimental in-game Yomitan lookup
+### In-game Yomitan lookup
 
-Use the overlay setup above with the qualified Japanese Steam build in a framed, unletterboxed 1280 × 720 client. Shizuru loads the existing, Electron-compatible **Yomitan for GSM Overlay 26.10.12.0** from the sibling Rewrite Reader checkout at `../rewrite-reader/.local/gsm/GSM_Overlay/yomitan`. The tested GameSentenceMiner revision is `bb62e5b799ce0b02662d3b92964bc6d784916945`. Set the `SHIZURU_YOMITAN_DIR` environment variable for a different local location of that bundle. [Pinned bundle and license](https://github.com/bpwhelan/GameSentenceMiner/tree/bb62e5b799ce0b02662d3b92964bc6d784916945/GSM_Overlay/yomitan)
+Use the overlay setup above with either supported client size. Shizuru loads the existing, Electron-compatible **Yomitan for GSM Overlay 26.10.12.0** from the sibling Rewrite Reader checkout at `../rewrite-reader/.local/gsm/GSM_Overlay/yomitan`. The tested GameSentenceMiner revision is `bb62e5b799ce0b02662d3b92964bc6d784916945`. Set the `SHIZURU_YOMITAN_DIR` environment variable for a different local location of that bundle. [Pinned bundle and license](https://github.com/bpwhelan/GameSentenceMiner/tree/bb62e5b799ce0b02662d3b92964bc6d784916945/GSM_Overlay/yomitan)
 
 Open isolated settings and import and enable a local Japanese Yomitan dictionary. The `--import-dictionary` option loads an existing ZIP into an empty Shizuru profile. JMdict English is the trial dictionary.
 
@@ -203,11 +203,28 @@ npm.cmd --prefix overlay run build:ocr
 npm.cmd --prefix overlay start -- --full-client --yomitan --ocr
 ```
 
-Use the same framed, unletterboxed 1280 × 720 client as the native lookup trial. Open fresh dialogue and hold **Shift** on a revealed page. Shizuru can scan the game window while native sampling is pending, and a later qualified native result takes priority. **Left/Right** steps through the localized native characters in reading order. Gaps can remain where OCR cannot reliably identify individual characters. Character selection and JMdict use the captured Japanese. Release **Shift** to dismiss the popup. After focus or viewport changes, start a fresh page.
+Open fresh dialogue in a supported client and hold **Shift** on a revealed page. Shizuru can scan the game window while native sampling is pending, and a later qualified native result takes priority. **Left/Right** steps through the localized native characters in reading order. Gaps can remain where OCR cannot reliably identify individual characters. Character selection and JMdict use the captured Japanese. Release **Shift** to dismiss the popup. After focus or viewport changes, start a fresh page.
 
-Add `--specimens` to capture private evidence automatically, including early or unsuccessful recognition and a few native controls. For diagnostics without Yomitan, use `--full-client --ocr --specimens`. That mode also permits a 1920 × 1080 client. Windows Graphics Capture reads the tracked game window and Windows OCR runs locally. Independent capture and qualified native lookup continue if the OCR helper or Japanese capability is unavailable. [Implementation and live evidence](docs/investigations/cs3-ocr-fallback-validation.md)
+Add `--specimens` to capture private evidence automatically, including early or unsuccessful recognition and a few native controls. For diagnostics without Yomitan, use `--full-client --ocr --specimens`. Windows Graphics Capture reads the tracked game window and Windows OCR runs locally. Independent capture and qualified native lookup continue if the OCR helper or Japanese capability is unavailable. [Implementation and live evidence](docs/investigations/cs3-ocr-fallback-validation.md)
 
 If the OCR positions are still missing or incomplete after the page reveals, release **Shift** and press it again for one fresh scan on that page.
+
+### 1080p fullscreen gameplay
+
+Set the CS3 launcher to **Fullscreen**, with a 1920 × 1080 resolution on a 1920 × 1080 display. This launcher option saves `BORDERLESS`. Shizuru presents a separate Windows desktop overlay and requires a desktop-composited game window. True exclusive fullscreen falls outside the supported setup.
+
+After building both Windows components and setting up Yomitan and Japanese OCR, launch from the repository root:
+
+```powershell
+$env:SHIZURU_SPECIMEN_FILES = '512'
+$env:SHIZURU_SPECIMEN_MIB = '4096'
+$env:SHIZURU_SPECIMEN_CONTROLS = '16'
+npm.cmd --prefix overlay start -- --full-client --gameplay --yomitan --ocr --specimens
+```
+
+`--gameplay` keeps the idle view clear. Hold **Shift** for the selected character border and Yomitan, and release it to dismiss them. A current native positioning failure briefly shows a small notice at the top right, including when OCR can still provide lookup. Use the diagnostic launch above for all-cell outlines, indices and a persistent status panel. The specimens command uses session-local environment settings and keeps evidence in `.local/cs3-specimens/`. The byte limit covers both compressed metadata and original pixel sidecars. Omit `--specimens` to play without recording evidence. [Retention limits and replay](docs/specifications/cs3-native-specimens.md#operational-limits)
+
+In OBS, Display Capture can include the desktop overlay in the stream. Game Capture and Window Capture targeting CS3 alone capture the game source separately from Shizuru's desktop window. Use local preview to check what your scene includes. [OBS Display Capture](https://obsproject.com/kb/display-capture-sources) · [Game Capture](https://obsproject.com/kb/game-capture-source) · [Window Capture](https://obsproject.com/kb/window-capture-sources)
 
 ### Automatic overlay diagnostic logs
 

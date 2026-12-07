@@ -1,7 +1,13 @@
 const canvas = document.querySelector('canvas');
 const context = canvas.getContext('2d');
+let pendingScene;
 
-window.shizuru.onScene(({ token, width, height, boundaries, indices, cells, status, selection }) => {
+function drawScene() {
+  if (!pendingScene || innerWidth !== pendingScene.width || innerHeight !== pendingScene.height) return;
+  const { token, width, height, boundaries, indices, cells, status, selection, notice } = pendingScene;
+  pendingScene = null;
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
   context.clearRect(0, 0, canvas.width, canvas.height);
   context.lineWidth = 1;
   context.strokeStyle = 'rgba(44, 235, 226, 0.85)';
@@ -34,6 +40,16 @@ window.shizuru.onScene(({ token, width, height, boundaries, indices, cells, stat
       status.forEach((line, index) => context.fillText(line, 16, y + 6 + index * 14, Math.max(1, panelWidth - 16)));
     }
   }
+  if (notice) {
+    const message = 'Native text positioning unavailable';
+    context.font = '13px "Segoe UI", sans-serif';
+    const noticeWidth = Math.ceil(context.measureText(message).width) + 24;
+    const x = width - noticeWidth - 12;
+    context.fillStyle = 'rgba(24, 21, 17, 0.88)';
+    context.fillRect(x, 12, noticeWidth, 28);
+    context.fillStyle = '#ffe8bb';
+    context.fillText(message, x + 12, 18);
+  }
   if (selection) {
     const { x, y, width, height } = selection.box;
     context.lineWidth = 2;
@@ -45,4 +61,11 @@ window.shizuru.onScene(({ token, width, height, boundaries, indices, cells, stat
   const marker = context.createImageData(1, 1);
   marker.data.set([token >> 16, (token >> 8) & 0xff, token & 0xff, 255]);
   context.putImageData(marker, 0, 0);
+}
+
+window.addEventListener('resize', drawScene);
+window.shizuru.dismissLookup(() => { pendingScene = null; });
+window.shizuru.onScene(scene => {
+  pendingScene = scene;
+  drawScene();
 });

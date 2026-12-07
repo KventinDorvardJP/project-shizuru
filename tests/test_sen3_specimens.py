@@ -1,4 +1,5 @@
 import io
+import os
 import random
 import struct
 import unittest
@@ -75,6 +76,33 @@ class SpecimenWriterTest(unittest.TestCase):
     def writer(self, directory, limits=None):
         return SpecimenWriter(limits or SpecimenLimits(), "a" * 32, 123, "bundle", directory=directory)
 
+    def test_gameplay_retention_caps_and_failure_priority_in_a_large_directory(self):
+        with patch.dict(os.environ, {"SHIZURU_SPECIMEN_FILES": "512", "SHIZURU_SPECIMEN_MIB": "4096",
+                                     "SHIZURU_SPECIMEN_CONTROLS": "16"}):
+            limits = SpecimenLimits.from_environment(ocr=True)
+        self.assertEqual(limits, SpecimenLimits(512, 4 * 1024**3, 16))
+        with TemporaryDirectory() as temporary, redirect_stderr(io.StringIO()):
+            directory = Path(temporary)
+            old = f"cs3-100-{'b' * 32}"
+            for index in range(512):
+                stem = f"{old}-{index:06d}"
+                kind = "control" if index >= 496 else "failure"
+                (directory / f"{stem}-{kind}.json.gz").write_bytes(b"metadata")
+                (directory / f"{stem}.bgra.gz").write_bytes(b"pixels")
+            orphan = directory / f"{old}-999999.bgra.gz"
+            orphan.touch()
+            writer = self.writer(directory, limits)
+            writer.submit(packet(1))
+            writer.close()
+            self.assertEqual(len(list(directory.glob("*.json.gz"))), 512)
+            self.assertEqual(len(list(directory.glob("*-control.json.gz"))), 15)
+            self.assertEqual(len(list(directory.glob("*-failure.json.gz"))), 497)
+            self.assertFalse((directory / f"{old}-000496.bgra.gz").exists())
+            self.assertTrue((directory / f"{old}-000000.bgra.gz").exists())
+            self.assertFalse(orphan.exists())
+            self.assertEqual(writer.stats["pruned"], 1)
+            self.assertEqual(writer.stats["save_attempts"], 1)
+
     def test_atomic_final_replaces_checkpoint_and_pruning_prefers_failures(self):
         with TemporaryDirectory() as temporary, redirect_stderr(io.StringIO()):
             directory = Path(temporary)
@@ -112,6 +140,24 @@ class SpecimenWriterTest(unittest.TestCase):
             self.assertEqual(len(paths), 1)
             self.assertEqual(read_specimen(paths[0])["native"]["record_id"], 1)
             self.assertEqual(writer.stats["skipped"], 1)
+
+    def test_associated_sidecars_trigger_byte_pruning_before_file_limit(self):
+        with TemporaryDirectory() as temporary, redirect_stderr(io.StringIO()):
+            directory = Path(temporary)
+            old = f"cs3-100-{'b' * 32}"
+            failure_image = directory / f"{old}-000001.bgra.gz"
+            control_image = directory / f"{old}-000002.bgra.gz"
+            failure_image.write_bytes(bytes(1000))
+            control_image.write_bytes(bytes(1000))
+            (directory / f"{old}-000001-failure.json.gz").write_bytes(b"metadata")
+            (directory / f"{old}-000002-control.json.gz").write_bytes(b"metadata")
+            writer = self.writer(directory, SpecimenLimits(files=512, bytes=2400, controls=16))
+            writer.submit(packet(1))
+            writer.close()
+            self.assertTrue(failure_image.exists())
+            self.assertFalse(control_image.exists())
+            self.assertEqual(len(list(directory.glob("*.json.gz"))), 2)
+            self.assertLessEqual(sum(path.stat().st_size for path in directory.glob("*.gz")), 2400)
 
     def test_reported_host_mapping_failure_is_not_kept_as_a_control(self):
         with TemporaryDirectory() as temporary, redirect_stderr(io.StringIO()):
