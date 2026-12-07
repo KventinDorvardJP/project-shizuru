@@ -64,6 +64,8 @@ class ViewportHistory:
         point = {key: event[key] for key in fields}
         point.update(observed_ns=observed, epoch_ns=epoch, state=str(event.get("State", ""))[:32],
                      full_client=event.get("full_client") is True, shift=event.get("shift") is True)
+        gesture = event.get("ocr_gesture")
+        point["ocr_gesture"] = gesture if type(gesture) is int and 0 <= gesture <= 2**53 - 1 else 0
         hwnd = event.get("hwnd")
         point["hwnd"] = hwnd if isinstance(hwnd, str) and hwnd.isascii() and hwnd.isdigit() and int(hwnd) else None
         with self.lock:
@@ -144,23 +146,32 @@ class SpecimenWriter:
         page = event.get("page_id")
         if page is None:
             return
-        history = self.positions.setdefault(page, deque(maxlen=12))
+        history = self.positions.setdefault(page, deque())
         if len(self.positions) > 12:
             self.positions.popitem(last=False)
         summary = {key: value for key, value in event.items()
                    if key not in {"cells", "text", "lookup_text", "lookup_indices", "native_lines"}}
         summary.update(cell_count=len(event.get("cells", ())), received_qpc_ns=str(perf_counter_ns()))
+        if len(history) == 12:
+            obsolete = next((i for i, item in enumerate(history) if item.get("position_source") == "ocr"), 0)
+            del history[obsolete]
         history.append(summary)
 
     def ocr(self, page, attempt, pixels):
-        self.ocr_attempts.setdefault(page, []).append(attempt)
+        evidence = self.ocr_attempts.setdefault(page, {"attempts": [], "attempts_omitted": 0})
+        attempts = evidence["attempts"]
         if len(self.ocr_attempts) > 12:
             self.ocr_attempts.popitem(last=False)
-        if pixels and page not in self.pixels:
+        if pixels and not any(item.get("image_candidate") for item in attempts):
             self.pixels[page] = pixels
             if len(self.pixels) > 2:
                 self.pixels.popitem(last=False)
             attempt["image_candidate"] = True
+        attempts.append(attempt)
+        if len(attempts) > 4:
+            obsolete = next(i for i, item in enumerate(attempts) if not item.get("image_candidate"))
+            attempts.pop(obsolete)
+            evidence["attempts_omitted"] += 1
         if (packet := self.packets.get(page)) is not None:
             self.submit(packet)
 
@@ -198,11 +209,13 @@ class SpecimenWriter:
                     "host_positions": positions, "viewport": viewport,
                     "ocr_frame": {"state": "not-collected"}, "retention": asdict(self.limits)}
         if self.pixel_enabled:
-            attempts = list(self.ocr_attempts.get(page, ()))
+            evidence = self.ocr_attempts.get(page, {})
+            attempts = list(evidence.get("attempts", ()))
             retirement = (packet.get("retirement") or {}).get("qpc_ns")
             if retirement:
                 attempts = [self._before_retirement(attempt, int(retirement)) for attempt in attempts]
             artifact["ocr_frame"] = {"state": "attempted" if attempts else "not-attempted", "attempts": attempts,
+                                     "attempts_omitted": evidence.get("attempts_omitted", 0),
                                      "image": {"state": "no-pixels"}}
             artifact["_pixels"] = self.pixels.get(page)
         key = packet["record_id"]

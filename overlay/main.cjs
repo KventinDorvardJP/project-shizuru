@@ -52,6 +52,7 @@ let log;
 let viewportWriting = false;
 let viewportPending;
 let ocrHeld = false;
+let ocrGesture = 0;
 
 function sendViewport(snapshot) {
   if ((!values.specimens && !values.ocr) || stopping) return;
@@ -60,7 +61,8 @@ function sendViewport(snapshot) {
   const current = viewportPending;
   viewportPending = undefined;
   viewportWriting = true;
-  backendChild.stdin.write(`${JSON.stringify({ ...current, full_client: state.options.fullClient, shift: ocrHeld })}\n`, error => {
+  backendChild.stdin.write(`${JSON.stringify({ ...current, full_client: state.options.fullClient,
+    shift: ocrHeld, ocr_gesture: ocrGesture })}\n`, error => {
     viewportWriting = false;
     if (!error) sendViewport();
   });
@@ -297,6 +299,7 @@ async function start() {
     if (snapshot.lookupInput !== undefined) {
       if (values.ocr && ocrHeld !== snapshot.shift) {
         ocrHeld = snapshot.shift;
+        if (ocrHeld) ocrGesture++;
         sendViewport(state.view);
       }
       const steps = lookup.input(snapshot);

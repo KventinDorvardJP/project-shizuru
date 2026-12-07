@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 import json
+from concurrent.futures import Future
 from subprocess import CompletedProcess, TimeoutExpired
 from pathlib import Path
 from time import perf_counter_ns
@@ -118,6 +119,77 @@ class LifecycleTests(unittest.TestCase):
         self.complete()
         self.assertEqual(self.events[-1]["disposition"], "unbound")
 
+    def test_repress_requests_one_fresh_scan_each_and_held_shift_does_not_rescan(self):
+        jobs = []
+
+        def submit(_worker, job):
+            jobs.append(job)
+            future = Future()
+            future.set_result(({"compositor_ns": str(job.started)}, [], b""))
+            return future
+
+        def pulse(gesture, shift=True):
+            self.viewport.add({**self.view, "ocr_gesture": gesture, "shift": shift})
+            self.ocr.retry_at = 0
+            self.ocr.poll()
+            self.ocr.poll()
+
+        with patch.object(self.ocr.pool, "submit", submit):
+            for _ in range(4):
+                pulse(1)
+            self.assertEqual([j.attempt for j in jobs], [1, 2])
+            for gesture in (2, 3):
+                pulse(gesture - 1, shift=False)
+                for _ in range(4):
+                    pulse(gesture)
+            self.assertEqual([j.attempt for j in jobs], [1, 2, 3, 4])
+            self.assertEqual([j.revision for j in jobs], [1, 2, 3, 4])
+            self.assertEqual([j.purpose for j in jobs[2:]], ["lookup-retry", "lookup-retry"])
+            self.ocr.native = "qualified"
+            pulse(4)
+            self.assertEqual(len(jobs), 4)
+
+    def test_coalesced_press_after_recorder_exhaustion_respects_binding_and_completion(self):
+        self.ocr.attempts = 2  # Recorder used both automatic scans before the first press.
+        self.ocr.bound_ns = None
+        self.viewport.add({**self.view, "ocr_gesture": 1})
+        self.ocr.worker = lambda job: ({"compositor_ns": str(job.started)}, [], b"")
+        self.ocr.poll()
+        self.assertIsNone(self.ocr.job)
+        self.ocr.bound_ns = self.now
+        self.ocr.poll()
+        self.assertEqual(self.ocr.job.attempt, 3)
+        self.ocr.future.result()
+        self.ocr.poll()
+        self.ocr.complete_geometry = True
+        self.viewport.add({**self.view, "ocr_gesture": 2})
+        self.ocr.retry_at = 0
+        self.ocr.poll()
+        self.assertIsNone(self.ocr.job)
+
+    def test_same_index_subset_and_superset_conflicts_replace_publication(self):
+        a = CharacterCell(0, 10, 10, 30, 30)
+        b = CharacterCell(1, 30, 10, 50, 30)
+        moved = CharacterCell(0, 100, 100, 120, 120)
+        c = CharacterCell(2, 120, 100, 140, 120)
+        for current in ([moved, b], [moved], [moved, b, c]):
+            with self.subTest(current=current):
+                self.ocr.selected = {0: a, 1: b}
+                self.job()
+                self.ocr.complete({}, current, b"", closing=False)
+                self.assertEqual(self.events[-1]["disposition"], "geometry-replaced")
+                self.assertEqual(self.events[-2]["position_revision"], self.ocr.job.revision)
+                self.assertEqual(list(self.ocr.selected.values()), current)
+
+    def test_empty_result_and_minor_rectangle_jitter_preserve_cells(self):
+        cell = CharacterCell(0, 10, 10, 30, 30)
+        self.ocr.selected = {0: cell}
+        for current in ([], [CharacterCell(0, 11, 9, 31, 29)]):
+            self.job()
+            self.ocr.complete({}, current, b"", closing=False)
+            self.assertEqual(self.events[-1]["disposition"], "no-improvement")
+            self.assertEqual(self.ocr.selected, {0: cell})
+
 
 class ImageTests(unittest.TestCase):
     @staticmethod
@@ -154,6 +226,22 @@ class ImageTests(unittest.TestCase):
             self.assertEqual(evidence["attempts"][0]["evidence_omitted"], "frame-after-native-retirement")
             self.assertEqual(evidence["image"]["state"], "no-pixels")
             self.assertFalse(list(path.glob("*.bgra.gz")))
+
+    def test_repeated_gestures_keep_image_attempt_and_bound_metadata(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            writer = SpecimenWriter(SpecimenLimits(), "c" * 32, 123, "bundle", directory=path, ocr=True)
+            for attempt in range(1, 10):
+                writer.ocr(1, {"attempt": attempt, "frame": {}}, b"original" if attempt == 2 else b"")
+            writer.submit(self.packet(1))
+            writer.close()
+            file, = path.glob("*.json.gz")
+            record = read_specimen(file)
+            evidence = record["ocr_frame"]
+            self.assertEqual([item["attempt"] for item in evidence["attempts"]], [2, 7, 8, 9])
+            self.assertEqual(evidence["attempts_omitted"], 5)
+            self.assertEqual(evidence["image"]["attempt"], 2)
+            self.assertEqual(verify_image(file, record), b"original")
 
     def test_compositor_clock_can_lead_dequeue_but_cannot_precede_the_request(self):
         now = perf_counter_ns()

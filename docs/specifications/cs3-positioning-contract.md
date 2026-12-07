@@ -24,7 +24,9 @@ With `--ocr`, the adapter can publish dismissal binding independently of native 
 
 The worker captures the physical client crop of the foreground game HWND in packed BGRA8 via Windows Graphics Capture. The host requires a compositor timestamp for the request and a current viewport on receipt. It rotates Windows OCR rectangles clockwise about the input center and maps the crop's client-local pixels to the native 1920 × 1080 reference. Windows OCR text is used in alignment. The Yomitan payload always comes from the native lookup projection.
 
-The host can publish an OCR subset while native sampling is pending. A retry can replace it with a strict superset. Bound, in-range native cells supersede OCR, and a native diagnostic failure during OCR work preserves a still-eligible result. OCR failures and stale results are diagnostic events. Page retirement, viewport changes and input gate changes still clear the old cells and popup selection. [Focused validation](../investigations/cs3-ocr-fallback-validation.md)
+The host can publish an OCR subset while native sampling is pending. Two automatic attempts are available per occurrence. After that budget, release and press Shift again to request one additional scan of the current bound page if OCR geometry is still incomplete. The presenter forwards a press counter so coalescing viewport updates can preserve the latest gesture. Work remains serialized and observes the retry delay. Bound, in-range native cells supersede OCR.
+
+A compatible strict superset can extend an OCR result. For a shared index, the two rectangles agree when each contains the other's center. If a later result disagrees, its independently localized cells replace the old set at the reserved revision. A smaller result can therefore retire cells the newer frame could not confirm. An ordinary recognition miss preserves eligible cells. A native diagnostic failure during OCR work also preserves an eligible result. Page retirement, viewport changes and position revisions clear obsolete lookup state through the existing gates. [Focused validation](../investigations/cs3-ocr-fallback-validation.md)
 
 ## Shadow results and specimen evidence
 

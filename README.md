@@ -207,6 +207,8 @@ Use the same framed, unletterboxed 1280 × 720 client as the native lookup trial
 
 Add `--specimens` to capture private evidence automatically, including early or unsuccessful recognition and a few native controls. For diagnostics without Yomitan, use `--full-client --ocr --specimens`. That mode also permits a 1920 × 1080 client. Windows Graphics Capture reads the tracked game window and Windows OCR runs locally. Independent capture and qualified native lookup continue if the OCR helper or Japanese capability is unavailable. [Implementation and live evidence](docs/investigations/cs3-ocr-fallback-validation.md)
 
+If the OCR positions are still missing or incomplete after the page reveals, release **Shift** and press it again for one fresh scan on that page.
+
 ### Automatic overlay diagnostic logs
 
 ```powershell

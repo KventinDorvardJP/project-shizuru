@@ -12,6 +12,7 @@ from .sen3_ocr_alignment import localize
 
 WORKER = Path(__file__).resolve().parents[1] / ".local" / "cs3-ocr.exe"
 MS = 1_000_000
+AUTOMATIC_ATTEMPTS = 2
 
 
 @dataclass
@@ -27,6 +28,12 @@ class Job:
     text: str
     indices: list
     retired_ns: int | None = None
+
+
+def contains_center(box, other):
+    x = (other.left + other.right) / 2
+    y = (other.top + other.bottom) / 2
+    return box.left <= x < box.right and box.top <= y < box.bottom
 
 
 def scan(job):
@@ -78,10 +85,13 @@ class OcrFallback:
         self.capture_ns = int(capture_ns) if capture_ns else None
         self.bound_ns = None
         self.native = "pending"
-        self.selected = frozenset()
+        self.selected = {}
+        self.complete_geometry = False
         self.retained = False
         self.attempts = 0
         self.retry_at = 0
+        view = self.viewport.latest(self.pid)
+        self.used_gesture = view["ocr_gesture"] if view else 0
 
     def retire(self, retired_ns):
         if self.job is not None and self.job.page == self.active.page_id:
@@ -104,7 +114,7 @@ class OcrFallback:
         if self.future and self.future.done():
             self.complete(*self.future.result(), closing=closing)
             self.future = self.job = None
-        if closing or self.future or self.disabled or not self.capture_ns or self.attempts >= 2:
+        if closing or self.future or self.disabled or not self.capture_ns:
             return
         view = self.current_view()
         if not view:
@@ -117,14 +127,24 @@ class OcrFallback:
                 return
             purpose = "native-control"
         requested = self.lookup and view["shift"] and self.bound_ns
+        gesture = view["ocr_gesture"]
         if purpose == "fallback" and not (requested or
                 (recorder and (self.native == "failed" or self.bound_ns and now >= self.capture_ns + 1800 * MS))):
             return
+        if purpose == "fallback":
+            if self.complete_geometry:
+                return
+            if self.attempts >= AUTOMATIC_ATTEMPTS:
+                if not requested or gesture <= self.used_gesture:
+                    return
+                purpose = "lookup-retry"
         settling = 120 if requested or purpose == "native-control" else 400
         if now < max(self.capture_ns + settling * MS, self.retry_at):
             return
         if purpose == "native-control":
             self.controls -= 1
+        if requested:
+            self.used_gesture = gesture
         self.attempts += 1
         self.active.position_revision += 1
         text, indices = self.active.projection
@@ -142,7 +162,6 @@ class OcrFallback:
         epoch_end = self.viewport.first_change(job.view)
         if "compositor_ns" in frame and epoch_end is not None and int(frame["compositor_ns"]) >= epoch_end:
             frame, cells, pixels = {"error": "frame-after-viewport-change"}, [], b""
-        indices = frozenset(cell.char_index for cell in cells)
         reason = frame.get("error", frame.get("alignment", {}).get("state", "no-reliable-match"))
         if not current:
             disposition = "stale"
@@ -150,21 +169,13 @@ class OcrFallback:
             disposition = "native-preferred"
         elif not job.bound or not self.bound_ns:
             disposition = "unbound"
-        elif indices > self.selected:
-            self.selected = indices
-            disposition = "published"
-            self.active.publish("sampled", cells, position_revision=job.revision, position_source="ocr",
-                                dismissal_bound=True, viewport_epoch=job.view["epoch"],
-                                lookup_text=job.text, lookup_indices=job.indices)
         else:
-            disposition = "no-improvement"
+            disposition = self.apply_localization(job, frame, cells)
 
         if current:
             self.retained |= bool(pixels)
             # One retry for reveal, occlusion, or an initially unbound evidence frame.
             self.retry_at = perf_counter_ns() + 400 * MS
-            if self.selected and len(self.selected) >= frame.get("alignment", {}).get("projected_tokens", len(job.text)):
-                self.attempts = 2
         if reason in {"worker-not-built", "japanese-ocr-unavailable"}:
             self.disabled = reason
         summary = {"type": "position-ocr", "page_id": job.page, "session_id": self.active.session_id,
@@ -178,6 +189,22 @@ class OcrFallback:
                                                 "viewport": {key: job.view[key] for key in ("epoch", "epoch_ns", "Width", "Height", "Dpi", "X", "Y")},
                                                 "requested_qpc_ns": str(job.started), "binding_at_request": job.bound,
                                                 "lookup_indices": job.indices}, pixels)
+
+    def apply_localization(self, job, frame, cells):
+        localized = {cell.char_index: cell for cell in cells}
+        conflict = any(not (contains_center(self.selected[index], localized[index]) and
+                            contains_center(localized[index], self.selected[index]))
+                       for index in localized.keys() & self.selected.keys())
+        if not conflict and not localized.keys() > self.selected.keys():
+            return "no-improvement"
+        # Positive evidence that cells moved supersedes the old snapshot. Only
+        # the cells independently localized in this later frame remain eligible.
+        self.selected = localized
+        self.complete_geometry = len(cells) >= frame.get("alignment", {}).get("projected_tokens", len(job.text))
+        self.active.publish("sampled", cells, position_revision=job.revision, position_source="ocr",
+                            dismissal_bound=True, viewport_epoch=job.view["epoch"],
+                            lookup_text=job.text, lookup_indices=job.indices)
+        return "geometry-replaced" if conflict else "published"
 
     def close(self):
         self.pool.shutdown(cancel_futures=True)

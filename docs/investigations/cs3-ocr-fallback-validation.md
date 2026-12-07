@@ -45,3 +45,7 @@ $specimens = Get-ChildItem .local/cs3-specimens -Filter '*.json.gz'
 ```
 
 The version 2 reader checks each sidecar and reports `matches_stored`, `renderer_centers_compared` and `renderer_centers_inside` per attempt. On the private #10 paired reference, the original checker reproduced 27/27 centers with compositor rectangle rotation and with the independent lower-client crop. The production alignment and offline reader retain full-client search so dynamically positioned dialogue can be found. Original pixels, captured content and raw logs remain in ignored local storage. [Specimen workflow](../specifications/cs3-native-specimens.md#version-2-with-ocr) · [Issue #10 pixel replay](cs3-renderer-research/pixel-results.md#reproduce-from-the-private-specimen)
+
+## Kagari review follow-up
+
+The corrective fixtures cover a fresh Shift press after automatic or recorder exhaustion, repeated presses without recognition while the same press is held, binding and native priority, and bounded attempt retention with the original crop. Geometry fixtures cover contradictory equal, smaller and larger sets, plus ordinary misses and small rectangle changes. The newer frame replaces disputed geometry through the same position revision gate used by native takeover. The focused CS3 results above are from the original implementation. The corrective pass used automated tests and private offline replay. [Review and authorization](https://github.com/KventinDorvardJP/project-shizuru/issues/13#issuecomment-7480333610)
