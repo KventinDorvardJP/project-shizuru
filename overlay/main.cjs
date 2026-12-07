@@ -158,7 +158,22 @@ function update() {
   }
   surface.webContents.startPainting();
   surface.webContents.send('scene', scene);
-  paintTimeout = setTimeout(() => fail(new Error('No current 1× overlay bitmap arrived.')), 4000);
+  paintTimeout = setTimeout(() => suppressFrame('no current 1× overlay bitmap arrived'), 4000);
+}
+
+function suppressFrame(reason) {
+  const session = state.session.session_id;
+  const page = state.page?.page_id;
+  overlayMessage(`Overlay suppressed (session ${session} page ${page ?? '—'}): ${reason}.`);
+  log?.suppression(session, page, reason);
+  waitingForFrame = false;
+  clearTimeout(paintTimeout);
+  surface.webContents.stopPainting();
+  conceal();
+  if (lookup.page) {
+    lookupBlocked = lookup.page.key;
+    update();
+  }
 }
 
 function paint(_event, _dirty, image) {
@@ -173,16 +188,7 @@ function paint(_event, _dirty, image) {
   const scales = image.getScaleFactors();
   const { width, height, epoch } = scene;
   if (size.width !== width || size.height !== height || !scales.includes(1)) {
-    const identity = `session ${state.session.session_id} page ${state.page?.page_id ?? '—'}`;
-    overlayMessage(`Overlay suppressed (${identity}): compositor supplied ${size.width}×${size.height} at ${scales}× for ${width}×${height}.`);
-    log?.suppression(state.session.session_id, state.page?.page_id, 'unsuitable compositor bitmap');
-    waitingForFrame = false;
-    clearTimeout(paintTimeout);
-    surface.webContents.stopPainting();
-    if (lookup.page) {
-      lookupBlocked = lookup.page.key;
-      update();
-    }
+    suppressFrame(`compositor supplied ${size.width}×${size.height} at ${scales}× for ${width}×${height}`);
     return;
   }
   const bitmap = image.toBitmap({ scaleFactor: 1 });

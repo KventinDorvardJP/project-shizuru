@@ -22,6 +22,8 @@ Cells and indices displayed by the overlay retain the captured scalar index. Key
 
 Electron matches its CSS viewport and 1× offscreen bitmap to the admitted client before drawing a scene. Yomitan's popup placement therefore uses the same client bounds as the native presenter. In gameplay mode a current native failure can add one 2.5-second notice to that same scene independently of the active positioning revision. OCR can publish or keep cells through a native failure. Occurrence retirement or a viewport transition clears the notice as well as lookup.
 
+If a resize yields an unsuitable bitmap or the current scene has no matching bitmap within four seconds, Shizuru conceals the overlay and disarms lookup for that positioning result. Dialogue capture continues. A fresh eligible result can resume presentation.
+
 ## OCR fallback
 
 With `--ocr`, the adapter can publish dismissal binding independently of native geometry. It checks the known parser caller chain, typed active textbox, exact effective source entry and unchanged preparation snapshot, then watches close/reset, source replacement and binding loss. The host requires a verified binding at request and completion for OCR cells. It can retain an unbound frame for private investigation with that disposition recorded.

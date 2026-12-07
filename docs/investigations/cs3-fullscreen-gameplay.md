@@ -31,4 +31,15 @@ node --test "tests/*.test.cjs"
 npm.cmd --prefix overlay run build:native
 npm.cmd --prefix overlay run build:ocr
 node tests/overlay-renderer.cjs
+node tests/overlay-resize.cjs
 ```
+
+## Live acceptance follow-up
+
+The owner tested naturally available dialogue in the existing 1080p borderless session with keyboard input and with specimen collection disabled. On occurrence 1, the native mapper rejected the page's controls. OCR published 24 cells. The owner navigated the first row and into the next. The real Yomitan popup stayed inside the physical client, including a 400 × 250 popup clamped to x=1520 near the right edge on later dialogue. The log recorded scrolling from 0 to 48 pixels and back to 0 on another result, and repeated dismissal on Shift release.
+
+The resize regression runs the production Electron main process and the offscreen renderer with fixture worker streams. It holds the surface at 1080p while a 720p scene waits for its bitmap. The original deadline called the application shutdown path. The corrected run reports presentation suppression after four seconds, keeps the application alive and sends a current 1080p bitmap once the fixture returns to that viewport. The separate renderer fixture still passes ordinary 720p → 1080p → 720p resizing. All 62 Python and 80 Node tests passed.
+
+The owner changed display modes through the CS3 launcher while the corrected overlay kept running. Shizuru withdrew presentation on exit from the initial borderless game and attached to the new process in framed 1280 × 720. A fresh page produced actual Yomitan results. On another framed page, the owner navigated from cell 22 on the first row to cell 24 on the next row, moved back, then released Shift and cleared lookup. Two lookups on a later framed page used qualified native cells. After the second game restart, Shizuru reacquired the 1920 × 1080 borderless window. A fresh OCR page produced three real dictionary results and cleared on Shift release.
+
+The restored borderless session also published 35 dismissal-bound native cells on a fresh occurrence. Keyboard navigation produced actual JMdict results. As the selection moved from cell 5 to cell 9, the popup's left edge moved from x=777 to x=907, with y=222 and a 400 × 250 footprint within the client. Up and Down scrolled the same popup through 48-pixel steps from the top to 240 pixels and back. Navigation reached the second row, where the popup moved to y=268. The same dialogue occurrence remained active through navigation and scrolling. Shift release cleared the selection before the owner advanced again. The keyboard observer polls Windows key state, so the game still receives those keys.
