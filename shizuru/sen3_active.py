@@ -9,18 +9,38 @@ from .capture import status
 from .sen3_positioning import map_page, map_ruby_page, map_trailing_empty_page
 
 
-def positioning_source():
-    scripts = (sen3.SCRIPT.with_name("sen3_sample.js"), sen3.SCRIPT.with_name("sen3_active.js"), sen3.SCRIPT)
-    return "\n".join(script.read_text(encoding="utf-8") for script in scripts)
+def positioning_source(*, shadow=False):
+    names = ("sen3_sample.js", "sen3_active.js")
+    if shadow:
+        names += ("sen3_shadow.js",)
+    scripts = [sen3.SCRIPT.with_name(name) for name in names] + [sen3.SCRIPT]
+    source = "\n".join(script.read_text(encoding="utf-8") for script in scripts)
+    return '"use strict";\nconst SHIZURU_NATIVE_SHADOW = true;\n' + source if shadow else source
+
+
+def lookup_projection(text, invisible_spans=()):
+    """Use confirmed half-open capture-scalar spans to derive dictionary input."""
+    keep = []
+    cursor = 0
+    for start, end in invisible_spans:
+        if type(start) is not int or type(end) is not int or not cursor <= start < end <= len(text):
+            raise ValueError("invalid invisible command span")
+        keep.extend(range(cursor, start))
+        cursor = end
+    keep.extend(range(cursor, len(text)))
+    return "".join(text[index] for index in keep), keep
 
 
 class ActivePageDiagnostics:
-    def __init__(self, emit=None):
+    def __init__(self, emit=None, *, shadow=False):
         self.session_id = uuid4().hex
         self.emit = emit if emit is not None else self.log
         self.last_id = 0
         self.page_id = None
         self.text = None
+        self.position_revision = 0
+        self.shadow_enabled = shadow
+        self.shadow_finished = False
 
     @staticmethod
     def log(event):
@@ -33,8 +53,41 @@ class ActivePageDiagnostics:
             "cells": [asdict(cell) for cell in cells], **detail,
         })
 
+    def publish_position(self, state, cells=(), *, invisible_spans=(), **detail):
+        if state == "sampled" and invisible_spans:
+            text, indices = lookup_projection(self.text, invisible_spans)
+            detail.update(lookup_text=text, lookup_indices=indices)
+        self.position_revision += 1
+        self.publish(state, cells, position_revision=self.position_revision,
+                     position_source="native-qualified", **detail)
+
+    def publish_shadow(self, payload):
+        if not self.shadow_enabled or self.shadow_finished:
+            return
+        self.shadow_finished = True
+        outcome = payload["outcome"]
+        position = {}
+        if outcome == "sampled":
+            try:
+                text, indices = lookup_projection(self.text, payload["invisible"])
+                cells = payload["cells"]
+                expected = [index for index in indices if self.text[index] not in "\r\n"]
+                if not expected or [cell["char_index"] for cell in cells] != expected:
+                    raise ValueError("shadow cells do not match the capture projection")
+                position = {"cells": cells, "lookup_text": text, "lookup_indices": indices}
+            except (KeyError, TypeError, ValueError):
+                outcome = "unavailable"
+                payload = {**payload, "reason": "invalid-shadow-projection"}
+        self.emit({
+            "type": "position-shadow", "session_id": self.session_id, "page_id": self.page_id,
+            "position_source": "native-shadow", "outcome": outcome, **position,
+            **{key: payload[key] for key in ("reason", "attempts", "elapsed_ms", "counts", "rejections")
+               if key in payload},
+        })
+
     def clear(self, reason=None):
         if self.page_id is not None:
+            self.publish_shadow({"outcome": "interrupted", "reason": reason or "occurrence-retired"})
             self.publish("invalidated", **({"reason": reason} if reason else {}))
             self.page_id = None
             self.text = None
@@ -50,12 +103,20 @@ class ActivePageDiagnostics:
                 self.clear()
                 self.last_id = self.page_id = page_id
                 self.text = text
-                self.publish("pending")
+                self.position_revision = 0
+                self.shadow_finished = False
+                timing = {}
+                if "capturedNs" in payload:
+                    stamp = payload["capturedNs"]
+                    timing["captured_ns"] = stamp if isinstance(stamp, str) and stamp.isascii() and stamp.isdigit() else None
+                self.publish("pending", **timing)
             return
         if page_id != self.page_id:
             return
         if kind == "page-invalidated":
             self.clear(payload.get("reason"))
+        elif kind == "page-shadow":
+            self.publish_shadow(payload)
         elif kind == "page-runs":
             error = payload.get("error")
             metadata = {}
@@ -101,6 +162,6 @@ class ActivePageDiagnostics:
                             {field: run[field] for field in ("x", "y", "height", "advances", "role", "charIndex")
                              if field in run} for run in runs
                         ]
-                    self.publish("sampled", cells, **metadata)
+                    self.publish_position("sampled", cells, **metadata)
                     return
-            self.publish("unavailable", detail=error, **metadata)
+            self.publish_position("unavailable", detail=error, **metadata)

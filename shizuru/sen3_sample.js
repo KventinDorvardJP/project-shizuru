@@ -74,8 +74,9 @@ function sampleRuns(lines) {
     });
 }
 
-function readNativeRun(c, text, measuredAdvances = false, rubyBaseCount = 0) {
-    const glyphCount = Array.from(text).length;
+function readNativeRun(c, text, measuredAdvances = false, rubyBaseCount = 0, verifyKeys = false) {
+    const characters = Array.from(text);
+    const glyphCount = characters.length;
     if (c.r10.add(4 * glyphCount).readS32() !== -1) {
         throw new Error("glyph count does not match decoded code-point count");
     }
@@ -87,7 +88,10 @@ function readNativeRun(c, text, measuredAdvances = false, rubyBaseCount = 0) {
     const count = table.add(8).readU32();
     const fixed = font.add(0x60).readS32();
     const half = font.add(0x64).readS32();
-    const units = font.add(0x50).readPointer().add(2).readU16();
+    const fontHeader = font.add(0x50).readPointer();
+    const units = fontHeader.add(2).readU16();
+    const keys = verifyKeys ? font.add(0x58).readPointer() : null;
+    const keyCount = verifyKeys ? fontHeader.add(8).readU32() : 0;
     const height = c.rbp.add(0x190).readFloat();
     const stretch = c.rbp.add(0x198).readFloat();
     const x = c.rbp.sub(0x60).readFloat();
@@ -100,7 +104,13 @@ function readNativeRun(c, text, measuredAdvances = false, rubyBaseCount = 0) {
     for (let i = 0; i < glyphCount; i++) {
         const id = c.r10.add(4 * i).readU32();
         if (id >= count) throw new Error("out-of-range glyph index");
-        const record = table.add(table.add(0x44 + id * 8).readU32());
+        if (verifyKeys && (keys.isNull() || id >= keyCount ||
+            keys.add(8 * id).readU32() !== characters[i].codePointAt(0))) {
+            throw new Error("glyph-key-mismatch");
+        }
+        const offset = table.add(0x44 + id * 8).readU32();
+        if (verifyKeys && offset === 0) throw new Error("missing-glyph-metric");
+        const record = table.add(offset);
         const alternate = (record.add(10).readU8() & 1) !== 0;
         if (i >= glyphCount - rubyBaseCount && alternate) {
             throw new Error("ruby base is not entirely native width class two");

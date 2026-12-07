@@ -15,6 +15,11 @@ if (process.versions.electron) {
     const contents = window.webContents;
     await window.loadFile(join(overlay, 'surface.html'));
     assert.deepEqual(await contents.executeJavaScript("[0, 1, 3, 4].map(index => utf16Offset('𠮷文\\n次', index))"), [0, 2, 4, 5]);
+    const projected = await contents.executeJavaScript(`
+      setLookupSelection({id: 9, text: '𠮷文\\n次', box: {index: 7, lookupIndex: 1, x: 10, y: 20, width: 25, height: 35}});
+      [lookupBefore.textContent, lookupTarget.textContent];
+    `);
+    assert.deepEqual(projected, ['𠮷', '文次']);
     const tokens = [0xF18943, 0x353807];
     let scene = 0;
     const send = () => {

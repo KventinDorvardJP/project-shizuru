@@ -1,5 +1,28 @@
 "use strict";
 
+function captureClock() {
+    try {
+        const kernel = Process.getModuleByName("kernel32.dll");
+        const counter = new NativeFunction(kernel.getExportByName("QueryPerformanceCounter"), "int", ["pointer"],
+            { scheduling: "exclusive" });
+        const frequency = new NativeFunction(kernel.getExportByName("QueryPerformanceFrequency"), "int", ["pointer"]);
+        const value = Memory.alloc(8);
+        if (!frequency(value)) return () => null;
+        const hz = BigInt(value.readS64().toString());
+        if (hz <= 0n) return () => null;
+        return () => {
+            try {
+                // Read the clock at the display hook, before the event crosses a pipe.
+                return counter(value) ? (BigInt(value.readS64().toString()) * 1000000000n / hz).toString() : null;
+            } catch (_) {
+                return null;
+            }
+        };
+    } catch (_) {
+        return () => null;
+    }
+}
+
 function rubyDrawRoles(image) {
     const at = rva => image.base.add(rva);
     // Verify the stack layouts and the integer-width accumulator before enabling
@@ -216,10 +239,12 @@ function samplePageWindow(image, sites, sample, bind, observe, finish) {
 }
 
 function createActiveSampler(image) {
+    const captureTime = captureClock();
     let active = null;
     let sites;
     let dismissal;
     let setupError;
+    let shadow;
     try {
         sites = nativeRunSites(image);
         if (Instruction.parse(image.base.add(0x301b20)).mnemonic !== "mov") {
@@ -227,11 +252,14 @@ function createActiveSampler(image) {
         }
         sites.parserCaller = image.base.add(0x3019c5);
         dismissal = installTextboxDismissal(image, (object, reason, retainsType) => {
-            if (!active?.textbox?.equals(object)) return;
-            if (retainsType(object)) clear(reason);
+            if (active?.textbox?.equals(object) && retainsType(object)) clear(reason);
+            else if (shadow?.owns(object) && retainsType(object)) shadow.clear(reason);
         });
     } catch (error) {
         setupError = error.message;
+    }
+    if (typeof SHIZURU_NATIVE_SHADOW !== "undefined" && SHIZURU_NATIVE_SHADOW) {
+        shadow = createShadowSampler(image, sites, dismissal, stillPrepared);
     }
 
     // Allow ordinary reveal to finish, using a finite number of short windows
@@ -261,6 +289,7 @@ function createActiveSampler(image) {
     }
 
     function clear(reason) {
+        shadow?.clear(reason);
         const previous = retire();
         if (previous) send({ type: "page-invalidated", pageId: previous.id, reason });
     }
@@ -333,16 +362,22 @@ function createActiveSampler(image) {
     }
 
     return {
+        captureTime,
         observeCursor(threadId, context) {
             observeCursor?.(threadId, context);
         },
+        replaceShadow() {
+            shadow?.clear("page-replaced");
+        },
         clear,
         detach() {
+            shadow?.clear("detached");
             retire();
             dismissal?.detach();
         },
         showPage(id, page, context) {
             retire();
+            shadow?.show(id, page, context);
             const lines = page.text.split("\n");
             if (page.preparedEntry?.trailingEmptyLine) lines.pop();
             if (setupError) {
@@ -354,7 +389,8 @@ function createActiveSampler(image) {
                 try {
                     classifyRuby = rubyDrawRoles(image);
                 } catch (error) {
-                    report({ id }, error.message);
+                    active = { id, page };
+                    report(active, error.message);
                     return;
                 }
             }

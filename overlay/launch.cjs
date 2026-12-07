@@ -9,6 +9,7 @@ function launch() {
   if (values.help) {
     console.log('npm --prefix overlay start -- --full-client [--indices] [--no-status] [--no-boundaries] [--log | --log=failed]');
     console.log('--full-client confirms the game uses an unletterboxed windowed viewport.');
+    console.log('--shadow-native reports the additional native mapper in diagnostic output.');
     console.log('--full-client --yomitan enables the experimental 1280×720 lookup.');
     console.log('--yomitan-settings [--import-dictionary <local zip>] opens the isolated Yomitan profile.');
     return;

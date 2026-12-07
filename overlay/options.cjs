@@ -13,6 +13,7 @@ function parseOptions(args) {
       indices: { type: 'boolean' },
       'no-status': { type: 'boolean' },
       'no-boundaries': { type: 'boolean' },
+      'shadow-native': { type: 'boolean' },
       yomitan: { type: 'boolean' },
       'yomitan-settings': { type: 'boolean' },
       'import-dictionary': { type: 'string' },

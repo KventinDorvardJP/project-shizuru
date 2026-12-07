@@ -40,7 +40,7 @@ function setLookupSelection(selection) {
     return;
   }
   const { text, box } = selection;
-  const offset = utf16Offset(text, box.index);
+  const offset = utf16Offset(text, box.lookupIndex ?? box.index);
   // Flatten authored row breaks for scanning across lines while keeping surrounding text.
   lookupBefore.textContent = text.slice(0, offset).replace(/[\r\n]/gu, '');
   lookupTarget.textContent = text.slice(offset).replace(/[\r\n]/gu, '');

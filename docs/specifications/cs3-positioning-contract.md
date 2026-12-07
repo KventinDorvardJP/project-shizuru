@@ -1,0 +1,27 @@
+# Cold Steel III positioning and lookup
+
+Issue #11 introduces a position result that can change while the captured dialogue remains active. The adapter and runtime still target the fingerprinted Japanese Steam build 16668702. [Assignment](https://github.com/KventinDorvardJP/project-shizuru/issues/11) · [Build and usage](../../README.md#building-and-running)
+
+## Occurrence and viewport
+
+- `session_id` and `page_id` identify the attachment and prepared dialogue occurrence. The first display emits the authoritative captured text. Later geometry describes that capture. Identical text on successive pages has distinct occurrence IDs.
+- `pending` opens an occurrence. The display hook supplies `captured_ns` from Windows QueryPerformanceCounter, in the same time domain as the presenter's `epoch_ns`. This keeps a delayed capture from reviving geometry after a viewport change. A missing clock measurement on a new capture suppresses presentation.
+- A `sampled` or `unavailable` event carries a positive, increasing `position_revision` and a `position_source`. Both can replace an earlier result for the active occurrence. A valid newer result can recover from `unavailable`. A new `unavailable` result retires the prior cells. The current qualified producer orders results in the capture backend and inherits the viewport at capture.
+- Work tied to a particular viewport must carry `viewport_epoch`, including any future `ocr` result. A deferred producer must reserve its revision and retain its occurrence and viewport when it starts work. The presenter rejects an older revision, a retired occurrence, a different session or a mismatched viewport. It continues to require a fresh capture after focus, client layout or DPI changes.
+- `invalidated` retires the occurrence. Close and reset use the qualified textbox lifecycle sites. Preparation or displayed replacement and session end also retire the applicable state. Movement within the same supported physical viewport uses the presenter's existing desktop-origin tracking.
+
+Qualified cells use native 1920 × 1080 coordinates and captured scalar indices. The presenter projects them into the supported client viewport. Dismissal binding and the existing viewport gates still govern presentation eligibility. Positive visibility remains unverified.
+
+## Lookup projection
+
+`lookup_text` contains the captured text with confirmed invisible command spans removed. An optional `lookup_indices` array maps each projected scalar index back to its captured scalar index. An absent array means the identity mapping. Authored newlines remain in both index spaces and are flattened in the Yomitan DOM adapter for scanning across rows. The adapter converts the selected projected scalar to UTF-16 at the DOM boundary, so supplementary characters retain their correct offsets.
+
+Cells and indices displayed by the overlay retain the captured scalar index. Keyboard selection traverses eligible cells in capture order and supplies a projected index to the DOM when required. On a revision change, the main process clears the current selection, advances the input gate, and invalidates popup request IDs. The native presenter checks the gate on incoming lookup frames, and the Electron renderer uses its scene marker to exclude older bitmaps.
+
+## Shadow results and future evidence
+
+`--shadow-native` runs a separate bounded observer. Its `position-shadow` diagnostics use the same occurrence identity and native cell coordinates. The direct diagnostic can include the projected text, indices and cells. The overlay and its log receive counts and decisions. This event type has no presentation or lookup route. Previously qualified paths continue to use `active-page` results.
+
+The shadow observer snapshots prepared bytes before the legacy geometry gate. Its parser, wrapper and draw observations can supply inputs to a later bounded collector. Preserve preparation identity, route and command-state evidence, missing or dropped observations, glyph keys and raw metrics, and the first failure through later recovery or retirement. Keep specimens private. [Collector field inventory](../investigations/cs3-renderer-research/failure-specimens.md)
+
+For follow-up OCR, localize the native capture projection against pixels from the same occurrence and viewport. Retain the compositor timestamp, crop and rotation transforms and the recognition evidence needed to evaluate ambiguous alignments. Use the positioning revision contract for eligible updates. [Pixel timing and geometry evidence](../investigations/cs3-renderer-research/pixel-results.md)

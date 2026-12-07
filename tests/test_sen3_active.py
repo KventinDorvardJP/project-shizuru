@@ -31,6 +31,31 @@ def reports(stream):
 
 
 class ActivePageTests(unittest.TestCase):
+    def test_confirmed_shadow_projection_keeps_capture_and_qualified_revisions_independent(self):
+        updates = []
+        active = ActivePageDiagnostics(emit=updates.append, shadow=True)
+        original = "#5S𠮷字"
+        active.handle({**dialogue(1), "text": original})
+        active.handle({"type": "page-runs", "pageId": 1, "error": "unsupported source"})
+        result = {"type": "page-shadow", "pageId": 1, "outcome": "sampled",
+                  "invisible": [[0, 3]], "cells": [{"char_index": 3}, {"char_index": 4}]}
+        active.handle(result)
+        active.handle(result)
+        active.clear("native-close")
+        self.assertEqual([row["type"] for row in updates], [
+            "active-page", "active-page", "position-shadow", "active-page",
+        ])
+        shadow = updates[2]
+        self.assertEqual((shadow["lookup_text"], shadow["lookup_indices"]), ("𠮷字", [3, 4]))
+        self.assertEqual(updates[1]["position_revision"], 1)
+        self.assertEqual(updates[1]["position_source"], "native-qualified")
+        self.assertEqual(updates[3]["text"], original)
+        active.handle(dialogue(2))
+        active.handle(result)
+        active.clear()
+        self.assertEqual(updates[-2]["outcome"], "interrupted")
+        self.assertEqual(updates[-2]["page_id"], 2)
+
     def test_trailing_empty_line_preserves_text_and_requires_a_complete_bound_measured_run(self):
         updates = []
         active = ActivePageDiagnostics(emit=updates.append)

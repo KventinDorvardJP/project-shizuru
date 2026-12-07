@@ -12,7 +12,7 @@ from .capture import run_capture, status
 from .sen3_active import ActivePageDiagnostics, positioning_source
 
 
-def run_overlay_backend(frida, *, logging=False, lookup=False):
+def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False):
     stop = Event()
     protocol = sys.stdout
 
@@ -42,14 +42,24 @@ def run_overlay_backend(frida, *, logging=False, lookup=False):
     @contextmanager
     def session(pid):
         def publish(event):
+            if event["type"] == "position-shadow":
+                # Keep the occurrence and decision available in ordinary logs.
+                # Native cells and lookup text stay in the direct diagnostic.
+                summary = {key: value for key, value in event.items()
+                           if key not in {"cells", "lookup_text", "lookup_indices"}}
+                summary["cell_count"] = len(event.get("cells", ()))
+                emit(summary)
+                return
             # Supply dialogue to lookup independently of terminal logging.
             text = event["text"]
-            event = {key: value for key, value in event.items() if key != "text"}
+            projection = {key: event[key] for key in ("lookup_text", "lookup_indices") if key in event}
+            event = {key: value for key, value in event.items() if key not in {"text", "lookup_text", "lookup_indices"}}
             summary = {key: value for key, value in event.items() if key != "cells"}
             summary["cell_count"] = len(event["cells"])
             event["received_ns"] = str(perf_counter_ns())
             if lookup and event["state"] == "sampled" and event.get("dismissal_bound") is True:
                 event["lookup_text"] = text
+                event.update(projection)
             terminal = json.dumps(summary, ensure_ascii=False, allow_nan=False)
             if logging:
                 event["terminal_diagnostic"] = terminal
@@ -59,7 +69,7 @@ def run_overlay_backend(frida, *, logging=False, lookup=False):
             if not logging:
                 status(terminal)
 
-        diagnostic = ActivePageDiagnostics(emit=publish)
+        diagnostic = ActivePageDiagnostics(emit=publish, shadow=shadow)
         identity = {"session_id": diagnostic.session_id, "pid": pid}
         if logging:
             identity.update(game=sen3.GAME_ID, executable=sen3.IMAGE_NAME, executable_sha256=sen3.IMAGE_SHA256)
@@ -71,7 +81,7 @@ def run_overlay_backend(frida, *, logging=False, lookup=False):
 
     Thread(target=watch_parent, daemon=True).start()
     with redirect_stdout(DialogueOutput() if logging else sys.stderr):
-        run_capture(frida, sen3, source=positioning_source(), overlay=session, stop=stop)
+        run_capture(frida, sen3, source=positioning_source(shadow=shadow), overlay=session, stop=stop)
     if lookup and stop.is_set():
         # On Windows a Frida descendant can keep the redirected handles open
         # after this process has detached and exited normally.

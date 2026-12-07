@@ -118,3 +118,58 @@ test('lookup uses the existing viewport, page, binding and geometry admission ch
   state.backend({ ...session, type: 'session-end' });
   assert.equal(state.lookupPage(), null);
 });
+
+test('geometry revision recovery, replacement and retirement invalidate input and popup results', () => {
+  const state = new OverlayState({ fullClient: true, lookup: true, boundaries: true, status: false });
+  const lookup = new LookupState();
+  const view = { pid: 123, revision: 1, epoch: 10, epoch_ns: '100', State: 'windowed', Width: 1280, Height: 720 };
+  const capture = { session_id: 'session', page_id: 1 };
+  const send = fields => state.backend({ type: 'active-page', ...capture, ...fields });
+  const sampled = (position_revision, left, overrides) => send({
+    state: 'sampled', position_revision, position_source: 'native-qualified',
+    dismissal_bound: true, lookup_text: '𠮷字次', lookup_indices: [0, 4, 6],
+    cells: [0, 1, 4, 6].map((index, i) => ({
+      char_index: index, left: left + i * 20, right: left + (i + 1) * 20, top: 10, bottom: 30,
+    })), ...overrides,
+  });
+  state.backend({ type: 'session-start', session_id: capture.session_id, pid: view.pid });
+  state.viewport(view);
+  send({ state: 'pending', received_ns: '101' });
+  send({ state: 'unavailable', position_revision: 1, position_source: 'native-qualified' });
+  assert.equal(state.lookupPage(), null);
+  sampled(2, 60);
+  const sceneKey = state.scene().key;
+  assert.equal(lookup.setPage(state.lookupPage()), true);
+  input(lookup, ['right']);
+  const old = lookup.selection();
+  const gate = lookup.gate;
+  assert.equal(old.box.index, 4);
+  assert.equal(old.box.lookupIndex, 1);
+  assert.equal(lookup.setPopup(old.id, true), true);
+  sampled(3, 90, { position_source: 'ocr', viewport_epoch: 10 });
+  assert.notEqual(state.scene().key, sceneKey);
+  assert.equal(lookup.setPage(state.lookupPage()), true);
+  assert.equal(lookup.selection(), null);
+  assert.equal(lookup.setPopup(old.id, true), false);
+  assert.equal(input(lookup, ['down'], true, gate), 0);
+  input(lookup);
+  assert.equal(lookup.selection().box.x, 60);
+  sampled(2, 260);
+  sampled(4, 270, { position_source: 'ocr', viewport_epoch: 9 });
+  sampled(5, 290, { position_source: 'native-shadow' });
+  assert.equal(lookup.setPage(state.lookupPage()), false);
+  send({ state: 'unavailable', position_revision: 4, position_source: 'native-qualified' });
+  assert.equal(lookup.setPage(state.lookupPage()), true);
+  assert.equal(lookup.selection(), null);
+  sampled(5, 60);
+  assert.ok(state.lookupPage());
+  state.viewport({ ...view, epoch: 11, epoch_ns: '110', State: 'background' });
+  state.viewport({ ...view, epoch: 12, epoch_ns: '120' });
+  sampled(6, 80, { position_source: 'ocr', viewport_epoch: 10 });
+  sampled(7, 80, { position_source: 'ocr', viewport_epoch: 12 });
+  assert.equal(state.lookupPage(), null); // Still require a fresh page after focus/viewport changes.
+  send({ state: 'invalidated', reason: 'native-close' });
+  sampled(8, 60);
+  assert.equal(state.page.state, 'invalidated');
+  assert.equal(state.lookupPage(), null);
+});

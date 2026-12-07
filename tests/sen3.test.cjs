@@ -992,16 +992,20 @@ test("presentation sampling rejects wrong identity, incomplete or conflicting dr
 test("native metrics retain unequal measured advances and reject invalid glyph data", () => {
     const source = fs.readFileSync(require.resolve("../shizuru/sen3_sample.js"), "utf8");
     const read = vm.runInNewContext(source + "\nreadNativeRun");
-    function context({ glyphs = [0, 1, -1], width = 38, fixed = 37, alternate = false } = {}) {
+    function context({ glyphs = [0, 1, -1], width = 38, fixed = 37, alternate = false,
+        keys = [0x20bb7, 0x6587], missingMetric = false } = {}) {
         const record = i => ({ readS16: () => i === 0 ? width : 37,
             add: () => ({ readU8: () => Number(alternate) }) });
         const table = { add: offset => offset === 8 ? { readU32: () => 2 }
-            : offset >= 0x44 ? { readU32: () => (offset - 0x44) / 8 } : record(offset) };
+            : offset >= 0x44 ? { readU32: () => missingMetric ? 0 : 16 + (offset - 0x44) / 8 }
+                : record(offset - 16) };
+        const byKey = { isNull: () => false, add: offset => ({ readU32: () => keys[offset / 8] }) };
+        const header = { add: () => ({ readU16: () => 48, readU32: () => 2 }) };
         return {
             r10: { add: offset => ({ readS32: () => glyphs[offset / 4],
                 readU32: () => glyphs[offset / 4] >>> 0 }) },
             r15: { add: offset => ({
-                readPointer: () => offset === 0x48 ? table : { add: () => ({ readU16: () => 48 }) },
+                readPointer: () => offset === 0x48 ? table : offset === 0x58 ? byKey : header,
                 readS32: () => offset === 0x60 ? fixed : 0,
             }) },
             rbp: { add: offset => ({ readFloat: () => offset === 0x190 ? 42 : 1 }),
@@ -1014,6 +1018,9 @@ test("native metrics retain unequal measured advances and reject invalid glyph d
     assert.throws(() => read(context({ glyphs: [0, 2, -1] }), "𠮷文", true), /glyph index/);
     assert.throws(() => read(context({ width: 0, alternate: true }), "𠮷文", true), /non-positive/);
     assert.throws(() => read(context({ alternate: true }), "𠮷文", true, 1), /width class two/);
+    assert.deepEqual([...read(context(), "𠮷文", true, 0, true).advances], [33.25, 32.375]);
+    assert.throws(() => read(context({ keys: [0x3000, 0x6587] }), "𠮷文", true, 0, true), /glyph-key-mismatch/);
+    assert.throws(() => read(context({ missingMetric: true }), "𠮷文", true, 0, true), /missing-glyph-metric/);
 });
 
 test("ruby source plans restrict prefixes, entries, native base spans and source slots", () => {

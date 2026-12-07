@@ -250,7 +250,7 @@ The appropriate event identity, aggregation and duplicate-handling mechanisms mu
 
 No universal deduplication algorithm is established at this stage.
 
-Cold Steel III numbers decoded page occurrences within each attachment. The existing display hook emits each prepared page once on the first matching source cursor. A later preparation can emit the same text again with a new ID. The optional positioning diagnostic tracks geometry separately and clears the prior snapshot on a new preparation, a displayed replacement or session termination. This identity tracks captured pages. Screen visibility remains unverified.
+Cold Steel III numbers decoded page occurrences within each attachment. The display hook emits each prepared page once on the first matching source cursor. A later preparation can emit the same text again with a new ID. The positioning contract ties revisions to the attachment, occurrence and viewport. Close, reset, new preparation, replacement and session termination retire the applicable geometry. Screen visibility remains unverified. [CS3 positioning contract](docs/specifications/cs3-positioning-contract.md)
 
 ## 7. Screen-position mapping and overlay
 
@@ -325,6 +325,8 @@ The application is responsible for providing the appropriate Japanese text, inte
 The positioning subsystem and dictionary integration should remain logically distinct.
 
 For initial Cold Steel III lookup, replace OCR-dependent selection geometry with native cells. Keep decoded Unicode code-point indices inside Shizuru and convert to UTF-16 offsets at the JavaScript/DOM boundary. The existing Yomitan bridge's `lookupGlyph` uses text, a UTF-16 offset and a box, an invisible DOM range and GSM’s lookup point. Verify that these contracts work with the initial frontend. The exact embedding and communication mechanism remain open.
+
+Lookup uses a derived projection for confirmed invisible commands. The projection maps back to captured scalar indices. A new positioning revision clears the prior selection, input gate and popup request even when the occurrence and text are identical. [CS3 lookup and positioning contract](docs/specifications/cs3-positioning-contract.md#lookup-projection)
 
 Hold Shift by default to activate lookup. Left and Right move the selected character in reading order. Release Shift or lose game focus to stop lookup input and dismiss lookup. With a dictionary popup visible, Up and Down scroll it without changing the selected character or relying on cursor placement. Support key repeat for scrolling where practical. With no visible popup, Up and Down do not scroll. Verify that controls avoid unintended gameplay input where feasible. Keep modifier configuration a candidate and defer native mouse unlocking.
 

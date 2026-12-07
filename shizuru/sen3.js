@@ -97,7 +97,7 @@ function cleanDialogue(text) {
         .replace(/\\n/g, "\n");
 }
 
-function decodePages(address) {
+function decodePages(address, shadow = false) {
     const pages = [];
     let start = 0;
     let offset = 0;
@@ -121,6 +121,14 @@ function decodePages(address) {
                 ...(captureOnly ? { geometryDetail: "renderer correspondence for capture-only controls is unverified" }
                     : removedMaPrefix ? { geometryDetail: "renderer correspondence for #M_A pages is unverified" } : {}),
             };
+            if (shadow) {
+                try {
+                    page.shadowEntries = snapshotShadowEntry(page, separator, boundary);
+                } catch (_) {
+                    // Optional source evidence must never prevent text capture.
+                    page.shadowEntries = null;
+                }
+            }
             const tokens = ordinary && text.startsWith("#") ? leadingPresentation(text) : [];
             const sourceBody = text.slice(tokens.at(-1)?.end ?? 0);
             const ruby = tokens.length && boundary === 0x02 ? rubySourcePlan(tokens, sourceBody, body, separator) : null;
@@ -263,7 +271,7 @@ function installHooks() {
         positioning?.clear();
         pages = [];
         try {
-            pages = decodePages(this.context.r8);
+            pages = decodePages(this.context.r8, typeof SHIZURU_NATIVE_SHADOW !== "undefined" && SHIZURU_NATIVE_SHADOW);
         } catch (error) {
             send({ type: "decode-error", detail: error.message });
         }
@@ -278,8 +286,11 @@ function installHooks() {
             positioning?.observeCursor(this.threadId, this.context);
             const page = takeDisplayedPage(pages, cursor);
             if (page !== null) {
+                positioning?.replaceShadow();
                 const id = ++pageId;
-                send({ type: "dialogue", game: "sen3", text: page.text, pageId: id });
+                const capturedNs = positioning?.captureTime();
+                send({ type: "dialogue", game: "sen3", text: page.text, pageId: id,
+                    ...(capturedNs === undefined ? {} : { capturedNs }) });
                 positioning?.showPage(id, page, this.context);
             }
         }));

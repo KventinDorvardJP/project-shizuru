@@ -129,6 +129,15 @@ test('disconnect or session end clears the scene, including after a restart with
   assert.equal(state.scene(), null);
 });
 
+test('the display timestamp rejects a delayed capture from an earlier viewport', () => {
+  const state = started();
+  for (const [id, captured_ns] of [[1, '99'], [2, null], [3, '101']]) {
+    event(state, id, { state: 'pending', received_ns: '110', captured_ns });
+    event(state, id, { state: 'sampled', dismissal_bound: true, position_revision: 1, cells: [cell] });
+    assert.equal(state.scene().cells.length, id === 3 ? 1 : 0);
+  }
+});
+
 test('backend details and zero visits remain distinct from layout suppression and reset with the page', () => {
   const state = started();
   event(state, 1, { state: 'pending', received_ns: '101' });

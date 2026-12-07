@@ -211,7 +211,13 @@ internal sealed class Tracker : IDisposable
 
     public void SetLookupGate(int gate, int gateEpoch)
     {
-        lookupGate = gateEpoch == epoch ? gate : 0;
+        var nextGate = gateEpoch == epoch ? gate : 0;
+        if (lookupGate != nextGate && lookupShowing)
+        {
+            window.Conceal();
+            lookupShowing = false;
+        }
+        lookupGate = nextGate;
         shift = false;
         if (lookupGate == 0) inputTimer.Stop();
         else
@@ -248,12 +254,12 @@ internal sealed class Tracker : IDisposable
         shift = held;
     }
 
-    public void Present(int frameEpoch, int width, int height, byte[] pixels, bool lookup)
+    public void Present(int identity, int width, int height, byte[] pixels, bool lookup)
     {
         var snapshot = Refresh();
-        if (frameEpoch != epoch || snapshot.State != "windowed" || width > snapshot.Width || height > snapshot.Height)
+        if (snapshot.State != "windowed" || width > snapshot.Width || height > snapshot.Height)
             return;
-        if (lookup && (lookupGate == 0 || !KeyDown(0x10))) return;
+        if (lookup ? lookupGate == 0 || identity != lookupGate || !KeyDown(0x10) : identity != epoch) return;
         window.Present(new Point(snapshot.X, snapshot.Y), new Point(width, height), pixels);
         lookupShowing = lookup;
     }

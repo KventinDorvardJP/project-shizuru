@@ -77,7 +77,7 @@ Start the Japanese Steam executable `ed8_3_PC_JP.exe` for app 991270, build 1666
 
 Press Ctrl+C to detach. Run the same command again to reattach to the running game. If the game exits normally while capture is running, Shizuru waits for a new instance. An unsupported executable, multiple Japanese instances or a failed hook check stops capture with a diagnostic.
 
-Text capture omits the verified leading `#E[I]` expression, line-leading `#4S` size command and inline `#18W` and `#1000W` waits. Japanese literals such as `㈱` and authored line breaks are preserved. Pages cleaned by these rules are ineligible for native geometry. [Exact rules and fixture coverage](docs/investigations/cs3-control-family-coverage.md#verified-text-projection-checkpoint-c3)
+Text capture omits the verified leading `#E[I]` expression, line-leading `#4S` size command and inline `#18W` and `#1000W` waits. Japanese literals such as `㈱` and authored line breaks are preserved. Pages cleaned by these rules remain outside qualified presentation geometry. [Exact rules and fixture coverage](docs/investigations/cs3-control-family-coverage.md#verified-text-projection-checkpoint-c3)
 
 Run the host tests with the project Python and the decoder fixtures with Node.js:
 
@@ -97,6 +97,17 @@ Run this on the same supported Japanese build and start a fresh conversation aft
 ```
 
 The capture command still writes dialogue to stdout. Stderr includes JSON lines with a session ID, page ID, decoded text, state, and any native cells. Indices are zero-based Unicode code points. Authored newlines have no cells. A bound textbox can invalidate on native close or reset. Honor invalidation and session end, and treat positive visibility as unverified. The diagnostic requires fully revealed, exact body runs. Dismissal-bound ordinary pages and the verified separator forms can use measured advances. The verified ruby forms below retain their own run-role and segment checks. See [the original live checks and limits](docs/investigations/cs3-native-character-positioning.md#automatic-association-issue-5).
+
+### Shadow native positioning
+
+Add `--shadow-native` for bounded diagnostics on additional authored CS3 dialogue forms. The direct diagnostic prints one `position-shadow` decision per occurrence, with rejection counts, observation time and candidate geometry when available. The overlay emits the decision and cell count to the terminal and the optional diagnostic log. Qualified cells drive the outlines and Yomitan.
+
+```powershell
+.\.venv\Scripts\python.exe -m shizuru --native-positioning --shadow-native
+npm.cmd --prefix overlay start -- --full-client --shadow-native --log=failed
+```
+
+The overlay requires a rebuilt native presenter after updating to issue #11. [Positioning contract](docs/specifications/cs3-positioning-contract.md) · [Replay results and supported forms](docs/investigations/cs3-shadow-mapper-validation.md)
 
 ### Live diagnostic character boundaries
 
@@ -174,7 +185,7 @@ Omit the logging option to run without a log. Both modes keep the usual terminal
 The final `session-summary` record includes numeric fields and a readable message. The observed denominator counts unique captured pages by attachment session UUID and page ID. Identical dialogue on separate occurrences counts separately. Each observed occurrence contributes to exactly one outcome:
 
 - **Sampled** includes dismissal-bound, explicitly unbound and unknown-binding counts. Only dismissal-bound samples can qualify for the overlay. Overlay presentation still depends on viewport and other display gates.
-- **Failed** counts explicit final `unavailable` outcomes. The first unavailable result is kept unless the same active occurrence later samples. Retirement preserves a conclusive result. Common failures have stable reason keys, with other diagnostics grouped under `other-diagnostic` and their original detail retained.
+- **Failed** counts explicit final `unavailable` outcomes. A later result for the same occurrence can revise its outcome. The logger records recovery and the preceding reason without retaining dialogue in the recovery record. Retirement preserves the latest outcome. Common failures have stable reason keys, with other diagnostics grouped under `other-diagnostic` and their original detail retained.
 - **Retired or interrupted** counts pages that close, are replaced or lose their capture session before a conclusive result.
 - **Unresolved at shutdown** counts a page still pending when the overlay shuts down.
 

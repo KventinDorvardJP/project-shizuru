@@ -1,6 +1,7 @@
 const { closeSync, mkdirSync, openSync, writeSync } = require('node:fs');
 const { join } = require('node:path');
 const { StringDecoder } = require('node:string_decoder');
+const { positionRevision } = require('./state.cjs');
 
 function openSessionLog(directory, mode, now, fs) {
   const timestamp = [
@@ -125,21 +126,37 @@ class DiagnosticLog {
       this.record('capture-end', { session_id, pid: event.pid });
       return;
     }
+    if (type === 'position-shadow' && this.page && page_id === this.lastPage) {
+      const { type: _, ...fields } = event;
+      this.record('position-shadow', fields);
+      return;
+    }
     if (type !== 'active-page' || !Number.isSafeInteger(page_id) || page_id <= 0) return;
     if (state === 'pending' && page_id > this.lastPage) {
       this.finishPage('retired_or_interrupted');
       this.lastPage = page_id;
-      this.page = { suppressions: new Set() };
+      this.page = { suppressions: new Set(), revision: 0 };
       this.totals.observed++;
     } else if (this.page && page_id === this.lastPage) {
       if (state === 'invalidated') {
         this.finishPage('retired_or_interrupted');
-      } else if (state === 'sampled' && (!this.page.outcome || this.page.outcome === 'failed')) {
+        return;
+      }
+      if (!['sampled', 'unavailable'].includes(state)) return;
+      const revision = positionRevision(event, this.page.revision, this.page.legacyUnavailable);
+      if (revision === null) return;
+      this.page.revision = revision;
+      this.page.legacyUnavailable = state === 'unavailable' && event.position_revision === undefined;
+      if (state === 'sampled') {
+        if (this.page.failure) {
+          const { text: _, ...failure } = this.page.failure;
+          this.record('geometry-recovered', { ...failure, position_revision: revision });
+        }
         const bound = event.dismissal_bound;
         this.page.outcome = bound === true ? 'sampled_bound'
           : bound === false ? 'sampled_unbound' : 'sampled_binding_unknown';
         this.page.failure = null;
-      } else if (state === 'unavailable' && !this.page.outcome) {
+      } else {
         this.page.outcome = 'failed';
         this.page.failure = {
           session_id, page_id, outcome: 'unavailable',

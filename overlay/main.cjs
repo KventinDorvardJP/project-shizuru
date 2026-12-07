@@ -126,7 +126,7 @@ function update() {
     return;
   }
   token = token % 0xFFFFFF + 1;
-  scene = { ...next, token };
+  scene = { ...next, token, lookupGate: lookup.gate };
   if (selection) overlayMessage(`Lookup page ${state.page.page_id} cell ${selection.box.index}, request ${selection.id}.`);
   surface.webContents.startPainting();
   surface.webContents.send('scene', scene);
@@ -168,7 +168,7 @@ function paint(_event, _dirty, image) {
   clearQueued = false;
   clearTimeout(paintTimeout);
   if (!scene.selection) surface.webContents.stopPainting();
-  command(scene.selection ? 4 : 2, epoch, width, height);
+  command(scene.selection ? 4 : 2, scene.selection ? scene.lookupGate : epoch, width, height);
   tracker.stdin.write(bitmap, error => {
     writingFrame = false;
     if (error) fail(error);
@@ -299,6 +299,7 @@ async function start() {
     update();
   });
   const parameters = ['-m', 'shizuru', '--overlay-backend'];
+  if (values['shadow-native']) parameters.push('--shadow-native');
   if (log) parameters.push('--overlay-log');
   if (runtime) parameters.push('--overlay-lookup');
   backendChild = spawnChild(python, parameters, 'Capture backend', 'backend');
@@ -306,6 +307,11 @@ async function start() {
     if (runtime && event.type === 'lookup-capture-stopped') {
       backendChild.lookupCaptureStopped = true;
       backendChild.emit('lookup-capture-stopped');
+      return;
+    }
+    if (event.type === 'position-shadow') {
+      log?.backend(event);
+      console.error(JSON.stringify(event));
       return;
     }
     if (log) {
@@ -345,6 +351,7 @@ if (!controlPipe) {
     log = new DiagnosticLog(join(root, '.local', 'logs'), logMode, {
       git_head: revision.status === 0 ? revision.stdout.trim() : 'unknown',
       electron: process.versions.electron ?? 'unknown',
+      shadow_native: Boolean(values['shadow-native']),
       ...state.options,
     }, message => console.error(message));
   }

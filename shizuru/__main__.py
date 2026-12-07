@@ -15,11 +15,15 @@ def main():
     mode.add_argument("--overlay-backend", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--overlay-log", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--overlay-lookup", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--shadow-native", action="store_true",
+                        help="observe additional CS3 native geometry for diagnostics")
     args = parser.parse_args()
     if args.overlay_log and not args.overlay_backend:
         parser.error("--overlay-log requires --overlay-backend")
     if args.overlay_lookup and not args.overlay_backend:
         parser.error("--overlay-lookup requires --overlay-backend")
+    if args.shadow_native and not (args.native_positioning or args.overlay_backend):
+        parser.error("--shadow-native requires --native-positioning or the overlay")
     if sys.platform != "win32" or sys.version_info[:2] != (3, 12) or struct.calcsize("P") != 8:
         parser.exit(1, "Shizuru requires Windows and x64 CPython 3.12.\n")
 
@@ -37,9 +41,10 @@ def main():
     try:
         if args.overlay_backend:
             from .overlay_backend import run_overlay_backend
-            run_overlay_backend(frida, logging=args.overlay_log, lookup=args.overlay_lookup)
+            run_overlay_backend(frida, logging=args.overlay_log, lookup=args.overlay_lookup, shadow=args.shadow_native)
         elif args.native_positioning:
-            run_capture(frida, sen3, source=positioning_source(), diagnostics_factory=ActivePageDiagnostics)
+            run_capture(frida, sen3, source=positioning_source(shadow=args.shadow_native),
+                        diagnostics_factory=lambda: ActivePageDiagnostics(shadow=args.shadow_native))
         else:
             run_capture(frida, sen3)
     except KeyboardInterrupt:

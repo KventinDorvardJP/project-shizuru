@@ -8,9 +8,17 @@ class LookupState {
   setPage(page) {
     if (this.page?.key === page?.key) return false;
     const characters = Array.from(page?.text ?? '');
-    const cells = page?.cells.filter(cell => {
-      const character = characters[cell.index];
-      return character && !/^[\r\n]$/u.test(character);
+    const indices = page?.indices;
+    const projected = indices === undefined ? null : new Map();
+    if (Array.isArray(indices) && indices.length === characters.length &&
+        indices.every((index, i) => Number.isSafeInteger(index) && index >= 0 && (i === 0 || index > indices[i - 1]))) {
+      indices.forEach((index, i) => projected.set(index, i));
+    }
+    const cells = page?.cells.flatMap(cell => {
+      const index = projected ? projected.get(cell.index) : cell.index;
+      const character = characters[index];
+      if (!character || /^[\r\n]$/u.test(character)) return [];
+      return [projected ? { ...cell, lookupIndex: index } : cell];
     }).sort((left, right) => left.index - right.index);
     this.page = cells?.length ? { ...page, cells } : null;
     this.gate++;

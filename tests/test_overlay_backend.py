@@ -106,6 +106,33 @@ class OverlayBackendTests(unittest.TestCase):
             expected = {key: value for key, value in event.items() if key not in {"cells", "received_ns"}}
             self.assertEqual(summary, {**expected, "cell_count": len(event["cells"])})
 
+    def test_lookup_projection_and_shadow_diagnostics_use_separate_protocol_fields(self):
+        protocol, terminal = io.StringIO(), io.StringIO()
+
+        def capture(frida, adapter, *, source, overlay, stop):
+            with overlay(123) as diagnostics:
+                diagnostics.handle({"type": "dialogue", "game": adapter.GAME_ID,
+                                    "text": "𠮷#1P文", "pageId": 1, "capturedNs": "100"})
+                diagnostics.publish_position("unavailable", detail="fixture")
+                diagnostics.publish_position("sampled", invisible_spans=[(1, 4)], dismissal_bound=True)
+                diagnostics.handle({"type": "page-shadow", "pageId": 1, "outcome": "sampled",
+                                    "invisible": [[1, 4]], "cells": [{"char_index": 0}, {"char_index": 4}]})
+
+        with (
+            patch.object(overlay_backend.sys, "stdout", protocol),
+            patch.object(overlay_backend.sys, "stderr", terminal),
+            patch.object(overlay_backend, "Thread"),
+            patch.object(overlay_backend, "run_capture", side_effect=capture),
+        ):
+            overlay_backend.run_overlay_backend(Mock(), lookup=True, shadow=True)
+        _, pending, unavailable, sampled, shadow, _ = [json.loads(line) for line in protocol.getvalue().splitlines()]
+        self.assertEqual(pending["captured_ns"], "100")
+        self.assertEqual((unavailable["position_revision"], sampled["position_revision"]), (1, 2))
+        self.assertEqual((sampled["lookup_text"], sampled["lookup_indices"]), ("𠮷文", [0, 4]))
+        self.assertEqual((shadow["type"], shadow["cell_count"]), ("position-shadow", 2))
+        self.assertNotIn("lookup_text", shadow)
+        self.assertNotIn("𠮷", terminal.getvalue())
+
     def test_eof_requests_managed_cleanup(self):
         protocol = io.StringIO()
         thread = Mock()
