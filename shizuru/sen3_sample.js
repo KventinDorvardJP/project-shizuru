@@ -17,6 +17,11 @@ function nativeRunSites(image) {
     };
 }
 
+function hasNativeRunCallers(c, sites) {
+    return c.r11.readPointer().equals(sites.innerCaller) &&
+        c.r11.add(0x4c0).readPointer().equals(sites.outerCaller);
+}
+
 function watchNativeRuns(sites, accepts, onRun, onStop) {
     let visits = 0;
     let done = false;
@@ -34,8 +39,7 @@ function watchNativeRuns(sites, accepts, onRun, onStop) {
         visits++;
         try {
             const c = this.context;
-            if (!accepts(this.threadId) || !c.r11.readPointer().equals(sites.innerCaller) ||
-                !c.r11.add(0x4c0).readPointer().equals(sites.outerCaller)) return;
+            if (!accepts(this.threadId) || !hasNativeRunCallers(c, sites)) return;
             const length = c.rbx.toInt32();
             const text = length >= 1 && length <= 96 ? c.rdi.readUtf8String(length) : null;
             onRun(this.threadId, c, text);

@@ -67,6 +67,20 @@ test('unsupported controls and missing contemporaneous command state fail closed
   }
 });
 
+test('shadow admission rejects leading, interior and command-only empty rows', () => {
+  for (const [source, captured] of [
+    [bytes([1], '文', [2]), '\n文'],
+    [bytes('前', [1, 1], '文', [2]), '前\n\n文'],
+    [bytes('前', [1], '　 ', [1], '文', [2]), '前\n　 \n文'],
+    [bytes(voice, '#4S', [1], '文', [2]), '\n文'],
+    [bytes('前', [1], '#4S', [1], '文', [2]), '前\n\n文'],
+    [bytes(voice, '#5S', [1], '文', [2]), '#5S\n文'],
+  ]) {
+    assert.throws(() => shadowPlan(source, captured), /empty-authored-row/);
+  }
+  assert.throws(() => shadowPlan(bytes('文', [1, 2]), '文\n'), /empty-terminal-row/);
+});
+
 test('the production plan derives from a preparation snapshot and keeps the decoder output', () => {
   const source = bytes('前', [3], voice, '#5S𠮷文', [2, 0]);
   const cursor = offset => ({
@@ -92,7 +106,7 @@ test('the production plan derives from a preparation snapshot and keeps the deco
   }
 });
 
-test('the observer separates invocations and ignores callbacks after its budget closes', () => {
+function observeWindow({ command = false } = {}) {
   const callbacks = new Map();
   const pointer = value => ({
     value,
@@ -109,13 +123,15 @@ test('the observer separates invocations and ignores callbacks after its budget 
   const results = [];
   let detached = 0;
   let expire;
-  const body = bytes('一', [1], '二', [2]);
-  const plan = shadowPlan(body, '一\n二');
+  const first = command ? '#1P一' : '一';
+  const body = bytes(first, [1], '二', [2]);
+  const plan = shadowPlan(body, first + '\n二');
   const entry = { cursor: pointer(0x8000), bytes: body, plan };
   const object = pointer(123);
   const context = {
     sites, entry,
-    dismissal: { textbox: () => object, matchesTextbox: () => true },
+    dismissal: { textbox: () => object, matchesTextbox: () => bound },
+    hasNativeRunCallers: c => !c.unrelated,
     finish: (...result) => results.push(result),
     Interceptor: { attach(site, callback) {
       callbacks.set(site.value, callback);
@@ -124,28 +140,138 @@ test('the observer separates invocations and ignores callbacks after its budget 
     setTimeout(callback) { expire = callback; },
     clearTimeout() {},
   };
+  let bound = true;
+  let prepared = true;
+  context.stillPrepared = () => prepared;
   const source = readFileSync(require.resolve('../shizuru/sen3_shadow.js'), 'utf8');
-  vm.runInNewContext(source + '\nreadShadowDraw = c => c.draw;\n' +
-    'watchShadowWindow(sites, { entries: [entry] }, dismissal, () => true, finish);', context);
+  vm.runInNewContext(source + '\nreadShadowDraw = c => { if (c.error) throw new Error(c.error); return c.draw; };\n' +
+    'watchShadowWindow(sites, { entries: [entry] }, dismissal, stillPrepared, finish);', context);
   const parser = callbacks.get(sites.parser.value);
   const wrapper = callbacks.get(sites.wrapper.value);
   const draw = callbacks.get(sites.draw.value);
-  function invocation(draws) {
+  function enter() {
     const state = { threadId: 1, returnAddress: sites.parserCaller, context: { rsp: pointer(0x10000), rcx: pointer(0) } };
     parser.onEnter.call(state);
-    for (const run of draws) {
-      wrapper.call({ threadId: 1, returnAddress: sites.wrapperCaller });
-      draw.call({ threadId: 1, context: { draw: run } });
-    }
-    parser.onLeave.call(state);
+    return () => parser.onLeave.call(state);
   }
-  invocation([row(3, '一', 906)]);
-  invocation([row(7, '二', 952, true)]);
-  for (let i = 0; i < 127; i++) draw.call({ threadId: 99 });
-  expire();
-  assert.equal(detached, 3);
-  assert.equal(results.length, 1);
-  assert.equal(results[0][0], null);
-  assert.equal(results[0][2]['incomplete-body'], 2);
-  assert.equal(results[0][2]['drawer-budget'], 1);
+  function invocation(draws, extraWrapper = false, unrelated = false) {
+    const leave = enter();
+    if (unrelated) draw.call({ threadId: 1, context: { unrelated: true } });
+    const wrap = () => wrapper.call({ threadId: 1, returnAddress: sites.wrapper,
+      context: { rsp: { readPointer: () => sites.wrapperCaller } } });
+    for (const run of draws) {
+      wrap();
+      draw.call({ threadId: 1, context: { draw: run, error: run.error } });
+    }
+    if (extraWrapper) wrap();
+    leave();
+  }
+  return {
+    enter, invocation, expire, results,
+    loseBinding: () => { bound = false; },
+    mutatePreparation: () => { prepared = false; },
+    visitUnrelatedDraws(count) {
+      for (let i = 0; i < count; i++) draw.call({ threadId: 99 });
+    },
+    result() {
+      assert.equal(detached, 3);
+      assert.equal(results.length, 1);
+      return { candidate: results[0][0], rejections: results[0][2] };
+    },
+  };
+}
+
+const validDraws = [row(3, '一', 906), row(7, '二', 952, true)];
+
+test('the observer separates invocations and ignores callbacks after its budget closes', () => {
+  const observation = observeWindow();
+  observation.invocation([validDraws[0]]);
+  observation.invocation([validDraws[1]]);
+  observation.visitUnrelatedDraws(127);
+  observation.expire();
+  const { candidate, rejections } = observation.result();
+  assert.equal(candidate, null);
+  assert.equal(rejections['incomplete-body'], 2);
+  assert.equal(rejections['drawer-budget'], 1);
+});
+
+test('two matching layouts cannot hide a later conflicting complete redraw', () => {
+  const observation = observeWindow();
+  observation.invocation(validDraws);
+  observation.invocation(validDraws);
+  assert.equal(observation.results.length, 0);
+  observation.invocation([validDraws[0], row(7, '二', 960, true)]);
+  const { candidate, rejections } = observation.result();
+  assert.equal(candidate, null);
+  assert.equal(rejections['conflicting-invocations'], 1);
+});
+
+test('unrelated drawer calls inside the parser leave complete body accounting intact', () => {
+  const observation = observeWindow();
+  observation.invocation(validDraws, false, true);
+  observation.expire();
+  const { candidate, rejections } = observation.result();
+  assert.equal(candidate?.cells.length, 2);
+  assert.deepEqual(Object.keys(rejections), []);
+});
+
+test('later incomplete, unaccounted or unverified draws retire the buffered candidate', () => {
+  for (const [draws, extraWrapper, reason] of [
+    [[], false, 'no-body-draw'],
+    [[], true, 'unobserved-draw-route'],
+    [[validDraws[0]], false, 'incomplete-body'],
+    [[...validDraws], true, 'unobserved-draw-route'],
+    [[{ ...validDraws[0], error: 'glyph-key-mismatch' }], false, 'glyph-key-mismatch'],
+  ]) {
+    const observation = observeWindow();
+    observation.invocation(validDraws);
+    observation.invocation(draws, extraWrapper);
+    observation.expire();
+    const { candidate, rejections } = observation.result();
+    assert.equal(candidate, null, reason);
+    assert.equal(rejections[reason], 1);
+  }
+});
+
+test('a later disabled command gate invalidates a complete layout', () => {
+  const observation = observeWindow({ command: true });
+  const draws = [row(6, '一', 906), row(10, '二', 952, true)];
+  observation.invocation(draws);
+  observation.invocation([{ ...draws[0], commandFlag: 1 }, draws[1]]);
+  observation.expire();
+  const { candidate, rejections } = observation.result();
+  assert.equal(candidate, null);
+  assert.equal(rejections['command-state-unverified'], 1);
+});
+
+test('recovery requires a fresh complete layout and preserves evidence of conflicting geometry', () => {
+  for (const [last, accepted] of [[validDraws, true], [[validDraws[0], row(7, '二', 968, true)], false]]) {
+    const observation = observeWindow();
+    observation.invocation(validDraws);
+    observation.invocation([validDraws[0]]);
+    observation.invocation(last);
+    observation.expire();
+    const { candidate, rejections } = observation.result();
+    assert.equal(Boolean(candidate), accepted);
+    assert.equal(rejections['incomplete-body'], 1);
+    assert.equal(rejections['conflicting-invocations'], accepted ? undefined : 1);
+  }
+});
+
+test('in-flight redraws, lost binding and changed prepared bytes prevent publication', () => {
+  for (const [duringInvocation, onExpiry, reason] of [
+    [() => {}, true, 'incomplete-invocation'],
+    [observation => observation.loseBinding(), false, 'invocation-retired'],
+    [observation => observation.mutatePreparation(), false, 'prepared-source-changed'],
+  ]) {
+    const observation = observeWindow();
+    observation.invocation(validDraws);
+    const leave = observation.enter();
+    duringInvocation(observation);
+    if (onExpiry) observation.expire();
+    leave();
+    const { candidate, rejections } = observation.result();
+    assert.equal(candidate, null, reason);
+    assert.equal(rejections[reason], 1);
+  }
 });

@@ -60,7 +60,8 @@ function shadowPlan(bytes, captured) {
             i += char.length;
             byteOffset += width;
         }
-        const span = bytes.subarray(units[0]?.start ?? offset, units.at(-1)?.end ?? offset);
+        if (!text.trim()) throw new Error(offset === last ? "empty-terminal-row" : "empty-authored-row");
+        const span = bytes.subarray(units[0].start, units.at(-1).end);
         const length = units.reduce((size, unit) => size + unit.end - unit.start, 0);
         const expectedBytes = span.length === length
             ? span
@@ -74,15 +75,14 @@ function shadowPlan(bytes, captured) {
         index++;
     }
     if (decoded !== captured) throw new Error("capture-source-mismatch");
-    if (!rows.at(-1)?.units.length) throw new Error("empty-terminal-row");
-    return { rows: rows.filter(row => row.units.length), invisible, commands, end: last };
+    return { rows, invisible, commands, end: last };
 }
 
 function finishShadowInvocation(plan, frame) {
     if (!frame.exited || !frame.current) throw new Error("invocation-retired");
     if (frame.error) throw new Error(frame.error);
-    if (!frame.draws.length) throw new Error("no-body-draw");
     if (frame.wrappers !== frame.draws.length) throw new Error("unobserved-draw-route");
+    if (!frame.draws.length) throw new Error("no-body-draw");
     if (frame.draws.length !== plan.rows.length) throw new Error("incomplete-body");
     const cells = [];
     let bottom = 0;
@@ -147,8 +147,7 @@ function readShadowDraw(c, frame, sites) {
     const stack = c.r11;
     const range = Process.findRangeByAddress(stack);
     if (!range?.protection.startsWith("r") || stack.add(0x880).compare(range.base.add(range.size)) > 0 ||
-        stack.add(0x880).compare(frame.base) > 0 || !stack.readPointer().equals(sites.innerCaller) ||
-        !stack.add(0x4c0).readPointer().equals(sites.outerCaller) ||
+        stack.add(0x880).compare(frame.base) > 0 ||
         !stack.add(0x6a0).readPointer().equals(sites.sharedReturn) ||
         !stack.add(0x720).readPointer().equals(sites.wrapperCaller) ||
         !stack.add(0x698).readPointer().equals(stack.add(0x828)) ||
@@ -175,19 +174,29 @@ function readShadowDraw(c, frame, sites) {
 function watchShadowWindow(sites, sample, dismissal, stillPrepared, finish) {
     const listeners = [];
     const frames = new Map();
+    const pending = new Set();
     const started = Date.now();
-    const counts = { entries: 0, invocations: 0, wrappers: 0, drawer_visits: 0, draws: 0, complete: 0 };
+    const counts = { entries: 0, invocations: 0, bound_invocations: 0, wrappers: 0,
+        drawer_visits: 0, draws: 0, complete: 0, command_complete: 0 };
     const rejections = Object.create(null);
     let timer;
     let stopped = false;
     let candidate = null;
     const reject = reason => { rejections[reason] = (rejections[reason] ?? 0) + 1; };
+    function rejectInvocation(reason) {
+        // A later failed observation supersedes the buffered candidate. Only a
+        // newly complete invocation can restore it within this window.
+        candidate = null;
+        reject(reason);
+    }
     function stop(reason) {
         if (stopped) return;
+        if (!reason && pending.size) reason = "incomplete-invocation";
         stopped = true;
         clearTimeout(timer);
         for (const listener of listeners) listener.detach();
         frames.clear();
+        pending.clear();
         if (reason) reject(reason);
         finish(reason ? null : candidate, counts, rejections, Date.now() - started);
     }
@@ -210,13 +219,15 @@ function watchShadowWindow(sites, sample, dismissal, stillPrepared, finish) {
                     const entry = sample.entries.find(item => item.cursor.equals(effective));
                     if (!entry) return;
                     if (!stillPrepared(entry)) return stop("prepared-source-changed");
+                    if (sample.reference && entry !== sample.reference.entry) return stop("prepared-entry-changed");
                     const commandAddress = rcx.add(0x2452);
                     this.frame = { entry, base: rsp.sub(0x488), plan: entry.plan, draws: [], wrappers: 0,
                         commandAddress, commandFlag: entry.plan.commands ? commandAddress.readU8() : null };
                     counts.invocations++;
+                    pending.add(this.frame);
                     frames.set(this.threadId, this.frame);
                 } catch (_) {
-                    reject("parser-entry-read");
+                    rejectInvocation("parser-entry-read");
                 }
             },
             onLeave() {
@@ -225,21 +236,30 @@ function watchShadowWindow(sites, sample, dismissal, stillPrepared, finish) {
                 else frames.delete(this.threadId);
                 const frame = this.frame;
                 if (!frame) return;
+                pending.delete(frame);
                 try {
                     frame.exited = true;
-                    frame.current = frame.object && stillPrepared(frame.entry) &&
-                        dismissal.matchesTextbox(frame.object, { preparedEntry: frame.entry });
-                    if (!frame.draws.length && !frame.error) return reject("no-body-draw");
+                    if (!stillPrepared(frame.entry)) return stop("prepared-source-changed");
+                    const object = frame.object ?? sample.object;
+                    if (object && !dismissal.matchesTextbox(object, { preparedEntry: frame.entry })) {
+                        return stop("invocation-retired");
+                    }
+                    if (!frame.draws.length && !frame.error && !frame.wrappers) return rejectInvocation("no-body-draw");
+                    if (frame.wrappers !== frame.draws.length) return rejectInvocation(frame.error ?? "unobserved-draw-route");
+                    frame.current = Boolean(frame.object);
+                    if (frame.current) counts.bound_invocations++;
                     frame.exitCommandFlag = frame.plan.commands ? frame.commandAddress.readU8() : null;
                     const cells = finishShadowInvocation(frame.plan, frame);
                     counts.complete++;
-                    if (candidate && JSON.stringify(candidate.cells) !== JSON.stringify(cells)) {
+                    if (frame.plan.commands) counts.command_complete++;
+                    const signature = JSON.stringify(cells);
+                    if (sample.reference && sample.reference.signature !== signature) {
                         return stop("conflicting-invocations");
                     }
-                    candidate ??= { cells, entry: frame.entry, object: frame.object };
-                    if (counts.complete >= 2) stop();
+                    sample.reference ??= { entry: frame.entry, signature };
+                    candidate = { cells, entry: frame.entry, object: frame.object };
                 } catch (error) {
-                    reject(error.message);
+                    rejectInvocation(error.message);
                 }
             },
         }));
@@ -249,7 +269,14 @@ function watchShadowWindow(sites, sample, dismissal, stillPrepared, finish) {
             const frame = frames.get(this.threadId);
             if (!frame) return;
             frame.wrappers++;
-            if (frame.wrappers > SHADOW_MAX_ROWS || !this.returnAddress.equals(sites.wrapperCaller)) {
+            try {
+                // This instruction listener reports its own address as the
+                // Frida returnAddress. The wrapper prologue has not moved RSP.
+                if (frame.wrappers > SHADOW_MAX_ROWS ||
+                    !this.context.rsp.readPointer().equals(sites.wrapperCaller)) {
+                    frame.error ??= "unobserved-draw-route";
+                }
+            } catch (_) {
                 frame.error ??= "unobserved-draw-route";
             }
         }));
@@ -259,11 +286,14 @@ function watchShadowWindow(sites, sample, dismissal, stillPrepared, finish) {
             const frame = frames.get(this.threadId);
             if (!frame || frame.error) return;
             try {
+                // Other text reaches this instruction even during a matching
+                // parser pass. Any missing body draw still fails wrapper accounting.
+                if (!hasNativeRunCallers(this.context, sites)) return;
                 if (frame.wrappers !== frame.draws.length + 1) throw new Error("unobserved-draw-route");
                 const object = dismissal.textbox({ rbp: frame.base }, { preparedEntry: frame.entry }, true);
                 if (!object) throw new Error("textbox-unbound");
                 sample.object ??= object;
-                    if (!sample.object.equals(object)) return stop("textbox-reused");
+                if (!sample.object.equals(object)) return stop("textbox-reused");
                 frame.object = object;
                 frame.draws.push(readShadowDraw(this.context, frame, sites));
                 counts.draws++;
@@ -310,6 +340,8 @@ function createShadowSampler(image, nativeSites, dismissal, stillPrepared) {
                 sample.elapsed += ms;
                 if (active !== sample) return;
                 sample.stop = null;
+                let definitive = ["conflicting-invocations", "textbox-reused", "prepared-source-changed",
+                    "prepared-entry-changed", "invocation-retired", "instrumentation-setup"].find(reason => reasons[reason]);
                 if (candidate) {
                     try {
                         if (!stillPrepared(candidate.entry) ||
@@ -320,12 +352,10 @@ function createShadowSampler(image, nativeSites, dismissal, stillPrepared) {
                         report(sample, "sampled", null, candidate.cells);
                         return;
                     } catch (_) {
-                        sample.rejections["invocation-retired"] = (sample.rejections["invocation-retired"] ?? 0) + 1;
+                        definitive = "invocation-retired";
+                        sample.rejections[definitive] = (sample.rejections[definitive] ?? 0) + 1;
                     }
                 }
-                const definitive = ["conflicting-invocations", "textbox-reused", "prepared-source-changed",
-                    "instrumentation-setup"]
-                    .find(reason => reasons[reason]);
                 if (!definitive && sample.attempts < SHADOW_DELAYS.length) schedule(sample);
                 else {
                     active = null;
