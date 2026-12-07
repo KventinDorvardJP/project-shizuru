@@ -12,14 +12,29 @@ from .capture import run_capture, status
 from .sen3_active import ActivePageDiagnostics, positioning_source
 
 
-def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False):
+def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, specimens=None):
     stop = Event()
     protocol = sys.stdout
+    collector_options = {}
+    viewport = None
+    if specimens is not None:
+        from .sen3_specimens import SpecimenWriter, ViewportHistory
+        viewport = ViewportHistory()
+        collector_options["specimen_factory"] = lambda *args: SpecimenWriter(specimens, *args, viewport=viewport)
 
     def watch_parent():
-        # The companion holds this pipe open and sends no data.
         try:
-            os.read(sys.stdin.fileno(), 1)
+            if viewport is None:
+                # Without the recorder, the companion holds the pipe open and sends no data.
+                os.read(sys.stdin.fileno(), 1)
+                return
+            for line in iter(lambda: sys.stdin.buffer.readline(2048), b""):
+                try:
+                    event = json.loads(line)
+                    if isinstance(event, dict):
+                        viewport.add(event)
+                except ValueError:
+                    continue
         finally:
             stop.set()
 
@@ -81,7 +96,8 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False):
 
     Thread(target=watch_parent, daemon=True).start()
     with redirect_stdout(DialogueOutput() if logging else sys.stderr):
-        run_capture(frida, sen3, source=positioning_source(shadow=shadow), overlay=session, stop=stop)
+        run_capture(frida, sen3, source=positioning_source(shadow=shadow, specimens=specimens is not None),
+                    overlay=session, stop=stop, **collector_options)
     if lookup and stop.is_set():
         # On Windows a Frida descendant can keep the redirected handles open
         # after this process has detached and exited normally.

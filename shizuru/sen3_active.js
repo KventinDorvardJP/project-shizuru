@@ -105,7 +105,8 @@ function installTextboxDismissal(image, invalidate) {
         for (const site of sites) {
             listeners.push(Interceptor.attach(image.base.add(site.rva), function () {
                 const context = this.context;
-                if (site.writesState(context)) invalidate(context.rbx, site.reason, retainsType);
+                if (site.writesState(context)) invalidate(context.rbx, site.reason, retainsType,
+                    site.reason === "native-close" ? context.rax.toInt32() : context.rdi.toInt32());
             }));
         }
     } catch (error) {
@@ -127,18 +128,23 @@ function installTextboxDismissal(image, invalidate) {
             : start.compare(page.start) >= 0 && start.compare(page.end) < 0;
     }
 
+    function textboxObject(frame, parserQualified) {
+        // The display parser saves the body renderer's RBX at entry.
+        // Verify all three returns before reading any object fields.
+        // Frida can replace the parser's stack return when onLeave is installed.
+        if ((!parserQualified && !frame.add(0x488).readPointer().equals(parserCaller)) ||
+            !frame.add(0x588).readPointer().equals(bodyCaller) ||
+            !frame.add(0x6b8).readPointer().equals(drawCaller)) return null;
+        return frame.add(0x478).readPointer();
+    }
+
     return {
         matchesTextbox,
+        textboxObject,
+        retainsType,
         textbox(context, page, parserQualified) {
-            // The display parser saves the body renderer's RBX at entry.
-            // Verify all three returns before reading any object fields.
-            const frame = context.rbp;
-            // Frida can replace the parser's stack return when onLeave is installed.
-            if ((!parserQualified && !frame.add(0x488).readPointer().equals(parserCaller)) ||
-                !frame.add(0x588).readPointer().equals(bodyCaller) ||
-                !frame.add(0x6b8).readPointer().equals(drawCaller)) return null;
-            const object = frame.add(0x478).readPointer();
-            return matchesTextbox(object, page) ? object : null;
+            const object = textboxObject(context.rbp, parserQualified);
+            return object && matchesTextbox(object, page) ? object : null;
         },
         detach() {
             for (const listener of listeners) listener.detach();
@@ -245,21 +251,26 @@ function createActiveSampler(image) {
     let dismissal;
     let setupError;
     let shadow;
+    let specimens;
     try {
         sites = nativeRunSites(image);
         if (Instruction.parse(image.base.add(0x301b20)).mnemonic !== "mov") {
             throw new Error("dialogue parser site mismatch");
         }
         sites.parserCaller = image.base.add(0x3019c5);
-        dismissal = installTextboxDismissal(image, (object, reason, retainsType) => {
+        dismissal = installTextboxDismissal(image, (object, reason, retainsType, nextFlags) => {
             if (active?.textbox?.equals(object) && retainsType(object)) clear(reason);
             else if (shadow?.owns(object) && retainsType(object)) shadow.clear(reason);
+            specimens?.dismiss(object, reason, nextFlags);
         });
     } catch (error) {
         setupError = error.message;
     }
+    if (typeof createSpecimenRecorder === "function") {
+        specimens = createSpecimenRecorder(image, sites, dismissal, captureTime);
+    }
     if (typeof SHIZURU_NATIVE_SHADOW !== "undefined" && SHIZURU_NATIVE_SHADOW) {
-        shadow = createShadowSampler(image, sites, dismissal, stillPrepared);
+        shadow = createShadowSampler(image, sites, dismissal, stillPrepared, specimens?.decision);
     }
 
     // Allow ordinary reveal to finish, using a finite number of short windows
@@ -280,12 +291,14 @@ function createActiveSampler(image) {
 
     function report(sample, error, runs = [], visits = 0, dismissalBound, measuredAdvances = false, segmentedRuby = false) {
         const { voiceEntry, presentation, trailingEmptyLine } = sample.page?.preparedEntry ?? {};
-        send({ type: "page-runs", pageId: sample.id, error, runs, visits, dismissalBound,
+        const result = { type: "page-runs", pageId: sample.id, error, runs, visits, dismissalBound,
             ...(measuredAdvances ? { measuredAdvances: true } : {}),
             ...(segmentedRuby ? { segmentedRuby: true } : {}),
             ...(voiceEntry ? { voiceEntry } : {}),
             ...(presentation ? { presentation } : {}),
-            ...(trailingEmptyLine ? { trailingEmptyLine: true } : {}) });
+            ...(trailingEmptyLine ? { trailingEmptyLine: true } : {}) };
+        send(result);
+        specimens?.decision(result);
     }
 
     function clear(reason) {
@@ -362,6 +375,7 @@ function createActiveSampler(image) {
     }
 
     return {
+        specimens,
         captureTime,
         observeCursor(threadId, context) {
             observeCursor?.(threadId, context);
@@ -371,6 +385,7 @@ function createActiveSampler(image) {
         },
         clear,
         detach() {
+            specimens?.stop();
             shadow?.clear("detached");
             retire();
             dismissal?.detach();

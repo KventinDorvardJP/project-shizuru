@@ -109,6 +109,27 @@ npm.cmd --prefix overlay start -- --full-client --shadow-native --log=failed
 
 The overlay requires a rebuilt native presenter after updating to issue #11. [Positioning contract](docs/specifications/cs3-positioning-contract.md) · [Replay results and supported forms](docs/investigations/cs3-shadow-mapper-validation.md)
 
+### Automatic native failure specimens
+
+Enable the private recorder before playing. It captures prepared source, timed parser and draw samples, and the existing positioning decisions. It saves failures automatically and keeps a few successful comparisons. `--shadow-native` also records shadow mapper decisions when enabled.
+
+```powershell
+.\.venv\Scripts\python.exe -m shizuru --native-positioning --specimens
+npm.cmd --prefix overlay run build:native
+npm.cmd --prefix overlay start -- --full-client --yomitan --specimens
+```
+
+Files go to the Git-ignored `.local/cs3-specimens/` directory. They can contain original dialogue and native memory excerpts. The recorder defaults to 24 files and 16 MiB of completed specimens, with up to four successful comparisons. Set `SHIZURU_SPECIMEN_FILES`, `SHIZURU_SPECIMEN_MIB` or `SHIZURU_SPECIMEN_CONTROLS` before launching to change the limits. The terminal reports the directory, write errors and shutdown totals.
+
+After detaching, inspect a specimen or recompute literal source spans and native advances from its raw operands. The reader's default output omits the original dialogue. `--raw` prints the complete private payload.
+
+```powershell
+$specimen = Get-ChildItem .local/cs3-specimens -Filter '*.json.gz' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+.\.venv\Scripts\python.exe -m shizuru.sen3_specimen_replay --replay $specimen.FullName
+```
+
+[Specimen format, limits and validation](docs/specifications/cs3-native-specimens.md) · [Issue #12](https://github.com/KventinDorvardJP/project-shizuru/issues/12)
+
 ### Live diagnostic character boundaries
 
 Set up the same x64 Python 3.12 venv and Frida 17.30.1 as above. Install x64 Node.js 22.12 or later and the x64 .NET 10 SDK with Windows Desktop support. The npm lockfile pins Electron 44.10.1. From the repository root in an interactive Windows terminal:

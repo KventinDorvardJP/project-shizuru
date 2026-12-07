@@ -97,7 +97,7 @@ function cleanDialogue(text) {
         .replace(/\\n/g, "\n");
 }
 
-function decodePages(address, shadow = false) {
+function decodePages(address, shadow = false, trace = null) {
     const pages = [];
     let start = 0;
     let offset = 0;
@@ -106,6 +106,12 @@ function decodePages(address, shadow = false) {
     let lineStart = 0;
     let sourceControl = null;
     let separator = null;
+
+    function readByte(index) {
+        const byte = address.add(index).readU8();
+        if (trace) trace.frontier = index + 1;
+        return byte;
+    }
 
     function finishPage(boundary) {
         const captureOnly = projected !== text;
@@ -121,6 +127,8 @@ function decodePages(address, shadow = false) {
                 ...(captureOnly ? { geometryDetail: "renderer correspondence for capture-only controls is unverified" }
                     : removedMaPrefix ? { geometryDetail: "renderer correspondence for #M_A pages is unverified" } : {}),
             };
+            if (trace) page.sourceSpan = { start, end: offset + 1, boundary, sourceControl,
+                separator: separator === null ? null : start - 1 };
             if (shadow) {
                 try {
                     page.shadowEntries = snapshotShadowEntry(page, separator, boundary);
@@ -169,10 +177,10 @@ function decodePages(address, shadow = false) {
     }
 
     while (offset < BUFFER_LIMIT) {
-        const byte = address.add(offset).readU8();
+        const byte = readByte(offset);
         if (byte >= 0x20) {
             const run = offset++;
-            while (offset < BUFFER_LIMIT && address.add(offset).readU8() >= 0x20) {
+            while (offset < BUFFER_LIMIT && readByte(offset) >= 0x20) {
                 offset++;
             }
             if (offset < BUFFER_LIMIT) {
@@ -267,13 +275,20 @@ function installHooks() {
     let pages = [];
     let pageId = 0;
     const positioning = typeof createActiveSampler === "function" ? createActiveSampler(image) : null;
+    const specimens = positioning?.specimens;
     function collectPages() {
         positioning?.clear();
+        const preparation = specimens?.prepare(this.context.r8, this.context.rip, this.threadId);
         pages = [];
+        let failure = null;
         try {
-            pages = decodePages(this.context.r8, typeof SHIZURU_NATIVE_SHADOW !== "undefined" && SHIZURU_NATIVE_SHADOW);
+            pages = decodePages(this.context.r8, typeof SHIZURU_NATIVE_SHADOW !== "undefined" && SHIZURU_NATIVE_SHADOW,
+                preparation);
         } catch (error) {
-            send({ type: "decode-error", detail: error.message });
+            failure = error.message;
+            send({ type: "decode-error", detail: failure });
+        } finally {
+            specimens?.decoded(preparation, pages, failure);
         }
     }
 
@@ -291,8 +306,10 @@ function installHooks() {
                 const capturedNs = positioning?.captureTime();
                 send({ type: "dialogue", game: "sen3", text: page.text, pageId: id,
                     ...(capturedNs === undefined ? {} : { capturedNs }) });
+                specimens?.display(id, page, this.context, capturedNs, this.threadId);
                 positioning?.showPage(id, page, this.context);
             }
+            specimens?.cursor(this.threadId, this.context);
         }));
         Interceptor.flush();
     } catch (error) {

@@ -9,10 +9,12 @@ from .capture import status
 from .sen3_positioning import map_page, map_ruby_page, map_trailing_empty_page
 
 
-def positioning_source(*, shadow=False):
+def positioning_source(*, shadow=False, specimens=False):
     names = ("sen3_sample.js", "sen3_active.js")
     if shadow:
         names += ("sen3_shadow.js",)
+    if specimens:
+        names += ("sen3_specimens.js",)
     scripts = [sen3.SCRIPT.with_name(name) for name in names] + [sen3.SCRIPT]
     source = "\n".join(script.read_text(encoding="utf-8") for script in scripts)
     return '"use strict";\nconst SHIZURU_NATIVE_SHADOW = true;\n' + source if shadow else source
@@ -41,17 +43,21 @@ class ActivePageDiagnostics:
         self.position_revision = 0
         self.shadow_enabled = shadow
         self.shadow_finished = False
+        self.specimens = None
 
     @staticmethod
     def log(event):
         status(json.dumps(event, ensure_ascii=False, allow_nan=False))
 
     def publish(self, state, cells=(), **detail):
-        self.emit({
+        event = {
             "type": "active-page", "session_id": self.session_id, "page_id": self.page_id,
             "text": self.text, "state": state, "visibility": "unverified",
             "cells": [asdict(cell) for cell in cells], **detail,
-        })
+        }
+        if self.specimens is not None:
+            self.specimens.position(event)
+        self.emit(event)
 
     def publish_position(self, state, cells=(), *, invisible_spans=(), **detail):
         if state == "sampled" and invisible_spans:
@@ -78,12 +84,15 @@ class ActivePageDiagnostics:
             except (KeyError, TypeError, ValueError):
                 outcome = "unavailable"
                 payload = {**payload, "reason": "invalid-shadow-projection"}
-        self.emit({
+        event = {
             "type": "position-shadow", "session_id": self.session_id, "page_id": self.page_id,
             "position_source": "native-shadow", "outcome": outcome, **position,
             **{key: payload[key] for key in ("reason", "attempts", "elapsed_ms", "counts", "rejections")
                if key in payload},
-        })
+        }
+        if self.specimens is not None:
+            self.specimens.position(event)
+        self.emit(event)
 
     def clear(self, reason=None):
         if self.page_id is not None:

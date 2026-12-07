@@ -170,7 +170,9 @@ internal sealed class Tracker : IDisposable
         {
             Console.WriteLine(JsonSerializer.Serialize(new
             {
-                pid, revision, epoch, epoch_ns = epochNs, snapshot.State, snapshot.X, snapshot.Y,
+                pid, revision, epoch, epoch_ns = epochNs,
+                observed_ns = ((Int128)Stopwatch.GetTimestamp() * 1_000_000_000 / Stopwatch.Frequency).ToString(),
+                snapshot.State, snapshot.X, snapshot.Y,
                 snapshot.Width, snapshot.Height, snapshot.Dpi,
             }));
             last = snapshot;

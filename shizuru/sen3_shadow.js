@@ -308,7 +308,7 @@ function watchShadowWindow(sites, sample, dismissal, stillPrepared, finish) {
     return stop;
 }
 
-function createShadowSampler(image, nativeSites, dismissal, stillPrepared) {
+function createShadowSampler(image, nativeSites, dismissal, stillPrepared, record) {
     let sites;
     let active;
     try {
@@ -317,10 +317,12 @@ function createShadowSampler(image, nativeSites, dismissal, stillPrepared) {
         // An optional observer must not interrupt the qualified sampler.
     }
     function report(sample, outcome, reason, cells = []) {
-        send({ type: "page-shadow", pageId: sample.id, source: SHADOW_SOURCE, outcome, reason, cells,
+        const result = { type: "page-shadow", pageId: sample.id, source: SHADOW_SOURCE, outcome, reason, cells,
             invisible: outcome === "sampled" ? sample.plan.invisible : [],
             attempts: sample.attempts, elapsed_ms: sample.elapsed, counts: sample.counts,
-            rejections: sample.rejections });
+            rejections: sample.rejections };
+        send(result);
+        record?.(result);
     }
     function clear(reason) {
         const sample = active;

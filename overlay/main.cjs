@@ -49,6 +49,21 @@ let paintTimeout;
 let lastViewport;
 let lastSuppression;
 let log;
+let specimenViewportWriting = false;
+let specimenViewportPending;
+
+function sendSpecimenViewport(snapshot) {
+  if (!values.specimens || stopping) return;
+  if (snapshot) specimenViewportPending = snapshot;
+  if (!backendChild || specimenViewportWriting || !specimenViewportPending) return;
+  const current = specimenViewportPending;
+  specimenViewportPending = undefined;
+  specimenViewportWriting = true;
+  backendChild.stdin.write(`${JSON.stringify({ ...current, full_client: state.options.fullClient })}\n`, error => {
+    specimenViewportWriting = false;
+    if (!error) sendSpecimenViewport();
+  });
+}
 
 function overlayMessage(message, fullOnly = false) {
   console.error(message);
@@ -291,6 +306,7 @@ async function start() {
       return;
     }
     state.viewport(snapshot);
+    sendSpecimenViewport(snapshot);
     const viewport = viewportStatus(state.view, state.options.fullClient, state.options.lookup);
     if (viewport !== lastViewport) {
       overlayMessage(`Overlay viewport: ${viewport}.`);
@@ -300,9 +316,11 @@ async function start() {
   });
   const parameters = ['-m', 'shizuru', '--overlay-backend'];
   if (values['shadow-native']) parameters.push('--shadow-native');
+  if (values.specimens) parameters.push('--specimens');
   if (log) parameters.push('--overlay-log');
   if (runtime) parameters.push('--overlay-lookup');
   backendChild = spawnChild(python, parameters, 'Capture backend', 'backend');
+  sendSpecimenViewport();
   readEvents(backendChild, event => {
     if (runtime && event.type === 'lookup-capture-stopped') {
       backendChild.lookupCaptureStopped = true;

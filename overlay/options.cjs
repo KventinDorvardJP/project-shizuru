@@ -14,6 +14,7 @@ function parseOptions(args) {
       'no-status': { type: 'boolean' },
       'no-boundaries': { type: 'boolean' },
       'shadow-native': { type: 'boolean' },
+      specimens: { type: 'boolean' },
       yomitan: { type: 'boolean' },
       'yomitan-settings': { type: 'boolean' },
       'import-dictionary': { type: 'string' },

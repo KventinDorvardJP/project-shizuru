@@ -1,0 +1,165 @@
+import io
+import random
+import struct
+import unittest
+from contextlib import redirect_stderr
+from pathlib import Path
+from queue import Queue
+from tempfile import TemporaryDirectory
+from threading import Event
+from unittest.mock import Mock, patch
+
+from shizuru.capture import receive
+from shizuru.sen3_specimen_replay import active_bytes, operands, read_specimen, source_candidates
+from shizuru.sen3_specimens import SpecimenLimits, SpecimenWriter, ViewportHistory
+
+
+def packet(record, *, kind="failure", final=True):
+    return {"record_id": record, "page_id": record, "kind": kind, "final": final,
+            "first_failure": {"reason": "fixture"} if kind == "failure" else None,
+            "transport": {"dropped": 0, "coalesced": 0}, "prepared": {"start": 0, "hex": "e6968702"}}
+
+
+def synthetic_draw():
+    metrics = {key: struct.unpack("<I", struct.pack("<f", value))[0] for key, value in
+               {"x_bits": 660, "y_bits": 905, "height_bits": 42, "stretch_bits": 1}.items()}
+    metrics.update(fixed=32, half=-1, units=64, transform="0x0")
+    return {"native_callers": True, "glyph_state": "terminated", "scratch": {"state": "observed", "hex": "e69687"},
+            "glyphs": [{"id": 9, "key": ord("文"), "metric_hex": "3000" + "00" * 9}], "metrics": metrics}
+
+
+class SpecimenReplayTest(unittest.TestCase):
+    def test_raw_glyph_and_cursor_operands_recompute_geometry(self):
+        test = synthetic_draw()
+        self.assertEqual(operands(test), {"state": "recomputed", "glyphs": 1, "font_key_matches": 1,
+                         "origin": [660, 905], "height": 42, "advances": [31.5]})
+        raw = active_bytes(packet(1), {"source_offset_in_preparation": 0,
+                                     "active_source": {"state": "matches-prepared", "bytes": 4}})
+        self.assertEqual(source_candidates(raw, bytes.fromhex(test["scratch"]["hex"]),
+                         {"status": "stack-observed", "flush_return_rva": 0x301FC2, "source_offset": 4})["anchored_span"], [0, 3])
+        self.assertEqual(source_candidates(raw, b"", {})["state"], "empty-scratch")
+        self.assertEqual(source_candidates(raw, raw[:-1], {})["state"], "unanchored")
+        test["metrics"]["transform"] = "0x100"
+        self.assertEqual(operands(test)["state"], "transform-unavailable")
+        test["glyph_state"] = "truncated"
+        self.assertEqual(operands(test)["state"], "truncated")
+
+    def test_specimen_payload_is_private_to_transport(self):
+        events = Queue()
+        for event in [{"type": "ready"}, {"type": "cs3-specimen", "packet": packet(1)},
+                      {"type": "dialogue", "game": "sen3", "text": "文", "pageId": 1}]:
+            events.put(("message", {"type": "send", "payload": event}))
+        events.put(("detached", ("process-terminated", None)))
+        diagnostics, specimen = Mock(), Mock()
+        with patch("sys.stdout", io.StringIO()) as output, redirect_stderr(io.StringIO()):
+            receive(events, "sen3", diagnostics, specimen_message=specimen)
+        self.assertEqual(output.getvalue(), "文\n\n")
+        self.assertEqual([call.args[0]["type"] for call in diagnostics.handle.call_args_list], ["dialogue"])
+        specimen.assert_called_once()
+
+    def test_viewport_selection_does_not_assign_a_later_layout_to_capture(self):
+        history = ViewportHistory()
+        point = {"pid": 4, "revision": 1, "epoch": 2, "epoch_ns": "9", "observed_ns": "10",
+                 "X": 12, "Y": 34, "Width": 1280, "Height": 720, "Dpi": 120, "full_client": True}
+        history.add(point)
+        history.add({**point, "observed_ns": "20", "epoch": 3})
+        result = history.for_occurrence(4, "15", "25")
+        self.assertEqual(result["at_capture"]["epoch"], 2)
+        self.assertEqual(result["changes"][0]["epoch"], 3)
+        self.assertIsNone(history.for_occurrence(4, "8", "30")["at_capture"])
+
+
+class SpecimenWriterTest(unittest.TestCase):
+    def writer(self, directory, limits=None):
+        return SpecimenWriter(limits or SpecimenLimits(), "a" * 32, 123, "bundle", directory=directory)
+
+    def test_atomic_final_replaces_checkpoint_and_pruning_prefers_failures(self):
+        with TemporaryDirectory() as temporary, redirect_stderr(io.StringIO()):
+            directory = Path(temporary)
+            writer = self.writer(directory, SpecimenLimits(files=2, bytes=3000, controls=1))
+            writer.submit(packet(1, kind="control", final=False))
+            writer.submit(packet(1, final=True))
+            writer.submit(packet(2, kind="control"))
+            writer.submit(packet(3))
+            writer.close()
+            self.assertFalse(writer.worker.is_alive())
+            paths = list(directory.glob("*.json.gz"))
+            self.assertEqual(len(paths), 2)
+            self.assertLessEqual(sum(path.stat().st_size for path in paths), 3000)
+            self.assertEqual({(read_specimen(p)["native"]["record_id"], read_specimen(p)["native"]["final"])
+                              for p in paths}, {(1, True), (3, True)})
+            self.assertEqual(list(directory.glob("*.partial")), [])
+
+    def test_byte_limit_retains_previous_final_if_the_update_is_too_large(self):
+        with TemporaryDirectory() as temporary, redirect_stderr(io.StringIO()):
+            directory = Path(temporary)
+            saved = Event()
+            save = SpecimenWriter._save
+
+            def observe_save(writer, artifact):
+                save(writer, artifact)
+                saved.set()
+
+            with patch.object(SpecimenWriter, "_save", observe_save):
+                writer = self.writer(directory, SpecimenLimits(files=8, bytes=900, controls=1))
+                writer.submit(packet(1))
+                self.assertTrue(saved.wait(1))
+                writer.submit({**packet(1), "irregular": random.Random(12).randbytes(4000).hex()})
+                writer.close()
+            paths = list(directory.glob("*.json.gz"))
+            self.assertEqual(len(paths), 1)
+            self.assertEqual(read_specimen(paths[0])["native"]["record_id"], 1)
+            self.assertEqual(writer.stats["skipped"], 1)
+
+    def test_reported_host_mapping_failure_is_not_kept_as_a_control(self):
+        with TemporaryDirectory() as temporary, redirect_stderr(io.StringIO()):
+            writer = self.writer(Path(temporary))
+            writer.position({"type": "active-page", "page_id": 1, "state": "unavailable", "detail": "host gate"})
+            writer.submit(packet(1, kind="control"))
+            writer.close()
+            specimen = read_specimen(next(Path(temporary).glob("*-failure.json.gz")))
+            self.assertEqual(specimen["native"]["first_failure"]["reason"], "host gate")
+
+    def test_qualified_recovery_counts_as_control_and_retains_early_no_draw(self):
+        with TemporaryDirectory() as temporary, redirect_stderr(io.StringIO()):
+            writer = self.writer(Path(temporary))
+            early = {**packet(1, final=False), "first_failure": {"reason": "observed-no-draw"}}
+            writer.submit(early)
+            writer.position({"page_id": 1, "state": "sampled", "dismissal_bound": True})
+            writer.submit({**early, "final": True, "recovery_invocation": 19})
+            writer.close()
+            files = list(Path(temporary).glob("*.json.gz"))
+            self.assertEqual(len(files), 1)
+            self.assertTrue(files[0].name.endswith("-control.json.gz"))
+            self.assertEqual(read_specimen(files[0])["native"]["first_failure"]["reason"], "observed-no-draw")
+
+    def test_queue_overload_is_bounded_and_a_disk_error_does_not_raise_on_capture_thread(self):
+        with TemporaryDirectory() as temporary, redirect_stderr(io.StringIO()) as terminal:
+            invalid_path = Path(temporary) / "is-a-file"
+            invalid_path.touch()
+            started, release = Event(), Event()
+            save = SpecimenWriter._save
+
+            def slower(writer, artifact):
+                started.set()
+                if release.wait(1):
+                    save(writer, artifact)
+
+            with patch.object(SpecimenWriter, "_save", slower):
+                writer = self.writer(invalid_path)
+                writer.submit(packet(1))
+                self.assertTrue(started.wait(1))
+                for record in range(2, 10):
+                    writer.submit(packet(record))
+                self.assertEqual(len(writer.pending), 4)
+                release.set()
+                writer.close()
+            self.assertEqual(writer.stats["queue_dropped"], 4)
+            self.assertEqual(writer.stats["queue_high_water"], 4)
+            self.assertEqual(writer.stats["disk_errors"], 5)
+            self.assertIn("specimen write failed", terminal.getvalue())
+            self.assertIn('"writer_incomplete": false', terminal.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
