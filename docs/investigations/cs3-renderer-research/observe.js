@@ -10,6 +10,21 @@ function bodyBytes(frame) {
     return buffer.slice(0, end);
 }
 
+function makeClock() {
+    const lib = Process.getModuleByName("kernel32.dll");
+    const counter = new NativeFunction(lib.getExportByName("QueryPerformanceCounter"), "int", ["pointer"]);
+    const frequency = new NativeFunction(lib.getExportByName("QueryPerformanceFrequency"), "int", ["pointer"]);
+    const value = Memory.alloc(8);
+    if (!frequency(value)) throw new Error("missing QPC frequency");
+    const hz = value.readS64().toNumber();
+    return () => {
+        if (!counter(value)) throw new Error("missing QPC");
+        const ticks = value.readS64().toNumber();
+        return Math.floor(ticks / hz) * 10000000 + Math.floor((ticks % hz) * 10000000 / hz);
+    };
+}
+const specimenClock = startAtQpc ? makeClock() : null;
+
 // These copies use the qualified run length, active font and the same metric
 // fields as readNativeRun. Preserve measured operands before applying its guards.
 function specimenDraw(c, size) {
@@ -297,6 +312,7 @@ function observe(target = null, reference = true, complete = send) {
                     if (saveSpecimen) {
                         const copy = { entry: ++sequence, caller, tid: this.threadId, stack: String(s),
                             mode: s.add(0xd0).readS32(), dispatch: [], draws: [] };
+                        if (specimenClock) copy.entryQpc100ns = specimenClock();
                         results.invocations.push(copy);
                         this.frame.copy = copy;
                     }
@@ -326,6 +342,7 @@ function observe(target = null, reference = true, complete = send) {
                 if (saveSpecimen && frame?.copy) {
                     const copy = frame.copy;
                     copy.exit = ++sequence;
+                    if (specimenClock) copy.exitQpc100ns = specimenClock();
                     if (frame.start && frame.end !== undefined) {
                         copy.pageBytes = byteString(frame.start, frame.end + 1);
                         copy.boundaryAtDispatch = frame.boundary;
@@ -564,4 +581,5 @@ function nextRejected() {
 }
 
 if (waitForRejected) nextRejected();
+else if (specimenClock) setTimeout(() => measure(), Math.max(0, Math.min(5000, (startAtQpc - specimenClock()) / 10000)));
 else measure();

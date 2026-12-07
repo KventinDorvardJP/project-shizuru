@@ -41,7 +41,10 @@ def main():
                         help="take a second window without the per-character dispatch hook")
     parser.add_argument("--specimen", action="store_true",
                         help="save original text-renderer operands and event order privately under .local")
+    parser.add_argument("--clock-at", type=int, help="start a held specimen near this QPC timestamp in 100 ns units")
     args = parser.parse_args()
+    if args.clock_at and (not args.specimen or args.compare or args.next_page or args.next_markup or args.next_rejected):
+        parser.error("--clock-at requires a single held --specimen window")
     device = frida.get_local_device()
     processes = device.enumerate_processes(scope="full")
     target = capture.select_target(processes, sen3)
@@ -59,6 +62,7 @@ def main():
     source += f"const anyPage = {json.dumps(args.next_page)};\n"
     source += f"const compareWindows = {json.dumps(args.compare)};\n"
     source += f"const saveSpecimen = {json.dumps(args.specimen)};\n"
+    source += f"const startAtQpc = {json.dumps(args.clock_at)};\n"
     source += (HERE / "projection.js").read_text(encoding="utf-8") + "\n"
     source += "\n" + (HERE / "observe.js").read_text(encoding="utf-8")
     messages = Queue()
@@ -69,7 +73,7 @@ def main():
         foreground_before = game_foreground(target.pid)
         script.load()
         try:
-            event = messages.get(timeout=50 if waiting else 4)
+            event = messages.get(timeout=50 if waiting else 9 if args.clock_at else 4)
             if event["type"] != "send":
                 raise RuntimeError(event.get("description", "Probe error"))
             result = {**event["payload"], "gameForegroundBefore": foreground_before,

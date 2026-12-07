@@ -1,5 +1,7 @@
 # CS3 source text and native glyphs
 
+**Start with the [consolidated implementation recommendation](implementation-recommendation.md).** It gives the acceptance rule for native positioning, the OCR handoff, the diagnostic recording contract and the remaining release questions. The [game-window pixel experiment](pixel-results.md) validates nine characters of one native row against the rendered image.
+
 The [failure specimen study](failure-specimens.md) gives a proposed recording strategy for ordinary gameplay and reports what could be recovered offline from original parser and glyph data. The [second round](round-two.md) covers cheaper source anchors, false matches in partial text and ambiguous ruby origins. [Continuation notes](CONTINUE.md) locate the private evidence and reproduction commands.
 
 Research for [issue #10](https://github.com/KventinDorvardJP/project-shizuru/issues/10) began on 2026-12-06 at `80857e5f34bf078fba12c75e3753e7334967c317`, verified against remote main. The local Steam manifest identifies app 991270, build 16668702. The Japanese AMD64 executable reports version 1.0.7 and hashes to `d9016f20dc5b7edee40c1e8128d8badc0103491296b343984d687e2317411f53`. Addresses in this report are relative to that image. The offline tools were CPython 3.12.10 and MSVC 14.44 DUMPBIN on Windows x64.

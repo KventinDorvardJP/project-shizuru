@@ -35,13 +35,44 @@ function substitute(bytes, start, end, captured, pointer) {
     }
 }
 
+// Lose an entire non-final draw while the last draw still ends at the page
+// delimiter. Independently remap the surviving bytes using the same brackets.
+function omittedRuns(m, body, units, stats) {
+    if (m.runs.length < 2 || m.runs.at(-1).end !== m.bytes.length - 2) return;
+    const source = m.bytes.toString("latin1");
+    for (let omitted = 0; omitted < m.runs.length - 1; omitted++) {
+        stats.trials++;
+        let lower = 0;
+        const observed = new Set();
+        let exact = true;
+        let mapped = true;
+        for (const [i, run] of m.runs.entries()) {
+            if (i === omitted) continue;
+            const text = body.slice(run.first,run.last).join("");
+            const literal = Buffer.from(text).toString("latin1");
+            exact &&= source.slice(run.end - literal.length,run.end) === literal;
+            const ranges = bracketRanges(units, text, lower, run.end);
+            if (!ranges) { mapped = false; break; }
+            for (const [start, end] of ranges) {
+                for (const unit of units) if (unit.start >= start && unit.end <= end) observed.add(unit.start);
+            }
+            lower = ranges.at(-1)[1];
+        }
+        if (exact && mapped) stats.suffixAndBracketAccept++;
+        if (mapped && m.spans.every(([start], i) => body[i] === "\n" || observed.has(start))) {
+            stats.coverageAccept++;
+        }
+    }
+}
+
 function auditOrigins(failures, byText, pointer) {
     const t = { occurrences: 0, withSameLineInteriorGap: 0, gapOnlyAtEdgesOrBreaks: 0,
         candidateRecords: 0, glyphChecks: 0, substitutionUnavailable: 0,
         substitutionDisagrees: 0, linearIndeterminate: 0, linearDisagrees: 0,
         deletionTrials: 0, stringOnlyFalseAccepts: 0, spelledHoleFalseAccepts: 0,
         modeledRuns: 0, discontiguousRuns: 0, suffixCorrect: 0, uniqueCorrect: 0, uniqueWrong: 0,
-        bracketCorrect: 0, bracketWrong: 0, bracketIndeterminate: 0 };
+        bracketCorrect: 0, bracketWrong: 0, bracketIndeterminate: 0,
+        omittedRun: { trials: 0, suffixAndBracketAccept: 0, coverageAccept: 0 } };
     for (const row of failures) {
         const matches = byText.get(row.text).filter(m => m.gate === row.detail);
         const bodies = new Set(matches.map(m => m.predicted));
@@ -59,6 +90,7 @@ function auditOrigins(failures, byText, pointer) {
             t.candidateRecords++;
             const bytes = m.bytes.toString("latin1");
             const units = sourceUnits(bytes);
+            omittedRuns(m, body, units, t.omittedRun);
             const origins = captureOrigins(units, captured);
             const starts = new Map(units.map(u => [u.start, u.end]));
             let lower = 0;

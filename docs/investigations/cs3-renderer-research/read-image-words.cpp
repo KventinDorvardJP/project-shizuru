@@ -1,0 +1,59 @@
+// Offline diagnostic. Read one BGRA image on stdin and return private OCR word
+// boxes on stdout. The caller handles comparison and publishes numerical results.
+#include <windows.h>
+#include <io.h>
+#include <fcntl.h>
+#include <cstdio>
+#include <vector>
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Globalization.h>
+#include <winrt/Windows.Graphics.Imaging.h>
+#include <winrt/Windows.Media.Ocr.h>
+#include <winrt/Windows.Storage.Streams.h>
+#include <winrt/Windows.Data.Json.h>
+
+using namespace winrt;
+using namespace winrt::Windows::Data::Json;
+using namespace winrt::Windows::Graphics::Imaging;
+using namespace winrt::Windows::Media::Ocr;
+
+int main(int argc, char** argv) {
+    if (argc != 3) return 2;
+    try {
+        init_apartment(apartment_type::multi_threaded);
+        const int w = atoi(argv[1]), h = atoi(argv[2]);
+        if (w <= 0 || h <= 0 || w > 4096 || h > 4096) return 2;
+        std::vector<uint8_t> bytes(static_cast<size_t>(w) * h * 4);
+        _setmode(_fileno(stdin), _O_BINARY);
+        if (std::fread(bytes.data(), 1, bytes.size(), stdin) != bytes.size()) return 2;
+        const auto engine = OcrEngine::TryCreateFromLanguage(winrt::Windows::Globalization::Language(L"ja-JP"));
+        if (!engine) { std::fputs("Japanese Windows OCR unavailable\n", stderr); return 1; }
+        winrt::Windows::Storage::Streams::DataWriter writer;
+        writer.WriteBytes(bytes);
+        const auto bitmap = SoftwareBitmap::CreateCopyFromBuffer(writer.DetachBuffer(),
+            BitmapPixelFormat::Bgra8, w, h, BitmapAlphaMode::Ignore);
+        const auto result = engine.RecognizeAsync(bitmap).get();
+        JsonArray lines;
+        for (const auto line : result.Lines()) {
+            JsonArray words;
+            for (const auto word : line.Words()) {
+                JsonArray item;
+                item.Append(JsonValue::CreateStringValue(word.Text()));
+                auto box = word.BoundingRect();
+                for (const float v : {box.X, box.Y, box.Width, box.Height}) item.Append(JsonValue::CreateNumberValue(v));
+                words.Append(item);
+            }
+            lines.Append(words);
+        }
+        JsonObject output;
+        output.Insert(L"lines", lines);
+        auto angle = result.TextAngle();
+        output.Insert(L"angle", angle ? JsonValue::CreateNumberValue(angle.Value()) : JsonValue::CreateNullValue());
+        auto text = to_string(output.Stringify());
+        std::fwrite(text.data(), 1, text.size(), stdout);
+    } catch (const hresult_error& e) {
+        std::fprintf(stderr,"Windows OCR HRESULT 0x%08x\n",static_cast<unsigned>(e.code().value));
+        return 1;
+    }
+}
