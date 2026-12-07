@@ -3,6 +3,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from queue import Queue
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -58,6 +59,24 @@ class CaptureTests(unittest.TestCase):
                 events.put(("message", {"type": "error", "description": "failed"}))
                 with self.assertRaisesRegex(capture.CaptureError, f"{stage} failure: failed"):
                     capture.receive(events, sen3.GAME_ID)
+
+    def test_detached_backlog_routes_positioning_only_to_the_specimen_drain(self):
+        events, detached = Queue(), Event()
+        detached.set()
+        dialogue = {"type": "dialogue", "game": sen3.GAME_ID, "pageId": 1, "text": "文"}
+        result = {"type": "page-runs", "pageId": 1, "error": "unavailable"}
+        checkpoint = {"type": "cs3-specimen", "packet": {}}
+        for payload in (dialogue, result, checkpoint):
+            events.put(("message", {"type": "send", "payload": payload}))
+        events.put(("detached", ("process-terminated", None)))
+        live, private, specimen = Mock(), Mock(), Mock()
+        with redirect_stdout(io.StringIO()) as stdout, redirect_stderr(io.StringIO()):
+            capture.receive(events, sen3.GAME_ID, live, detached,
+                            specimen_message=specimen, specimen_diagnostics=private)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual([call.args[0] for call in private.call_args_list], [dialogue, result])
+        specimen.assert_called_once_with(checkpoint)
+        live.handle.assert_not_called()
 
     def test_interrupt_unloads_and_detaches_each_session(self):
         device = Mock()

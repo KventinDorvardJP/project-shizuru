@@ -106,6 +106,7 @@ def inspect(specimen, *, replay=False):
     record = specimen["native"]
     result = {key: record.get(key) for key in ("record_id", "page_id", "kind", "final", "setup", "first_failure",
               "first_binding", "first_failed_invocation", "first_terminal_invocation", "recovery_invocation",
+              "first_renderer_anomaly", "mapper_failure",
               "retirement", "invocation_count", "invocations_evicted", "writer_truncated_invocations", "transport")}
     result.update(session_id=specimen["session"]["session_id"], preparation=record["preparation"],
                   display=record["display"], prepared_state=record["prepared"]["state"],

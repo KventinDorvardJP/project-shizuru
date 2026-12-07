@@ -126,8 +126,10 @@ function specimenInvocationResult(invocation) {
     if (!invocation.exit) return "incomplete-invocation";
     if (invocation.dropped || invocation.errors || invocation.wrapper_visits !== invocation.wrappers.length ||
         invocation.draw_visits !== invocation.draws.length) return "truncated-invocation";
-    if (!invocation.draw_visits) return invocation.wrapper_visits ? "unobserved-draw-route" : "observed-no-draw";
-    const body = invocation.draws.filter(draw => draw.buffer === "body" && draw.native_callers);
+    const nativeDraws = invocation.draws.filter(draw => draw.native_callers === true);
+    if (invocation.wrapper_visits > nativeDraws.length) return "unobserved-draw-route";
+    if (!invocation.draw_visits) return "observed-no-draw";
+    const body = nativeDraws.filter(draw => draw.buffer === "body");
     if (body.some(draw => draw.route?.flush_return_rva === 0x304aa4)) return "partial-reveal";
     if (body.some(draw => draw.route?.flush_return_rva === 0x301fc2 && draw.glyph_state === "terminated" &&
         draw.glyphs.length > 0)) return "terminal-body-draw";
@@ -141,6 +143,7 @@ function specimenLedger() {
     let firstFailure = null;
     let terminal = null;
     let recovery = null;
+    let firstAnomaly = null;
     return {
         add(invocation) {
             count++;
@@ -153,16 +156,23 @@ function specimenLedger() {
                 if (firstFailure) recovery ??= invocation;
             } else if (invocation.binding?.current) {
                 firstFailure ??= invocation;
+                // A stopped observation is a gap. A completed pass with a
+                // missing route, truncated evidence or regressed reveal is material.
+                if (["truncated-invocation", "unobserved-draw-route", "completion-unverified"].includes(result) ||
+                    (terminal && ["observed-no-draw", "partial-reveal"].includes(result))) {
+                    firstAnomaly ??= invocation;
+                }
             }
             return firstFailure === invocation;
         },
         snapshot() {
-            const invocations = [...new Set([...early, firstFailure, terminal, recovery, ...recent].filter(Boolean))]
+            const invocations = [...new Set([...early, firstFailure, terminal, recovery, firstAnomaly, ...recent].filter(Boolean))]
                 .sort((a, b) => a.entry.seq - b.entry.seq);
             return { invocations, invocation_count: count, invocations_evicted: count - invocations.length,
                 first_failed_invocation: firstFailure?.entry.seq ?? null,
                 first_terminal_invocation: terminal?.entry.seq ?? null,
-                recovery_invocation: recovery?.entry.seq ?? null };
+                recovery_invocation: recovery?.entry.seq ?? null,
+                first_renderer_anomaly: firstAnomaly?.entry.seq ?? null };
         },
     };
 }
@@ -231,7 +241,7 @@ function createSpecimenRecorder(image, sites, dismissal, clock) {
         wake ??= setImmediate(pump);
     }
 
-    function begin(page) {
+    function createRecord(page) {
         const prep = preparation;
         const span = page?.sourceSpan;
         const start = span?.separator ?? span?.start ?? 0;
@@ -240,13 +250,18 @@ function createSpecimenRecorder(image, sites, dismissal, clock) {
         const prepared = { address: String(prep.address.add(start)), span: span ?? null, start, end,
             state: hex?.length === (end - start) * 2 && end > start ? "observed" :
                 hex === undefined ? "unreadable" : "truncated", hex };
-        active = { record_id: ++recordId, page_id: null, opened: tick(), preparation: prep, page, prepared,
+        return { record_id: null, page_id: null, opened: tick(), preparation: prep, page, prepared,
             first_binding: null, retirement: null, first_failure: null, windows: [], decisions: [],
             display: null, sampled: false, ledger: specimenLedger() };
-        return active;
+    }
+
+    function activate(record) {
+        record.record_id = ++recordId;
+        return active = record;
     }
 
     function saveFrame(frame, reason) {
+        if (frame.record !== active) return;
         const invocation = frame.copy;
         invocation.result = specimenInvocationResult(invocation);
         if (reason) invocation.stop_reason = reason;
@@ -268,14 +283,29 @@ function createSpecimenRecorder(image, sites, dismissal, clock) {
         if (active && reason.endsWith("-budget")) failed(active, reason, current.data.stop);
     }
 
-    function retire(reason, detail = {}) {
+    function retire(reason, detail = {}, keepWindow = false) {
         for (const timer of windowTimers) clearTimeout(timer);
         windowTimers = [];
-        closeWindow(reason);
+        if (keepWindow) {
+            for (const frame of window.inflight) {
+                if (frame.record !== active) continue;
+                saveFrame(frame, reason);
+                window.inflight.delete(frame);
+                const thread = frame.copy.thread_id;
+                if (frames.get(thread) === frame) frames.delete(thread);
+            }
+        } else closeWindow(reason);
         const record = active;
         active = null;
         if (!record) return;
         record.retirement = { ...tick(), reason, ...detail };
+        if (keepWindow) {
+            const data = window.data;
+            record.windows = record.windows.map(item => item === data ? {
+                ...data, counts: { ...data.counts }, callback_ns_by_site: { ...data.callback_ns_by_site },
+                stop: record.retirement,
+            } : item);
+        }
         if (!record.sampled) failed(record, record.page_id === null ? "display-not-observed" : "position-result-missing",
             record.retirement);
         enqueue(record, true);
@@ -321,6 +351,7 @@ function createSpecimenRecorder(image, sites, dismissal, clock) {
         const data = { start: tick(), stop: null, counts: {}, timed_callbacks: 0, callback_ns: 0,
             callback_ns_by_site: {}, callback_errors: 0 };
         const current = { listeners: [], inflight: new Set(), data, detailed: 0 };
+        const timeoutRecord = last ? active : null;
         window = current;
         if (active) linkWindow(active, current);
         try {
@@ -342,8 +373,10 @@ function createSpecimenRecorder(image, sites, dismissal, clock) {
                         const failedDecode = preparation.info.decoder_error && effective.compare(preparation.address) >= 0 &&
                             effective.compare(preparation.address.add(preparation.frontier)) < 0;
                         if (!page && !failedDecode) return;
-                        if (active && active.page !== page && !failedDecode) return;
-                        const record = active ?? begin(page);
+                        // The display cursor confirms the page. Keep a next-page
+                        // entry on its own in-flight frame until then.
+                        const record = active && (active.page === page || failedDecode) ? active : createRecord(page);
+                        if (!active) activate(record);
                         linkWindow(record, current);
                         const base = rsp.sub(0x488);
                         const copy = { entry: tick(), thread_id: this.threadId, nested_under: this.outer?.copy.entry.seq ?? null,
@@ -376,11 +409,11 @@ function createSpecimenRecorder(image, sites, dismissal, clock) {
                 onLeave() {
                     if (window !== current) return;
                     measure(current, "parser_leave", () => {
-                        if (this.outer) frames.set(this.threadId, this.outer);
-                        else frames.delete(this.threadId);
                         const frame = this.frame;
-                        if (!frame) return;
-                        current.inflight.delete(frame);
+                        if (frame && !current.inflight.delete(frame)) return;
+                        if (current.inflight.has(this.outer)) frames.set(this.threadId, this.outer);
+                        else frames.delete(this.threadId);
+                        if (!frame || frame.record !== active) return;
                         const copy = frame.copy;
                         copy.exit = tick();
                         if (copy.caller_rva === 0x3019c5 && copy.mode === 3) {
@@ -420,7 +453,8 @@ function createSpecimenRecorder(image, sites, dismissal, clock) {
             }));
             current.timer = setTimeout(() => {
                 closeWindow("window-elapsed");
-                if (last && active && !active.sampled && !active.ledger.snapshot().first_terminal_invocation) {
+                if (timeoutRecord && active === timeoutRecord && !active.sampled &&
+                    !active.ledger.snapshot().first_terminal_invocation) {
                     failed(active, "observation-timeout", data.stop);
                 }
             }, SPECIMEN_LIMITS.windowMs);
@@ -491,16 +525,18 @@ function createSpecimenRecorder(image, sites, dismissal, clock) {
             prep.info = { ...prep.info, decoded: tick(), bytes_inspected: prep.frontier, decoder_error: failure,
                 decoded_pages: pages.length, snapshot_extent: prep.source.bytes ?? 0 };
             if (prep.source.hex !== undefined) prep.source.hex = prep.source.hex.slice(0, prep.frontier * 2);
-            if (failure) failed(begin(null), "decode-error", prep.info.decoded);
+            if (failure) failed(activate(createRecord(null)), "decode-error", prep.info.decoded);
             if (pages.length || failure) watch();
         }),
         display: guard((id, page, c, capturedNs, thread) => {
-            if (active && active.page !== page) retire("page-replaced", { replacement_page_id: id });
-            const record = active ?? begin(page);
+            const frame = frames.get(thread);
+            const matching = frame?.record.page === page && frame.base.equals(c.rbp) ? frame : null;
+            if (active && active.page !== page) retire("page-replaced", { replacement_page_id: id }, Boolean(matching));
+            const record = active ?? activate(matching?.record ?? createRecord(page));
             record.page_id = id;
             record.display = { ...tick(), captured_ns: capturedNs ?? null, cursor: String(c.rsi),
                 source_offset: c.rsi.sub(preparation.address).toInt32(),
-                invocation_seq: frames.get(thread)?.copy.entry.seq ?? null };
+                invocation_seq: matching?.copy.entry.seq ?? null };
             if (!window) watch();
             if (window) linkWindow(record, window);
             windowTimers = SPECIMEN_DELAYS.map((delay, i) => setTimeout(() => watch(i === SPECIMEN_DELAYS.length - 1), delay));
@@ -563,6 +599,7 @@ function createSpecimenRecorder(image, sites, dismissal, clock) {
                 record.sampled = true;
                 enqueue(record, false);
             } else if (qualified || result.outcome === "unavailable") {
+                record.mapper_failure ??= event;
                 failed(record, result.error ?? result.reason ?? "unbound-position", event);
             }
         }),

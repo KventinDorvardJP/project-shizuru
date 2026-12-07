@@ -2,14 +2,16 @@ import io
 import random
 import struct
 import unittest
-from contextlib import redirect_stderr
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from pathlib import Path
 from queue import Queue
 from tempfile import TemporaryDirectory
 from threading import Event
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from shizuru.capture import receive
+from shizuru import capture, sen3
+from shizuru.sen3_active import ActivePageDiagnostics
 from shizuru.sen3_specimen_replay import active_bytes, operands, read_specimen, source_candidates
 from shizuru.sen3_specimens import SpecimenLimits, SpecimenWriter, ViewportHistory
 
@@ -52,7 +54,7 @@ class SpecimenReplayTest(unittest.TestCase):
         events.put(("detached", ("process-terminated", None)))
         diagnostics, specimen = Mock(), Mock()
         with patch("sys.stdout", io.StringIO()) as output, redirect_stderr(io.StringIO()):
-            receive(events, "sen3", diagnostics, specimen_message=specimen)
+            capture.receive(events, "sen3", diagnostics, specimen_message=specimen)
         self.assertEqual(output.getvalue(), "文\n\n")
         self.assertEqual([call.args[0]["type"] for call in diagnostics.handle.call_args_list], ["dialogue"])
         specimen.assert_called_once()
@@ -132,6 +134,75 @@ class SpecimenWriterTest(unittest.TestCase):
             self.assertEqual(len(files), 1)
             self.assertTrue(files[0].name.endswith("-control.json.gz"))
             self.assertEqual(read_specimen(files[0])["native"]["first_failure"]["reason"], "observed-no-draw")
+
+    def test_a_later_renderer_anomaly_keeps_a_recovered_page_in_failure_retention(self):
+        with TemporaryDirectory() as temporary, redirect_stderr(io.StringIO()):
+            writer = self.writer(Path(temporary), SpecimenLimits(controls=0))
+            writer.position({"page_id": 1, "state": "sampled", "dismissal_bound": True})
+            writer.submit({**packet(1), "first_failure": {"reason": "observed-no-draw"},
+                           "recovery_invocation": 19, "first_renderer_anomaly": 30})
+            writer.close()
+            specimen = read_specimen(next(Path(temporary).glob("*-failure.json.gz")))
+            self.assertEqual(specimen["native"]["first_failure"]["reason"], "observed-no-draw")
+            self.assertEqual(specimen["native"]["first_renderer_anomaly"], 30)
+
+    def test_shutdown_maps_queued_results_privately_before_finalizing_specimens(self):
+        class Cancellable(nullcontext):
+            def cancel(self):
+                pass
+
+        frida = SimpleNamespace(Cancellable=Cancellable, ProcessNotFoundError=ProcessLookupError,
+                                InvalidOperationError=RuntimeError)
+        device = Mock()
+        game = SimpleNamespace(pid=123, name=sen3.IMAGE_NAME)
+        device.enumerate_processes.return_value = [game]
+        script = device.attach.return_value.create_script.return_value
+        path = Path(__file__)
+        stop = Event()
+        published = []
+
+        def emit(event):
+            published.append((event["page_id"], event["state"]))
+            if event["state"] == "pending":
+                stop.set()
+
+        def post(payload):
+            script.on.call_args.args[1]({"type": "send", "payload": payload}, None)
+
+        def dialogue(page):
+            return {"type": "dialogue", "game": sen3.GAME_ID, "text": "文", "pageId": page}
+
+        def load():
+            post({"type": "ready"})
+            post(dialogue(1))
+
+        first = {**packet(1), "first_failure": {"reason": "observed-no-draw"}, "recovery_invocation": 19}
+
+        def stop_specimens(_reason):
+            post({"type": "page-runs", "pageId": 1, "dismissalBound": True, "error": None,
+                  "runs": [{"text": "文", "x": 40, "y": 25, "height": 20, "advances": [10]}]})
+            post(dialogue(2))
+            post({"type": "cs3-specimen", "packet": packet(2, kind="control", final=False)})
+            post({"type": "page-runs", "pageId": 2, "dismissalBound": True, "error": None, "runs": []})
+            post({"type": "page-runs", "pageId": 1, "error": "late stale result"})
+            return {"packets": [first, packet(2, kind="control")], "dropped": 0, "coalesced": 0}
+
+        script.load.side_effect = load
+        script.exports_sync.stop_specimens.side_effect = stop_specimens
+        with (TemporaryDirectory() as temporary, redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()) as terminal,
+              patch.object(capture, "image_path", return_value=path)):
+            diagnostics = ActivePageDiagnostics(emit=emit)
+            writer = self.writer(Path(temporary))
+            diagnostics.specimens = writer
+            capture.attach(frida, device, game, path, sen3, "bundle", diagnostics, stop, writer)
+            specimens = {item["native"]["page_id"]: item for item in map(read_specimen, Path(temporary).glob("*.json.gz"))}
+        self.assertEqual(published, [(1, "pending"), (1, "invalidated")])
+        self.assertEqual(terminal.getvalue(), "文\n\n")
+        self.assertEqual(specimens[1]["native"]["kind"], "control")
+        self.assertEqual([row["state"] for row in specimens[1]["host_positions"]], ["pending", "sampled", "invalidated"])
+        self.assertEqual(specimens[2]["native"]["kind"], "failure")
+        self.assertEqual([row["state"] for row in specimens[2]["host_positions"]], ["pending", "unavailable"])
+        self.assertTrue(all(item["native"]["final"] for item in specimens.values()))
 
     def test_queue_overload_is_bounded_and_a_disk_error_does_not_raise_on_capture_thread(self):
         with TemporaryDirectory() as temporary, redirect_stderr(io.StringIO()) as terminal:

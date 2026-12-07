@@ -40,7 +40,8 @@ def verify_image(path, adapter):
                            f"Expected {adapter.IMAGE_SHA256}.")
 
 
-def receive(events, game_id, diagnostics=None, detached=None, *, stop=None, specimen_message=None):
+def receive(events, game_id, diagnostics=None, detached=None, *, stop=None, specimen_message=None,
+            specimen_diagnostics=None):
     deadline = monotonic() + 10
     ready = False
     while stop is None or not stop.is_set():
@@ -56,7 +57,7 @@ def receive(events, game_id, diagnostics=None, detached=None, *, stop=None, spec
             continue
 
         ended = kind == "detached" or (detached is not None and detached.is_set())
-        if diagnostics is not None and ended:
+        if diagnostics is not None and ended and specimen_diagnostics is None:
             diagnostics.clear()
         if kind == "detached":
             reason, crash = value
@@ -80,6 +81,9 @@ def receive(events, game_id, diagnostics=None, detached=None, *, stop=None, spec
         if payload.get("type") == "cs3-specimen":
             if specimen_message is not None:
                 specimen_message(payload)
+            continue
+        if specimen_diagnostics is not None and (ended or (stop is not None and stop.is_set())):
+            specimen_diagnostics(payload)
             continue
         if ready and diagnostics is not None and not ended:
             diagnostics.handle(payload)
@@ -112,6 +116,8 @@ def attach(frida, device, process, path, adapter, source, diagnostics, stop, rec
     session = None
     script = None
     detach_reason = "host-detach"
+    drain_diagnostics = None
+    drain_packets = []
 
     def on_detached(reason, crash):
         nonlocal detach_reason
@@ -120,6 +126,10 @@ def attach(frida, device, process, path, adapter, source, diagnostics, stop, rec
         events.put(("detached", (reason, crash)))
 
     def specimen_message(payload, *, acknowledge=True):
+        if acknowledge and (detached.is_set() or (stop is not None and stop.is_set())):
+            # The agent can have one unacknowledged checkpoint in transit.
+            drain_packets.append(payload)
+            return
         try:
             recorder.submit(payload["packet"])
         except (KeyError, TypeError, ValueError, OverflowError) as error:
@@ -130,6 +140,12 @@ def attach(frida, device, process, path, adapter, source, diagnostics, stop, rec
                     script.post({"type": "cs3-specimen-ack"})
                 except (frida.InvalidOperationError, frida.TransportError):
                     pass
+
+    def record_during_shutdown(payload):
+        nonlocal drain_diagnostics
+        if drain_diagnostics is None:
+            drain_diagnostics = diagnostics.for_specimen_drain()
+        drain_diagnostics.handle(payload)
 
     def stop_recorder():
         final = None
@@ -146,14 +162,19 @@ def attach(frida, device, process, path, adapter, source, diagnostics, stop, rec
                 status(f"CS3 specimen final drain incomplete ({type(error).__name__}).")
             finally:
                 timer.cancel()
-        # A previously sent checkpoint can still be waiting in the host event
-        # queue. Process it before any newer image returned by the final drain.
+        # Map queued results in order using private page state. Submit snapshots
+        # after mapping, with the checkpoint ahead of its final replacement.
         for _ in range(events.qsize()):
             kind, message = events.get_nowait()
             if kind == "message" and message.get("type") == "send":
                 payload = message.get("payload")
-                if isinstance(payload, dict) and payload.get("type") == "cs3-specimen":
-                    specimen_message(payload, acknowledge=False)
+                if isinstance(payload, dict):
+                    if payload.get("type") == "cs3-specimen":
+                        drain_packets.append(payload)
+                    else:
+                        record_during_shutdown(payload)
+        for payload in drain_packets:
+            specimen_message(payload, acknowledge=False)
         if final:
             for packet in final["packets"]:
                 specimen_message({"packet": packet}, acknowledge=False)
@@ -176,7 +197,8 @@ def attach(frida, device, process, path, adapter, source, diagnostics, stop, rec
         script.on("message", lambda message, data: events.put(("message", message)))
         script.load()
         receive(events, adapter.GAME_ID, diagnostics, detached, stop=stop,
-                specimen_message=specimen_message if recorder else None)
+                specimen_message=specimen_message if recorder else None,
+                specimen_diagnostics=record_during_shutdown if recorder else None)
     except frida.ProcessNotFoundError:
         status("Game exited during attachment.")
     except frida.InvalidOperationError as error:
@@ -184,12 +206,14 @@ def attach(frida, device, process, path, adapter, source, diagnostics, stop, rec
             raise CaptureError(f"Instrumentation setup failure: {error}") from error
         # A detach during script creation/load may be reported through both APIs.
         receive(events, adapter.GAME_ID, diagnostics, detached, stop=stop,
-                specimen_message=specimen_message if recorder else None)
+                specimen_message=specimen_message if recorder else None,
+                specimen_diagnostics=record_during_shutdown if recorder else None)
     finally:
         transport = None
         try:
             if recorder is not None:
                 transport = stop_recorder()
+                diagnostics.specimens = None
             if diagnostics is not None:
                 diagnostics.clear()
         finally:

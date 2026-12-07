@@ -1,6 +1,7 @@
 """Host diagnostics for bounded native positioning during CS3 capture."""
 
 import json
+from copy import copy
 from dataclasses import asdict
 from uuid import uuid4
 
@@ -44,6 +45,11 @@ class ActivePageDiagnostics:
         self.shadow_enabled = shadow
         self.shadow_finished = False
         self.specimens = None
+
+    def for_specimen_drain(self):
+        diagnostics = copy(self)
+        diagnostics.emit = lambda _event: None
+        return diagnostics
 
     @staticmethod
     def log(event):

@@ -139,6 +139,8 @@ class SpecimenWriter:
             }}
         if (packet["final"] and packet.get("recovery_invocation") is not None
                 and (packet["first_failure"] or {}).get("reason") == "observed-no-draw"
+                and packet.get("first_renderer_anomaly") is None
+                and not packet.get("binding_change") and not packet.get("mapper_failure")
                 and not any(event.get("state", event.get("outcome")) == "unavailable" for event in positions)
                 and any(event.get("state") == "sampled" and event.get("dismissal_bound") is True for event in positions)):
             # An initial empty reveal followed by qualified geometry supplies a
