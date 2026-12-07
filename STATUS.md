@@ -1,6 +1,6 @@
 # Project Shizuru — Development Status
 
-Last updated 2026-12-05
+Last updated 2026-12-07
 
 ## Current state
 
@@ -8,6 +8,7 @@ Last updated 2026-12-05
 - **Application.** The prototype targets Japanese Steam Cold Steel III (app 991270, build 16668702, x64 executable v1.0.7) with x64 CPython 3.12 and Frida 17.30.1. See [setup and usage](README.md#building-and-running). Rewrite Reader and kiseki-texthooker remain working fallbacks.
 - **Native positioning.** Jessica’s three-line CS3 textbox passed the 1920 × 1080 screen check (33/33 characters) and the 1280 × 720 windowed desktop check (9/9 sampled characters). The windowed run needed a 2/3 scale on both axes plus the physical client origin. The native x origin moved, while font size, advances and line spacing matched the first run. The owner accepted and closed [issue #3](https://github.com/KventinDorvardJP/project-shizuru/issues/3). [Measurements and scope](docs/investigations/cs3-native-character-positioning.md)
 - **Yomitan trial.** Opt-in lookup used native cells and an isolated JMdict profile on three qualified CS3 camp pages at framed 1280 × 720. The replay produced real Yomitan results, reading-order selection across authored lines, popup-only scrolling and clean Ctrl+C detachment on the final smoke run. The presenter observes keys passively, so they still reach the game. Positive native visibility remains unverified. [Trial evidence](docs/investigations/cs3-yomitan-feasibility.md) [Issue #9](https://github.com/KventinDorvardJP/project-shizuru/issues/9)
+- **Renderer research (#10).** Research completed on `8d7e514`; a source-to-glyph mapping beyond the existing source gate is feasible on tested dialogue paths. The historical 220 failures all had zero geometry visits, so improved production coverage is not yet measured. The proposed per-run mapper, position revisions, diagnostic collector and OCR localization require separate implementation and live validation; positive visibility remains unresolved. [Concise technical reference](docs/investigations/cs3-renderer-research/technical-reference.md) · [Issue #10](https://github.com/KventinDorvardJP/project-shizuru/issues/10)
 - **Next milestone.** Prioritize usable in-game Yomitan lookup in Cold Steel III, then TITDB, a practical interface and statistics, and replacement of kiseki-texthooker. Rewrite+ and multi-game validation are deferred until Cold Steel III is useful for everyday play.
 
 ## Completed
