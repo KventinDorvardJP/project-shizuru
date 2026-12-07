@@ -201,11 +201,12 @@ test("native sampler requires an ordered page and rejects conflicting repeats", 
     assert.equal(sample(Array.from({ length: 129 }, () => ["別", 1])).visits, 128);
 });
 
-function activeCapture({ runSite = "movss", rubyFixture = false } = {}) {
+function activeCapture({ runSite = "movss", rubyFixture = false, ocr = false } = {}) {
     const parser = 0x301b20;
     const draw = 0x29d8b6;
     const callbacks = new Map();
     const timers = new Map();
+    const intervals = new Map();
     const events = [];
     let nextTimer = 0;
     function instruction(offset) {
@@ -241,6 +242,7 @@ function activeCapture({ runSite = "movss", rubyFixture = false } = {}) {
     `;
     const roleFixture = rubyFixture ? "\nrubyDrawRoles = () => stack => stack.role ?? null;" : "";
     vm.runInNewContext(source + metricFixture + roleFixture, {
+        SHIZURU_OCR: ocr,
         Process: {
             arch: "x64",
             mainModule: {
@@ -266,6 +268,11 @@ function activeCapture({ runSite = "movss", rubyFixture = false } = {}) {
             return nextTimer;
         },
         clearTimeout: id => timers.delete(id),
+        setInterval(callback) {
+            intervals.set(++nextTimer, callback);
+            return nextTimer;
+        },
+        clearInterval: id => intervals.delete(id),
         send: event => events.push(JSON.parse(JSON.stringify(event))),
     });
 
@@ -306,7 +313,7 @@ function activeCapture({ runSite = "movss", rubyFixture = false } = {}) {
         return timer.delay;
     }
     return {
-        events, timers, callbacks, display, render, parse, tick,
+        events, timers, intervals, callbacks, display, render, parse, tick,
         prepare: r8 => callbacks.get("prepare").call({ context: { r8 } }),
         dismiss(site, { object = activeTextbox, value = 4 } = {}) {
             callbacks.get(site).call({ context: {
@@ -316,6 +323,24 @@ function activeCapture({ runSite = "movss", rubyFixture = false } = {}) {
         textbox,
     };
 }
+
+test("OCR observes exact textbox ownership before native geometry and retires it when the bytes change", () => {
+    const capture = activeCapture({ ocr: true });
+    const source = pointer(["#M_A北海道", [2, 0]]);
+    capture.prepare(source);
+    capture.display(source, 1, false);
+    assert.equal(capture.events.some(event => event.type === "page-lookup-bound"), false);
+    capture.tick();
+    capture.parse(source, () => {});
+    assert.equal(capture.events.at(-1).type, "page-lookup-bound");
+    const check = [...capture.intervals.values()][0];
+    check();
+    assert.equal(capture.events.at(-1).type, "page-lookup-bound");
+    source.writeU8(0x41);
+    check();
+    assert.equal(capture.events.at(-1).reason, "textbox-binding-lost");
+    assert.equal(capture.intervals.size, 0);
+});
 
 test("only the ordinary exact-start source with a single authored 01 02 ending qualifies", () => {
     const buffer = pointer(["#k𠮷字", [1, 2, 0]]);

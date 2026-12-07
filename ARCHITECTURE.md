@@ -296,6 +296,8 @@ The application should not require all supported games to use the same positioni
 
 The preferred method for each game should be determined by reliability and practical implementation requirements.
 
+CS3 uses opt-in local Japanese Windows OCR with Windows Graphics Capture when qualified native geometry is unavailable. The CS3 adapter binds the prepared dialogue occurrence to its textbox. Pixels supply candidate positions for its native lookup projection. Qualified native cells take priority. [Issue #13](https://github.com/KventinDorvardJP/project-shizuru/issues/13) · [Positioning contract](docs/specifications/cs3-positioning-contract.md)
+
 ### 7.4. Coordinate representation
 
 Status: Undecided
@@ -324,7 +326,7 @@ The application is responsible for providing the appropriate Japanese text, inte
 
 The positioning subsystem and dictionary integration should remain logically distinct.
 
-For initial Cold Steel III lookup, replace OCR-dependent selection geometry with native cells. Keep decoded Unicode code-point indices inside Shizuru and convert to UTF-16 offsets at the JavaScript/DOM boundary. The existing Yomitan bridge's `lookupGlyph` uses text, a UTF-16 offset and a box, an invisible DOM range and GSM’s lookup point. Verify that these contracts work with the initial frontend. The exact embedding and communication mechanism remain open.
+Cold Steel III lookup prefers qualified native cells and can use OCR-localized cells for the same native text. Keep decoded Unicode code-point indices inside Shizuru and convert to UTF-16 offsets at the JavaScript/DOM boundary. The Yomitan bridge uses text, a UTF-16 offset and a box, an invisible DOM range and GSM’s lookup point.
 
 Lookup uses a derived projection for confirmed invisible commands. The projection maps back to captured scalar indices. A new positioning revision clears the prior selection, input gate and popup request even when the occurrence and text are identical. [CS3 lookup and positioning contract](docs/specifications/cs3-positioning-contract.md#lookup-projection)
 

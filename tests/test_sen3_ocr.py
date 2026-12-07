@@ -1,0 +1,176 @@
+import tempfile
+import unittest
+import json
+from subprocess import CompletedProcess, TimeoutExpired
+from pathlib import Path
+from time import perf_counter_ns
+from unittest.mock import patch
+
+from shizuru.sen3_active import ActivePageDiagnostics
+from shizuru.sen3_ocr import Job, OcrFallback, scan
+from shizuru.sen3_ocr_alignment import localize
+from shizuru.sen3_positioning import CharacterCell
+from shizuru.sen3_specimen_replay import read_specimen, verify_image
+from shizuru.sen3_specimens import SpecimenLimits, SpecimenWriter, ViewportHistory
+
+
+def word(text, x, y, width=None, height=20):
+    return [text, x, y, 20 * len(text) if width is None else width, height]
+
+
+def glyphs(text, x, y):
+    return [word(char, x + 20 * i, y) for i, char in enumerate(text)]
+
+
+class LocalizationTests(unittest.TestCase):
+    def align(self, text, *rows, indices=None, angle=0):
+        return localize(text, indices if indices is not None else list(range(len(text))),
+                        {"angle": angle, "lines": rows}, 1280, 720)
+
+    def test_positioned_wrapping_multiline_and_supplementary_indices(self):
+        text = "𠮷野の町へ出発する。\n一緒に歩こう。"
+        indices = [i + (3 if i >= 2 else 0) for i in range(len(text))]
+        cells, report = self.align(text, glyphs("一緒に歩こう", 430, 378), glyphs("𠮷野の町へ", 420, 330),
+                                   glyphs("出発する", 430, 354), indices=indices)
+        self.assertEqual(report["matched_rows"], 3)
+        self.assertEqual([cell.char_index for cell in cells], [indices[i] for i, c in enumerate(text) if c not in "。\n"])
+        self.assertEqual(cells[0].left, 630)
+
+    def test_errors_leave_holes_and_repeated_source_or_screen_abstains(self):
+        text = "町外れまで歩いて帰ろう"
+        good = [word(char, 350 + i * 20, 480) for i, char in enumerate(text)]
+        wrong = [*good]
+        wrong[6] = word("出", 350 + 6 * 20, 480)
+        cells, _ = self.align(text, wrong)
+        self.assertEqual([c.char_index for c in cells], [i for i in range(len(text)) if i != 6])
+        self.assertFalse(self.align(text + "\n" + text, good)[0])
+        self.assertFalse(self.align(text, good, [word(text, 300, 300)])[0])
+
+    def test_ruby_baseline_and_mixed_group_geometry(self):
+        cells, _ = self.align("北海道の街", [word("ほっかいどう", 99, 100, 45, 9), *glyphs("北海道", 100, 113),
+                                        word("の", 166, 120, 14, 13), word("街", 181, 113)])
+        self.assertEqual([c.char_index for c in cells], list(range(5)))
+        cells, _ = self.align("北海道A街", [*glyphs("北海道", 100, 113), word("A街", 160, 113, 30)])
+        self.assertEqual([c.char_index for c in cells], [0, 1, 2])
+        self.assertFalse(self.align("北海道", [word("北海道", 100, 113)], angle=90)[0])
+        rotated, _ = self.align("北海道", glyphs("北海道", 100, 113), angle=5)
+        self.assertNotEqual(rotated[0].top, 113 * 1.5)
+
+
+class LifecycleTests(unittest.TestCase):
+    def setUp(self):
+        self.events = []
+        self.active = ActivePageDiagnostics(self.events.append)
+        self.viewport = ViewportHistory()
+        self.ocr = self.active.ocr = OcrFallback(self.active, 123, self.viewport, True, 0)
+        self.addCleanup(self.ocr.close)
+        self.now = perf_counter_ns()
+        self.view = dict(pid=123, revision=1, epoch=1, epoch_ns=str(self.now - 900_000_000),
+                         observed_ns=str(self.now - 800_000_000), State="windowed", Width=1280, Height=720,
+                         Dpi=96, X=0, Y=0, hwnd="456", full_client=True, shift=True)
+        self.viewport.add(self.view)
+        self.active.handle(dict(type="dialogue", game="sen3", pageId=1, text="北海道", capturedNs=str(self.now - 600_000_000)))
+        self.active.handle(dict(type="page-lookup-bound", pageId=1, boundNs=str(self.now - 550_000_000)))
+
+    def job(self):
+        self.active.position_revision += 1
+        self.ocr.job = Job(1, self.active.position_revision, self.viewport.latest(123), self.now, 1,
+                           "fallback", False, True, "北海道", [0, 1, 2])
+
+    def complete(self):
+        self.ocr.complete({"compositor_ns": str(self.now + 1)}, [CharacterCell(1, 10, 10, 30, 30)], b"", closing=False)
+
+    def test_native_failure_does_not_outrank_reserved_ocr_and_native_recovery_wins(self):
+        self.job()
+        self.active.publish_position("unavailable", detail="sampling exhausted", dismissal_bound=True)
+        self.assertEqual(self.events[-1]["type"], "position-native")
+        self.complete()
+        self.assertEqual(self.events[-1]["disposition"], "published")
+        self.assertEqual(self.events[-2]["lookup_text"], "北海道")
+        self.active.publish_position("sampled", [CharacterCell(1, 10, 10, 30, 30)], dismissal_bound=True)
+        self.assertEqual(self.events[-1]["position_revision"], 2)
+        self.complete()
+        self.assertEqual(self.events[-1]["disposition"], "native-preferred")
+
+    def test_results_are_rejected_after_viewport_page_and_binding_changes(self):
+        self.job()
+        self.viewport.add({**self.view, "epoch": 2, "epoch_ns": str(self.now), "observed_ns": str(self.now)})
+        self.complete()
+        self.assertEqual(self.events[-1]["reason"], "frame-after-viewport-change")
+        self.active.handle(dict(type="page-invalidated", pageId=1, reason="native-close", retiredNs=str(self.now)))
+        self.complete()
+        self.assertEqual(self.events[-1]["disposition"], "stale")
+        self.assertEqual(self.events[-1]["reason"], "frame-after-retirement")
+        self.assertFalse(any(event["state"] == "sampled" for event in self.events if event["type"] == "active-page"))
+
+    def test_missing_intermediate_viewport_epoch_withholds_the_pixel_association(self):
+        self.job()
+        self.viewport.add({**self.view, "epoch": 3, "epoch_ns": str(self.now + 3), "observed_ns": str(self.now + 3)})
+        self.complete()
+        self.assertEqual(self.events[-1]["reason"], "frame-after-viewport-change")
+
+    def test_shift_starts_while_native_is_still_pending_and_unbound_work_is_withheld(self):
+        self.ocr.worker = lambda job: ({"compositor_ns": str(job.started)}, [], b"")
+        self.ocr.poll()
+        self.assertEqual(self.ocr.job.purpose, "fallback")
+        self.assertEqual(self.ocr.native, "pending")
+        self.ocr.job.bound = False
+        self.complete()
+        self.assertEqual(self.events[-1]["disposition"], "unbound")
+
+
+class ImageTests(unittest.TestCase):
+    @staticmethod
+    def packet(record):
+        return {"record_id": record, "page_id": record, "kind": "failure", "final": True, "first_failure": {},
+                "transport": {"dropped": 0, "coalesced": 0}, "display": None}
+
+    def test_late_image_patches_final_and_retention_counts_the_pair(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            writer = SpecimenWriter(SpecimenLimits(1, 4000, 0), "c" * 32, 123, "bundle", directory=path, ocr=True)
+            writer.submit(self.packet(1))
+            writer.ocr(1, {"attempt": 1, "frame": {"lines": []}}, bytes(range(256)) * 16)
+            writer.close()
+            file, = path.glob("*.json.gz")
+            record = read_specimen(file)
+            self.assertTrue(record["native"]["final"])
+            self.assertEqual(verify_image(file, record), bytes(range(256)) * 16)
+            writer = SpecimenWriter(SpecimenLimits(1, 4000, 0), "d" * 32, 123, "bundle", directory=path, ocr=True)
+            writer.submit(self.packet(2))
+            writer.close()
+            self.assertFalse(list(path.glob("*.bgra.gz")))
+            self.assertFalse(file.exists())
+
+    def test_final_retirement_withholds_a_frame_stamped_after_the_occurrence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            writer = SpecimenWriter(SpecimenLimits(), "c" * 32, 123, "bundle", directory=path, ocr=True)
+            writer.ocr(1, {"attempt": 1, "frame": {"compositor_ns": "10"}}, b"pixels")
+            writer.submit({**self.packet(1), "retirement": {"qpc_ns": "9"}})
+            writer.close()
+            file, = path.glob("*.json.gz")
+            evidence = read_specimen(file)["ocr_frame"]
+            self.assertEqual(evidence["attempts"][0]["evidence_omitted"], "frame-after-native-retirement")
+            self.assertEqual(evidence["image"]["state"], "no-pixels")
+            self.assertFalse(list(path.glob("*.bgra.gz")))
+
+    def test_compositor_clock_can_lead_dequeue_but_cannot_precede_the_request(self):
+        now = perf_counter_ns()
+        view = dict(hwnd="123", pid=123, Width=1280, Height=720, Dpi=96)
+        job = Job(1, 1, view, now - 100_000_000, 1, "fallback", False, True, "北海道", [0, 1, 2])
+        frame = dict(dequeued_ns=str(now - 20_000_000), compositor_ns=str(now - 16_000_000),
+                     angle=0, lines=[glyphs("北海道", 1, 1)])
+        with patch("shizuru.sen3_ocr.subprocess.run") as worker:
+            worker.return_value = CompletedProcess([], 0, json.dumps(frame).encode() + b"\n", b"")
+            _, cells, _ = scan(job)
+            self.assertEqual(len(cells), 3)
+            frame["compositor_ns"] = str(job.started - 1)
+            worker.return_value = CompletedProcess([], 0, json.dumps(frame).encode() + b"\n", b"")
+            self.assertEqual(scan(job)[0]["error"], "invalid-compositor-time")
+            worker.side_effect = TimeoutExpired([], 2.5)
+            self.assertEqual(scan(job)[0]["error"], "worker-timeout")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -3,6 +3,7 @@
 import json
 from copy import copy
 from dataclasses import asdict
+from time import perf_counter_ns
 from uuid import uuid4
 
 from . import sen3
@@ -10,7 +11,7 @@ from .capture import status
 from .sen3_positioning import map_page, map_ruby_page, map_trailing_empty_page
 
 
-def positioning_source(*, shadow=False, specimens=False):
+def positioning_source(*, shadow=False, specimens=False, ocr=False):
     names = ("sen3_sample.js", "sen3_active.js")
     if shadow:
         names += ("sen3_shadow.js",)
@@ -18,7 +19,8 @@ def positioning_source(*, shadow=False, specimens=False):
         names += ("sen3_specimens.js",)
     scripts = [sen3.SCRIPT.with_name(name) for name in names] + [sen3.SCRIPT]
     source = "\n".join(script.read_text(encoding="utf-8") for script in scripts)
-    return '"use strict";\nconst SHIZURU_NATIVE_SHADOW = true;\n' + source if shadow else source
+    flags = ('const SHIZURU_NATIVE_SHADOW = true;\n' if shadow else '') + ('const SHIZURU_OCR = true;\n' if ocr else '')
+    return '"use strict";\n' + flags + source if flags else source
 
 
 def lookup_projection(text, invisible_spans=()):
@@ -45,19 +47,22 @@ class ActivePageDiagnostics:
         self.shadow_enabled = shadow
         self.shadow_finished = False
         self.specimens = None
+        self.ocr = None
+        self.projection = None
 
     def for_specimen_drain(self):
         diagnostics = copy(self)
         diagnostics.emit = lambda _event: None
+        diagnostics.ocr = None
         return diagnostics
 
     @staticmethod
     def log(event):
         status(json.dumps(event, ensure_ascii=False, allow_nan=False))
 
-    def publish(self, state, cells=(), **detail):
+    def publish(self, state, cells=(), *, event_type="active-page", **detail):
         event = {
-            "type": "active-page", "session_id": self.session_id, "page_id": self.page_id,
+            "type": event_type, "session_id": self.session_id, "page_id": self.page_id,
             "text": self.text, "state": state, "visibility": "unverified",
             "cells": [asdict(cell) for cell in cells], **detail,
         }
@@ -69,6 +74,16 @@ class ActivePageDiagnostics:
         if state == "sampled" and invisible_spans:
             text, indices = lookup_projection(self.text, invisible_spans)
             detail.update(lookup_text=text, lookup_indices=indices)
+        if self.ocr is not None:
+            native_eligible = (state == "sampled" and detail.get("dismissal_bound") is True and cells and
+                               all(0 <= cell.left < cell.right <= 1920 and 0 <= cell.top < cell.bottom <= 1080
+                                   for cell in cells))
+            if not native_eligible and (self.ocr.native == "qualified" or self.ocr.should_preserve_position()):
+                if self.ocr.native != "qualified":
+                    self.ocr.native = "failed"
+                self.publish(state, cells, event_type="position-native", position_source="native-qualified", **detail)
+                return
+            self.ocr.native = "qualified" if native_eligible else "failed"
         self.position_revision += 1
         self.publish(state, cells, position_revision=self.position_revision,
                      position_source="native-qualified", **detail)
@@ -100,8 +115,10 @@ class ActivePageDiagnostics:
             self.specimens.position(event)
         self.emit(event)
 
-    def clear(self, reason=None):
+    def clear(self, reason=None, retired_ns=None):
         if self.page_id is not None:
+            if self.ocr is not None:
+                self.ocr.retire(retired_ns or perf_counter_ns())
             self.publish_shadow({"outcome": "interrupted", "reason": reason or "occurrence-retired"})
             self.publish("invalidated", **({"reason": reason} if reason else {}))
             self.page_id = None
@@ -124,12 +141,22 @@ class ActivePageDiagnostics:
                 if "capturedNs" in payload:
                     stamp = payload["capturedNs"]
                     timing["captured_ns"] = stamp if isinstance(stamp, str) and stamp.isascii() and stamp.isdigit() else None
+                if self.ocr is not None:
+                    self.projection = lookup_projection(text)
+                    self.ocr.reset(timing.get("captured_ns"))
                 self.publish("pending", **timing)
             return
         if page_id != self.page_id:
             return
         if kind == "page-invalidated":
-            self.clear(payload.get("reason"))
+            stamp = payload.get("retiredNs")
+            self.clear(payload.get("reason"), int(stamp) if isinstance(stamp, str) and stamp.isascii() and stamp.isdigit() else None)
+        elif kind == "page-lookup-bound" and self.ocr is not None:
+            stamp = payload.get("boundNs")
+            if isinstance(stamp, str) and stamp.isascii() and stamp.isdigit() and self.ocr.capture_ns:
+                bound = int(stamp)
+                if self.ocr.capture_ns <= bound <= perf_counter_ns():
+                    self.ocr.bound_ns = bound
         elif kind == "page-shadow":
             self.publish_shadow(payload)
         elif kind == "page-runs":

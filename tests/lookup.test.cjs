@@ -137,7 +137,7 @@ test('geometry revision recovery, replacement and retirement invalidate input an
   send({ state: 'pending', received_ns: '101' });
   send({ state: 'unavailable', position_revision: 1, position_source: 'native-qualified' });
   assert.equal(state.lookupPage(), null);
-  sampled(2, 60);
+  sampled(2, 60, { position_source: 'ocr', viewport_epoch: 10 });
   const sceneKey = state.scene().key;
   assert.equal(lookup.setPage(state.lookupPage()), true);
   input(lookup, ['right']);
@@ -146,7 +146,7 @@ test('geometry revision recovery, replacement and retirement invalidate input an
   assert.equal(old.box.index, 4);
   assert.equal(old.box.lookupIndex, 1);
   assert.equal(lookup.setPopup(old.id, true), true);
-  sampled(3, 90, { position_source: 'ocr', viewport_epoch: 10 });
+  sampled(3, 90);
   assert.notEqual(state.scene().key, sceneKey);
   assert.equal(lookup.setPage(state.lookupPage()), true);
   assert.equal(lookup.selection(), null);
@@ -157,6 +157,8 @@ test('geometry revision recovery, replacement and retirement invalidate input an
   sampled(2, 260);
   sampled(4, 270, { position_source: 'ocr', viewport_epoch: 9 });
   sampled(5, 290, { position_source: 'native-shadow' });
+  sampled(6, 300, { position_source: 'ocr', viewport_epoch: 10 });
+  send({ state: 'unavailable', position_revision: 7, position_source: 'ocr', viewport_epoch: 10 });
   assert.equal(lookup.setPage(state.lookupPage()), false);
   send({ state: 'unavailable', position_revision: 4, position_source: 'native-qualified' });
   assert.equal(lookup.setPage(state.lookupPage()), true);

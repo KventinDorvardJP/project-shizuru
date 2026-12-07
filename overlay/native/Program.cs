@@ -50,6 +50,9 @@ internal static class Program
                     case 3:
                         window.Invoke(() => tracker.SetLookupGate(argument, width));
                         break;
+                    case 5:
+                        window.Invoke(() => tracker.EnableOcrInput());
+                        break;
                     default:
                         throw new InvalidDataException("Invalid presenter command.");
                 }
@@ -91,6 +94,7 @@ internal sealed class Tracker : IDisposable
     private int lookupGate;
     private bool shift;
     private bool lookupShowing;
+    private bool ocrInput;
     public int ExitCode { get; set; }
 
     public Tracker(LayeredOverlay window)
@@ -174,6 +178,7 @@ internal sealed class Tracker : IDisposable
                 observed_ns = ((Int128)Stopwatch.GetTimestamp() * 1_000_000_000 / Stopwatch.Frequency).ToString(),
                 snapshot.State, snapshot.X, snapshot.Y,
                 snapshot.Width, snapshot.Height, snapshot.Dpi,
+                hwnd = snapshot.Target.ToInt64().ToString(),
             }));
             last = snapshot;
         }
@@ -221,7 +226,7 @@ internal sealed class Tracker : IDisposable
         }
         lookupGate = nextGate;
         shift = false;
-        if (lookupGate == 0) inputTimer.Stop();
+        if (lookupGate == 0 && !ocrInput) inputTimer.Stop();
         else
         {
             Array.Clear(repeatAt);
@@ -229,11 +234,17 @@ internal sealed class Tracker : IDisposable
         }
     }
 
+    public void EnableOcrInput()
+    {
+        ocrInput = true;
+        inputTimer.Start();
+    }
+
     private static bool KeyDown(int key) => Win32.GetAsyncKeyState(key) < 0;
 
     private void PollLookupInput()
     {
-        var held = target == Win32.GetForegroundWindow() && KeyDown(0x10);
+        var held = target != IntPtr.Zero && target == Win32.GetForegroundWindow() && KeyDown(0x10);
         var now = Environment.TickCount64;
         var keys = new List<string>();
         for (var i = 0; i < repeatAt.Length; i++)
@@ -251,7 +262,7 @@ internal sealed class Tracker : IDisposable
             window.Conceal();
             lookupShowing = false;
         }
-        if (shift != held || keys.Count > 0)
+        if (shift != held || (lookupGate != 0 && keys.Count > 0))
             Console.WriteLine(JsonSerializer.Serialize(new { lookupInput = lookupGate, shift = held, keys }));
         shift = held;
     }

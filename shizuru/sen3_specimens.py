@@ -16,10 +16,11 @@ from . import sen3
 from .capture import status
 
 SCHEMA = "shizuru.cs3-native-specimen"
-VERSION = 1
+VERSION = 2
 MAX_PACKET = 2 * 1024 * 1024
 SPECIMEN_DIRECTORY = Path(__file__).resolve().parents[1] / ".local" / "cs3-specimens"
 FILE_NAME = re.compile(r"cs3-\d+-[0-9a-f]{32}-\d+-(failure|control)\.json\.gz")
+PIXEL_NAME = re.compile(r"(cs3-\d+-[0-9a-f]{32}-\d+)\.bgra\.gz")
 
 
 @dataclass(frozen=True)
@@ -29,7 +30,7 @@ class SpecimenLimits:
     controls: int = 4
 
     @classmethod
-    def from_environment(cls):
+    def from_environment(cls, *, ocr=False):
         def option(name, default, low, high):
             try:
                 value = int(os.environ.get(name, default))
@@ -40,7 +41,7 @@ class SpecimenLimits:
             return value
 
         files = option("SHIZURU_SPECIMEN_FILES", 24, 1, 256)
-        mib = option("SHIZURU_SPECIMEN_MIB", 16, 1, 256)
+        mib = option("SHIZURU_SPECIMEN_MIB", 64 if ocr else 16, 1, 256)
         controls = option("SHIZURU_SPECIMEN_CONTROLS", min(4, files), 0, files)
         return cls(files, mib * 1024 * 1024, controls)
 
@@ -62,11 +63,29 @@ class ViewportHistory:
             return
         point = {key: event[key] for key in fields}
         point.update(observed_ns=observed, epoch_ns=epoch, state=str(event.get("State", ""))[:32],
-                     full_client=event.get("full_client") is True)
+                     full_client=event.get("full_client") is True, shift=event.get("shift") is True)
+        hwnd = event.get("hwnd")
+        point["hwnd"] = hwnd if isinstance(hwnd, str) and hwnd.isascii() and hwnd.isdigit() and int(hwnd) else None
         with self.lock:
+            if self.events and all(self.events[-1][key] == point[key] for key in ("pid", "revision", "observed_ns")):
+                self.events[-1] = point
+                return
             if len(self.events) == self.events.maxlen:
                 self.evicted += 1
             self.events.append(point)
+
+    def latest(self, pid):
+        with self.lock:
+            latest = self.events[-1] if self.events else None
+            return latest if latest and latest["pid"] == pid else None
+
+    def first_change(self, view):
+        with self.lock:
+            for event in self.events:
+                if event["pid"] == view["pid"] and event["epoch"] > view["epoch"]:
+                    # A coalesced or evicted transition cannot establish the old end time.
+                    return int(event["epoch_ns"]) if event["epoch"] == view["epoch"] + 1 else 0
+        return None
 
     def for_occurrence(self, pid, start, end):
         if start is None:
@@ -98,10 +117,11 @@ def directory_lock(directory):
 class SpecimenWriter:
     """The Frida receiver enqueues snapshots. Only this worker compresses or touches disk."""
 
-    def __init__(self, limits, session_id, pid, source, viewport=None, *, directory=SPECIMEN_DIRECTORY):
+    def __init__(self, limits, session_id, pid, source, viewport=None, *, directory=SPECIMEN_DIRECTORY, ocr=False):
         self.directory = directory
         self.limits = limits
         self.viewport = viewport
+        self.pixel_enabled = ocr
         self.identity = {"session_id": session_id, "pid": pid, "started_unix_ns": str(time_ns()),
                          "executable": sen3.IMAGE_NAME, "executable_sha256": sen3.IMAGE_SHA256,
                          "observer_bundle_sha256": hashlib.sha256(source.encode("utf-8")).hexdigest()}
@@ -109,8 +129,12 @@ class SpecimenWriter:
         self.condition = Condition()
         self.closing = False
         self.positions = OrderedDict()
+        self.packets = OrderedDict()
+        self.ocr_attempts = OrderedDict()
+        self.pixels = OrderedDict()
         self.stats = dict(written=0, bytes_written=0, queue_dropped=0, queue_coalesced=0,
                           queue_high_water=0, disk_errors=0, skipped=0, pruned=0)
+        self.stats.update(images_written=0, image_bytes_written=0, image_omitted=0, ocr_unassociated=0)
         self.transport = {"dropped": 0, "coalesced": 0}
         self.worker = Thread(target=self._consume, name="cs3-specimens", daemon=True)
         self.worker.start()
@@ -128,8 +152,26 @@ class SpecimenWriter:
         summary.update(cell_count=len(event.get("cells", ())), received_qpc_ns=str(perf_counter_ns()))
         history.append(summary)
 
+    def ocr(self, page, attempt, pixels):
+        self.ocr_attempts.setdefault(page, []).append(attempt)
+        if len(self.ocr_attempts) > 12:
+            self.ocr_attempts.popitem(last=False)
+        if pixels and page not in self.pixels:
+            self.pixels[page] = pixels
+            if len(self.pixels) > 2:
+                self.pixels.popitem(last=False)
+            attempt["image_candidate"] = True
+        if (packet := self.packets.get(page)) is not None:
+            self.submit(packet)
+
     def submit(self, packet):
         self.transport = {key: max(self.transport[key], packet["transport"][key]) for key in self.transport}
+        page = packet["page_id"]
+        if self.pixel_enabled and page is not None:
+            self.packets[page] = packet
+            self.packets.move_to_end(page)
+            if len(self.packets) > 12:
+                self.packets.popitem(last=False)
         positions = list(self.positions.get(packet["page_id"], ()))
         host_failure = next((event for event in positions if event.get("state") == "unavailable"), None)
         if packet["first_failure"] is None and host_failure is not None:
@@ -142,7 +184,8 @@ class SpecimenWriter:
                 and packet.get("first_renderer_anomaly") is None
                 and not packet.get("binding_change") and not packet.get("mapper_failure")
                 and not any(event.get("state", event.get("outcome")) == "unavailable" for event in positions)
-                and any(event.get("state") == "sampled" and event.get("dismissal_bound") is True for event in positions)):
+                and any(event.get("state") == "sampled" and event.get("dismissal_bound") is True and
+                        event.get("position_source", "native-qualified") == "native-qualified" for event in positions)):
             # An initial empty reveal followed by qualified geometry supplies a
             # useful control. Keep the early empty invocation inside that file.
             packet = {**packet, "kind": "control"}
@@ -151,9 +194,17 @@ class SpecimenWriter:
             display = packet.get("display") or {}
             end = (packet.get("retirement") or {}).get("qpc_ns") or str(perf_counter_ns())
             viewport = self.viewport.for_occurrence(self.identity["pid"], display.get("captured_ns"), end)
-        artifact = {"schema": SCHEMA, "version": VERSION, "session": self.identity, "native": packet,
+        artifact = {"schema": SCHEMA, "version": VERSION if self.pixel_enabled else 1, "session": self.identity, "native": packet,
                     "host_positions": positions, "viewport": viewport,
                     "ocr_frame": {"state": "not-collected"}, "retention": asdict(self.limits)}
+        if self.pixel_enabled:
+            attempts = list(self.ocr_attempts.get(page, ()))
+            retirement = (packet.get("retirement") or {}).get("qpc_ns")
+            if retirement:
+                attempts = [self._before_retirement(attempt, int(retirement)) for attempt in attempts]
+            artifact["ocr_frame"] = {"state": "attempted" if attempts else "not-attempted", "attempts": attempts,
+                                     "image": {"state": "no-pixels"}}
+            artifact["_pixels"] = self.pixels.get(page)
         key = packet["record_id"]
         with self.condition:
             if self.closing:
@@ -169,6 +220,14 @@ class SpecimenWriter:
             self.pending[key] = artifact
             self.stats["queue_high_water"] = max(self.stats["queue_high_water"], len(self.pending))
             self.condition.notify()
+
+    @staticmethod
+    def _before_retirement(attempt, retirement):
+        stamp = attempt["frame"].get("compositor_ns")
+        if stamp is None or int(stamp) < retirement:
+            return attempt
+        return {**attempt, "evidence_omitted": "frame-after-native-retirement", "cells": [],
+                "frame": {"compositor_ns": stamp}, "image_candidate": False}
 
     def _consume(self):
         while True:
@@ -188,18 +247,7 @@ class SpecimenWriter:
     def _save(self, artifact):
         packet = artifact["native"]
         kind = packet["kind"]
-        content = json.dumps(artifact, ensure_ascii=True, allow_nan=False, separators=(",", ":")).encode("ascii")
-        if len(content) > MAX_PACKET:
-            # Preserve a readable explicit loss record instead of a partial JSON stream.
-            removed = packet.pop("invocations", [])
-            packet["writer_truncated_invocations"] = len(removed)
-            content = json.dumps(artifact, ensure_ascii=True, allow_nan=False, separators=(",", ":")).encode("ascii")
-            if len(content) > MAX_PACKET:
-                raise ValueError("specimen exceeds the uncompressed packet limit")
-        compressed = gzip.compress(content, compresslevel=3, mtime=0)
-        if len(compressed) > self.limits.bytes:
-            self.stats["skipped"] += 1
-            return
+        pixels = artifact.pop("_pixels", None)
         if self.directory == SPECIMEN_DIRECTORY and self.directory.resolve() != SPECIMEN_DIRECTORY:
             raise OSError("the default specimen directory must be the local ignored repository directory")
         self.directory.mkdir(parents=True, exist_ok=True)
@@ -207,19 +255,37 @@ class SpecimenWriter:
         name = f"cs3-{session['started_unix_ns']}-{session['session_id']}-{packet['record_id']:06d}"
         destination = self.directory / f"{name}-{kind}.json.gz"
         temporary = self.directory / f"{name}-{kind}.json.gz.partial"
+        image = self.directory / f"{name}.bgra.gz"
         previous = None
         with directory_lock(self.directory):
             # All writers create their temporary files under this lock, so any
             # leftover owned temporary here came from a terminated writer.
-            for file in self.directory.iterdir():
-                if file.name.endswith(".partial") and FILE_NAME.fullmatch(file.name[:-8]):
+            paths = list(self.directory.iterdir())
+            metadata = {path.name.rsplit("-", 1)[0] for path in paths if FILE_NAME.fullmatch(path.name)}
+            for file in paths:
+                match = PIXEL_NAME.fullmatch(file.name)
+                if ((file.name.endswith(".partial") and (FILE_NAME.fullmatch(file.name[:-8]) or
+                                                         PIXEL_NAME.fullmatch(file.name[:-8]))) or
+                        (match and match[1] not in metadata)):
                     file.unlink()
+            image_bytes, new_image = self._image(artifact, pixels, image)
+            compressed = self._metadata(artifact)
+            if image_bytes + len(compressed) > self.limits.bytes and image_bytes:
+                artifact["ocr_frame"]["image"] = {"state": "omitted-byte-limit"}
+                self.stats["image_omitted"] += 1
+                image_bytes, new_image = 0, None
+                compressed = self._metadata(artifact)
+            if len(compressed) > self.limits.bytes:
+                self.stats["skipped"] += 1
+                return
+            size_incoming = len(compressed) + image_bytes
             files = []
             for path in self.directory.iterdir():
                 match = FILE_NAME.fullmatch(path.name)
                 if not match:
                     continue
-                size = path.stat().st_size
+                companion = self.directory / (path.name.rsplit("-", 1)[0] + ".bgra.gz")
+                size = path.stat().st_size + (companion.stat().st_size if companion.exists() else 0)
                 if path.name.startswith(f"{name}-"):
                     previous = (path, size)
                 else:
@@ -229,7 +295,7 @@ class SpecimenWriter:
             controls = sum(label == "control" for _, label, _ in files)
             victims = []
             for path, label, size in files:
-                if (len(files) - len(victims) < self.limits.files and total + len(compressed) <= self.limits.bytes
+                if (len(files) - len(victims) < self.limits.files and total + size_incoming <= self.limits.bytes
                         and controls + (kind == "control") <= self.limits.controls):
                     break
                 if kind == "control" and label == "failure":
@@ -238,28 +304,89 @@ class SpecimenWriter:
                 total -= size
                 controls -= label == "control"
             if kind == "control" and (len(files) - len(victims) >= self.limits.files
-                    or total + len(compressed) > self.limits.bytes or controls >= self.limits.controls):
+                    or total + size_incoming > self.limits.bytes or controls >= self.limits.controls):
                 if packet["final"] and previous is not None:
-                    previous[0].unlink()
+                    self._remove(previous[0])
                     self.stats["pruned"] += 1
                 self.stats["skipped"] += 1
                 return
             try:
+                if new_image is not None:
+                    try:
+                        part = image.with_suffix(".gz.partial")
+                        part.write_bytes(new_image)
+                        part.replace(image)
+                        self.stats["images_written"] += 1
+                        self.stats["image_bytes_written"] += len(new_image)
+                    except OSError:
+                        self.stats["disk_errors"] += 1
+                        self.stats["image_omitted"] += 1
+                        artifact["ocr_frame"]["image"] = {"state": "image-write-failed"}
+                        compressed = self._metadata(artifact)
+                    finally:
+                        part.unlink(missing_ok=True)
                 temporary.write_bytes(compressed)
                 temporary.replace(destination)
+                if not image_bytes:
+                    image.unlink(missing_ok=True)
                 if previous is not None and previous[0] != destination:
                     previous[0].unlink()
                 for victim in victims:
-                    victim.unlink()
+                    self._remove(victim)
                     self.stats["pruned"] += 1
             finally:
                 temporary.unlink(missing_ok=True)
         self.stats["written"] += 1
         self.stats["bytes_written"] += len(compressed)
 
+    def _image(self, artifact, pixels, path):
+        if artifact["version"] == 1:
+            return 0, None
+        ocr = artifact["ocr_frame"]
+        attempt = next((attempt for attempt in ocr["attempts"] if attempt.get("image_candidate")), None)
+        if attempt is None:
+            return 0, None
+        if path.exists() and pixels is None:
+            # Reuse the installed hash and size on a later checkpoint after raw cache eviction.
+            for kind in ("failure", "control"):
+                prior = self.directory / f"{path.name[:-8]}-{kind}.json.gz"
+                if prior.exists():
+                    with gzip.open(prior, "rb") as stream:
+                        ocr["image"] = json.loads(stream.read(MAX_PACKET))["ocr_frame"]["image"]
+                    return path.stat().st_size, None
+        if pixels is None:
+            ocr["image"] = {"state": "pixel-cache-evicted"}
+            self.stats["image_omitted"] += 1
+            return 0, None
+        compressed = None if path.exists() else gzip.compress(pixels, compresslevel=1, mtime=0)
+        size = path.stat().st_size if compressed is None else len(compressed)
+        ocr["image"] = {"state": "stored", "file": path.name, "sha256": hashlib.sha256(pixels).hexdigest(),
+                        "format": "BGRA8", "attempt": attempt["attempt"], "bytes": len(pixels), "compressed_bytes": size}
+        return size, compressed
+
+    @staticmethod
+    def _metadata(artifact):
+        def encode():
+            return json.dumps(artifact, ensure_ascii=True, allow_nan=False, separators=(",", ":")).encode("ascii")
+
+        content = encode()
+        if len(content) > MAX_PACKET:
+            packet = artifact["native"].copy()
+            artifact["native"] = packet
+            packet["writer_truncated_invocations"] = len(packet.pop("invocations", ()))
+            content = encode()
+        if len(content) > MAX_PACKET:
+            raise ValueError("specimen exceeds the uncompressed packet limit")
+        return gzip.compress(content, compresslevel=3, mtime=0)
+
+    def _remove(self, path):
+        path.unlink()
+        (self.directory / (path.name.rsplit("-", 1)[0] + ".bgra.gz")).unlink(missing_ok=True)
+
     def close(self, transport=None):
         with self.condition:
             self.closing = True
+            self.stats["ocr_unassociated"] = sum(page not in self.packets for page in self.ocr_attempts)
             self.condition.notify()
         self.worker.join(timeout=2)
         summary = {**self.stats, "agent_transport": transport or self.transport,

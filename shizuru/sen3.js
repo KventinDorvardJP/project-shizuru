@@ -127,6 +127,18 @@ function decodePages(address, shadow = false, trace = null) {
                 ...(captureOnly ? { geometryDetail: "renderer correspondence for capture-only controls is unverified" }
                     : removedMaPrefix ? { geometryDetail: "renderer correspondence for #M_A pages is unverified" } : {}),
             };
+            if (typeof SHIZURU_OCR !== "undefined" && SHIZURU_OCR) {
+                try {
+                    const cursor = separator ?? page.start;
+                    const size = offset - start + 1 + Number(separator !== null);
+                    const bytes = new Uint8Array(cursor.readByteArray(size));
+                    if (bytes.at(-1) === boundary && (separator === null || bytes[0] === 0x03)) {
+                        page.lifecycleEntry = { cursor, bytes };
+                    }
+                } catch (_) {
+                    // Lookup needs a readable preparation snapshot. Capture can still proceed.
+                }
+            }
             if (trace) page.sourceSpan = { start, end: offset + 1, boundary, sourceControl,
                 separator: separator === null ? null : start - 1 };
             if (shadow) {

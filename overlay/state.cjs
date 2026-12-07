@@ -85,6 +85,8 @@ class OverlayState {
       if (!['sampled', 'unavailable'].includes(event.state)) return;
       const source = event.position_source ?? 'native-qualified';
       if (!['native-qualified', 'ocr'].includes(source)) return;
+      if (source === 'ocr' && this.page.state === 'sampled' && this.page.dismissal_bound === true && validCells(this.page.cells) &&
+          (this.page.position_source ?? 'native-qualified') === 'native-qualified') return;
       if ((source === 'ocr' || event.viewport_epoch !== undefined) &&
           (!this.view || event.viewport_epoch !== this.view.epoch)) return;
       const revision = positionRevision(event, this.positionRevision,
@@ -155,7 +157,7 @@ class OverlayState {
       selection,
       status: options.status ? [
         `Session ${session.session_id}   Page ${page?.page_id ?? '—'}`,
-        `Backend ${outcome}   Cells ${page?.cells?.length ?? 0}   Visits ${page?.visits ?? '—'}   Dismissal ${binding}`,
+        `Backend ${outcome}${page?.position_source === 'ocr' ? ' (OCR)' : ''}   Cells ${page?.cells?.length ?? 0}   Visits ${page?.visits ?? '—'}   Dismissal ${binding}`,
         `Overlay ${suppression ?? (eligible ? 'eligible' : 'waiting for bound cells')}   ${viewport}   ${view.Width}×${view.Height}   DPI ${view.Dpi}`,
         'Native visibility unverified',
         ...(detail ? [`Backend detail ${detail}`] : []),

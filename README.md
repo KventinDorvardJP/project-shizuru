@@ -121,6 +121,8 @@ npm.cmd --prefix overlay start -- --full-client --yomitan --specimens
 
 Files go to the Git-ignored `.local/cs3-specimens/` directory. They can contain original dialogue and native memory excerpts. The recorder defaults to 24 files and 16 MiB of completed specimens, with up to four successful comparisons. Set `SHIZURU_SPECIMEN_FILES`, `SHIZURU_SPECIMEN_MIB` or `SHIZURU_SPECIMEN_CONTROLS` before launching to change the limits. The terminal reports the directory, write errors and shutdown totals.
 
+Add `--ocr` to an overlay launch with `--specimens` to save the first eligible game-window frame for an occurrence, even when localization fails. The resulting private `.bgra.gz` sidecars share a 64 MiB default retention budget with their metadata. The offline reader can extract verified original pixels with `--extract-bgra`. [Build the OCR helper](#optional-cs3-ocr-fallback) · [Specimen format and replay](docs/specifications/cs3-native-specimens.md#version-2-with-ocr)
+
 After detaching, inspect a specimen or recompute literal source spans and native advances from its raw operands. The reader's default output omits the original dialogue. `--raw` prints the complete private payload.
 
 ```powershell
@@ -190,6 +192,20 @@ npm.cmd --prefix overlay start -- --full-client --yomitan --indices --log
 Focus CS3 and open a fresh supported page after capture is ready. Fully reveal it and wait for the outlines. Hold **Shift** to select the first native cell. **Left/Right** move in reading order across authored lines and stop at the endpoints. **Up/Down** scroll a visible result and repeat when held. Release **Shift** to dismiss. Page replacement, native close/reset, loss of focus and viewport suppression clear the selection. After returning to the game or restoring the viewport, start a fresh page. Geometry, selection and popup share the click-through Win32 presenter.
 
 The input observer polls Shift and the arrows only when lookup can activate. These keys still reach the game and taps shorter than the polling interval may be missed. The trial uses the existing geometry admission rules and positive native visibility remains unverified. If Yomitan or its dictionary data is unavailable, the launcher prints the cause and continues with diagnostics. See [the issue #9 trial record](docs/investigations/cs3-yomitan-feasibility.md) for replay results and limitations.
+
+### Optional CS3 OCR fallback
+
+Install the Japanese Windows OCR language capability and Visual Studio C++ Build Tools with a Windows SDK that includes C++/WinRT. The helper was built with SDK 10.0.26100.0. Build both Windows components and launch the opt-in fallback from the repository root.
+
+```powershell
+npm.cmd --prefix overlay run build:native
+npm.cmd --prefix overlay run build:ocr
+npm.cmd --prefix overlay start -- --full-client --yomitan --ocr
+```
+
+Use the same framed, unletterboxed 1280 × 720 client as the native lookup trial. Open fresh dialogue and hold **Shift** on a revealed page. Shizuru can scan the game window while native sampling is pending, and a later qualified native result takes priority. **Left/Right** steps through the localized native characters in reading order. Gaps can remain where OCR cannot reliably identify individual characters. Character selection and JMdict use the captured Japanese. Release **Shift** to dismiss the popup. After focus or viewport changes, start a fresh page.
+
+Add `--specimens` to capture private evidence automatically, including early or unsuccessful recognition and a few native controls. For diagnostics without Yomitan, use `--full-client --ocr --specimens`. That mode also permits a 1920 × 1080 client. Windows Graphics Capture reads the tracked game window and Windows OCR runs locally. Independent capture and qualified native lookup continue if the OCR helper or Japanese capability is unavailable. [Implementation and live evidence](docs/investigations/cs3-ocr-fallback-validation.md)
 
 ### Automatic overlay diagnostic logs
 

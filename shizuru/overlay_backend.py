@@ -12,15 +12,17 @@ from .capture import run_capture, status
 from .sen3_active import ActivePageDiagnostics, positioning_source
 
 
-def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, specimens=None):
+def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, specimens=None, ocr=False):
     stop = Event()
     protocol = sys.stdout
     collector_options = {}
     viewport = None
-    if specimens is not None:
-        from .sen3_specimens import SpecimenWriter, ViewportHistory
+    if specimens is not None or ocr:
+        from .sen3_specimens import ViewportHistory
         viewport = ViewportHistory()
-        collector_options["specimen_factory"] = lambda *args: SpecimenWriter(specimens, *args, viewport=viewport)
+    if specimens is not None:
+        from .sen3_specimens import SpecimenWriter
+        collector_options["specimen_factory"] = lambda *args: SpecimenWriter(specimens, *args, viewport=viewport, ocr=ocr)
 
     def watch_parent():
         try:
@@ -57,6 +59,9 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
     @contextmanager
     def session(pid):
         def publish(event):
+            if event["type"] == "position-ocr":
+                emit(event)
+                return
             if event["type"] == "position-shadow":
                 # Keep the occurrence and decision available in ordinary logs.
                 # Native cells and lookup text stay in the direct diagnostic.
@@ -75,6 +80,9 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
             if lookup and event["state"] == "sampled" and event.get("dismissal_bound") is True:
                 event["lookup_text"] = text
                 event.update(projection)
+            if event["type"] == "position-native":
+                emit(summary)
+                return
             terminal = json.dumps(summary, ensure_ascii=False, allow_nan=False)
             if logging:
                 event["terminal_diagnostic"] = terminal
@@ -85,6 +93,9 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
                 status(terminal)
 
         diagnostic = ActivePageDiagnostics(emit=publish, shadow=shadow)
+        if ocr:
+            from .sen3_ocr import OcrFallback
+            diagnostic.ocr = OcrFallback(diagnostic, pid, viewport, lookup, specimens.controls if specimens else 0)
         identity = {"session_id": diagnostic.session_id, "pid": pid}
         if logging:
             identity.update(game=sen3.GAME_ID, executable=sen3.IMAGE_NAME, executable_sha256=sen3.IMAGE_SHA256)
@@ -96,7 +107,7 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
 
     Thread(target=watch_parent, daemon=True).start()
     with redirect_stdout(DialogueOutput() if logging else sys.stderr):
-        run_capture(frida, sen3, source=positioning_source(shadow=shadow, specimens=specimens is not None),
+        run_capture(frida, sen3, source=positioning_source(shadow=shadow, specimens=specimens is not None, ocr=ocr),
                     overlay=session, stop=stop, **collector_options)
     if lookup and stop.is_set():
         # On Windows a Frida descendant can keep the redirected handles open

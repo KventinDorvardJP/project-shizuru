@@ -35,6 +35,14 @@ Native `qpc_ns`, presenter `epoch_ns` and `observed_ns`, and host `received_qpc_
 - `dispatch_skipped`, `invocations_evicted`, `unreadable`, `truncated`, `stop_reason` and transport drops identify deliberate sampling or lost evidence. When a parser enters the next page in the same preparation during an open observer window, the display attaches that invocation by page, thread and parser frame. A null `display.invocation_seq` records a gap at display. An invocation with `observed-no-draw` has its own entry and exit.
 - A page can have an early empty reveal, then reach a current terminal draw and qualify for lookup. Its completed specimen can count toward the comparison quota. A later return to an empty or partial reveal or a completed pass with unaccounted or truncated draw evidence keeps it in failure retention. `first_renderer_anomaly` identifies the first such invocation. A changed textbox binding or a mapper failure also keeps it in failure retention. A pass cut short by the observer window remains an observation gap.
 
+## Version 2 with OCR
+
+The overlay's `--ocr --specimens` writes version 2. The occurrence and native records use the same identity and fields as version 1. Both versions are readable with the same replay command. `ocr_frame.attempts` records the request QPC, viewport epoch, binding state at the request, compositor and dequeue QPC, DWM window bounds, physical client origin, crop and DPI. Recognition is in the input crop's original pixel coordinates and includes the nullable clockwise `angle`, original line and word geometry, alignment outcome, capture indices and proposed cells. Window movement within the same supported viewport preserves client-relative coordinates.
+
+An optional `.bgra.gz` sidecar contains the first captured crop for the occurrence, including on an unsuccessful alignment. The sidecar is packed row-major BGRA8 with no padding or resampling. `ocr_frame.image` associates it with its recognition attempt and records a SHA-256 and sizes. Additional attempts retain their metadata. A late result updates the same bounded checkpoint or final packet. If the frame is stamped after native retirement or a known viewport transition, its pixels and alignment are omitted. The reader checks sidecar length and hash, and `--replay` recomputes alignment from recorded recognition. `--raw` prints original private recognition text. `--extract-bgra` writes only to a new file at the specified private path.
+
+The specimen file count includes one metadata file per occurrence. The byte limit includes each sidecar. The recorder compresses pixels on the writer thread and keeps a bounded raw cache while awaiting native packets. It records missed capture, image eviction, byte-limit omissions and write failures. Lossless updates use temporary files. Sidecars without a matching occurrence file are reclaimed on the next write. Retention prefers native failures over comparison captures. The default size with OCR is 64 MiB, based on roughly 2.1 MiB per recorded 720p frame in the first focused run. Short-lived pages or unavailable viewport evidence can leave a specimen without a frame.
+
 ## Operational limits
 
 The recorder arms a 240 ms window at applicable preparation or the first display and schedules up to three more about 450 ms, 1.35 s and 3.1 s after display. A callback or measured-work budget can stop a window early. Matching dispatches retain the first cursor, and at most 48 per detailed invocation. Raw draws retain at most 96 scratch bytes, 48 glyph IDs plus a sentinel check, and 12 wrapper or draw observations per invocation. A rolling ledger retains the first two and most recent three invocations, the first failed and terminal invocations, and the first recovery. These roles can share an invocation.
@@ -44,7 +52,7 @@ At most one Frida packet awaits acknowledgment, with four pending records in the
 | Environment variable | Default | Accepted range |
 | --- | ---: | --- |
 | `SHIZURU_SPECIMEN_FILES` | 24 | 1–256 |
-| `SHIZURU_SPECIMEN_MIB` | 16 | 1–256 MiB |
+| `SHIZURU_SPECIMEN_MIB` | 16, or 64 with OCR | 1–256 MiB |
 | `SHIZURU_SPECIMEN_CONTROLS` | 4, capped by the file limit | 0 through the file limit |
 
 The writer applies the limits to its completed gzip files when saving. It prefers pruning older successful comparisons before failures. A new comparison can be skipped to preserve failures. Atomic updates require temporary space up to the size of one new packet in addition to the installed files. A subsequent write removes any owned temporary file left by an interrupted writer. Keep private specimens outside version control.

@@ -114,7 +114,7 @@ function installTextboxDismissal(image, invalidate) {
         throw error;
     }
 
-    function matchesTextbox(object, page) {
+    function matchesTextbox(object, page, cursor = null) {
         if (!retainsType(object)) return false;
         const flags = object.add(0xb0).readU32();
         if ((flags & 5) !== 1) return false;
@@ -123,6 +123,7 @@ function installTextboxDismissal(image, invalidate) {
         const offset = object.add(0x7c8).readU64().toNumber();
         if (!Number.isInteger(offset) || offset < 0 || offset >= 4096) return false;
         const start = source.add(offset);
+        if (cursor !== null) return start.equals(cursor);
         return page.preparedEntry
             ? start.equals(page.preparedEntry.cursor)
             : start.compare(page.start) >= 0 && start.compare(page.end) < 0;
@@ -252,17 +253,18 @@ function createActiveSampler(image) {
     let setupError;
     let shadow;
     let specimens;
+    const ocr = typeof SHIZURU_OCR !== "undefined" && SHIZURU_OCR;
     try {
-        sites = nativeRunSites(image);
         if (Instruction.parse(image.base.add(0x301b20)).mnemonic !== "mov") {
             throw new Error("dialogue parser site mismatch");
         }
-        sites.parserCaller = image.base.add(0x3019c5);
         dismissal = installTextboxDismissal(image, (object, reason, retainsType, nextFlags) => {
-            if (active?.textbox?.equals(object) && retainsType(object)) clear(reason);
+            if ((active?.textbox?.equals(object) || active?.lookupOwner?.equals(object)) && retainsType(object)) clear(reason);
             else if (shadow?.owns(object) && retainsType(object)) shadow.clear(reason);
             specimens?.dismiss(object, reason, nextFlags);
         });
+        sites = nativeRunSites(image);
+        sites.parserCaller = image.base.add(0x3019c5);
     } catch (error) {
         setupError = error.message;
     }
@@ -284,6 +286,7 @@ function createActiveSampler(image) {
         active = null;
         if (previous) {
             clearTimeout(previous.timer);
+            if (previous.lookupTimer !== undefined) clearInterval(previous.lookupTimer);
             previous.stop?.(null);
         }
         return previous;
@@ -304,7 +307,8 @@ function createActiveSampler(image) {
     function clear(reason) {
         shadow?.clear(reason);
         const previous = retire();
-        if (previous) send({ type: "page-invalidated", pageId: previous.id, reason });
+        if (previous) send({ type: "page-invalidated", pageId: previous.id, reason,
+            ...(ocr ? { retiredNs: captureTime() } : {}) });
     }
 
     function stillPrepared({ cursor, bytes }) {
@@ -325,6 +329,7 @@ function createActiveSampler(image) {
     }
 
     function bind(sample, context, parserQualified = false) {
+        if (ocr) bindLookup(sample, context, parserQualified);
         const { rsi } = context;
         const { start, end, preparedEntry } = sample.page;
         if (preparedEntry) {
@@ -341,6 +346,33 @@ function createActiveSampler(image) {
         }
     }
 
+    function bindLookup(sample, context, parserQualified = false) {
+        const { rsi, rbp } = context;
+        const entry = sample.page.lifecycleEntry;
+        if (!entry || (!rsi.equals(entry.cursor) && !rsi.equals(sample.page.start))) return;
+        try {
+            const owner = dismissal?.textboxObject(rbp, parserQualified);
+            if (!owner || !dismissal.matchesTextbox(owner, sample.page, rsi) || !stillPrepared(entry)) return;
+            if (sample.lookupOwner) {
+                if (!sample.lookupOwner.equals(owner) || !sample.lookupCursor.equals(rsi)) clear("textbox-binding-changed");
+                return;
+            }
+            sample.lookupOwner = owner;
+            sample.lookupCursor = rsi;
+            send({ type: "page-lookup-bound", pageId: sample.id, boundNs: captureTime() });
+            sample.lookupTimer = setInterval(() => {
+                try {
+                    if (dismissal.matchesTextbox(owner, sample.page, rsi) && stillPrepared(entry)) return;
+                } catch (_) {
+                    // The textbox no longer supplies readable ownership evidence.
+                }
+                clear("textbox-binding-lost");
+            }, 75);
+        } catch (_) {
+            // The display may belong to a different parser or an untyped surface.
+        }
+    }
+
     function schedule(sample, attempt) {
         sample.timer = setTimeout(() => {
             if (active !== sample) return;
@@ -349,7 +381,7 @@ function createActiveSampler(image) {
                     if (active !== sample) return;
                     sample.stop = null;
                     sample.visits += visits;
-                    if (!sample.geometry && (sample.textbox || error)) return;
+                    if (!sample.geometry && ((ocr ? sample.lookupOwner : sample.textbox) || error)) return;
                     if (candidate && sample.page.preparedEntry && !stillPrepared(sample.page.preparedEntry)) {
                         report(sample, "prepared page changed during sampling", [], sample.visits,
                             Boolean(sample.textbox));
@@ -381,7 +413,8 @@ function createActiveSampler(image) {
             observeCursor?.(threadId, context);
         },
         replaceShadow() {
-            shadow?.clear("page-replaced");
+            if (ocr) clear("page-replaced");
+            else shadow?.clear("page-replaced");
         },
         clear,
         detach() {
@@ -396,7 +429,8 @@ function createActiveSampler(image) {
             const lines = page.text.split("\n");
             if (page.preparedEntry?.trailingEmptyLine) lines.pop();
             if (setupError) {
-                active = { id };
+                active = { id, page };
+                if (ocr) bindLookup(active, context);
                 report(active, setupError);
                 return;
             }
@@ -405,6 +439,7 @@ function createActiveSampler(image) {
                     classifyRuby = rubyDrawRoles(image);
                 } catch (error) {
                     active = { id, page };
+                    if (ocr) bindLookup(active, context);
                     report(active, error.message);
                     return;
                 }
@@ -419,7 +454,7 @@ function createActiveSampler(image) {
             bind(active, context);
             if (!geometry) {
                 report(active, detail, [], 0, Boolean(active.textbox));
-                if (active.textbox) return;
+                if (ocr ? active.lookupOwner : active.textbox) return;
             }
             schedule(active, 0);
         },

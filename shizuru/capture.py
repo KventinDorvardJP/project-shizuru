@@ -45,7 +45,10 @@ def receive(events, game_id, diagnostics=None, detached=None, *, stop=None, spec
     deadline = monotonic() + 10
     ready = False
     while stop is None or not stop.is_set():
-        timeout = 0.25
+        ocr = getattr(diagnostics, "ocr", None)
+        if ready and ocr is not None and events.empty() and (detached is None or not detached.is_set()):
+            ocr.poll()
+        timeout = 0.025 if ocr is not None else 0.25
         if not ready:
             remaining = deadline - monotonic()
             if remaining <= 0:
@@ -213,9 +216,13 @@ def attach(frida, device, process, path, adapter, source, diagnostics, stop, rec
         try:
             if recorder is not None:
                 transport = stop_recorder()
-                diagnostics.specimens = None
+                if getattr(diagnostics, "ocr", None) is None:
+                    diagnostics.specimens = None
             if diagnostics is not None:
                 diagnostics.clear()
+                if getattr(diagnostics, "ocr", None) is not None:
+                    diagnostics.ocr.close()
+                diagnostics.specimens = None
         finally:
             try:
                 if script is not None:

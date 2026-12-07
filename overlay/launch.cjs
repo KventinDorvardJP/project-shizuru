@@ -11,6 +11,7 @@ function launch() {
     console.log('--full-client confirms the game uses an unletterboxed windowed viewport.');
     console.log('--shadow-native reports the additional native mapper in diagnostic output.');
     console.log('--specimens collects bounded private CS3 native positioning specimens.');
+    console.log('--ocr enables local Japanese OCR for lookup or specimen collection.');
     console.log('--full-client --yomitan enables the experimental 1280×720 lookup.');
     console.log('--yomitan-settings [--import-dictionary <local zip>] opens the isolated Yomitan profile.');
     return;

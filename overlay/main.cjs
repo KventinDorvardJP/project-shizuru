@@ -49,19 +49,20 @@ let paintTimeout;
 let lastViewport;
 let lastSuppression;
 let log;
-let specimenViewportWriting = false;
-let specimenViewportPending;
+let viewportWriting = false;
+let viewportPending;
+let ocrHeld = false;
 
-function sendSpecimenViewport(snapshot) {
-  if (!values.specimens || stopping) return;
-  if (snapshot) specimenViewportPending = snapshot;
-  if (!backendChild || specimenViewportWriting || !specimenViewportPending) return;
-  const current = specimenViewportPending;
-  specimenViewportPending = undefined;
-  specimenViewportWriting = true;
-  backendChild.stdin.write(`${JSON.stringify({ ...current, full_client: state.options.fullClient })}\n`, error => {
-    specimenViewportWriting = false;
-    if (!error) sendSpecimenViewport();
+function sendViewport(snapshot) {
+  if ((!values.specimens && !values.ocr) || stopping) return;
+  if (snapshot) viewportPending = snapshot;
+  if (!backendChild || viewportWriting || !viewportPending) return;
+  const current = viewportPending;
+  viewportPending = undefined;
+  viewportWriting = true;
+  backendChild.stdin.write(`${JSON.stringify({ ...current, full_client: state.options.fullClient, shift: ocrHeld })}\n`, error => {
+    viewportWriting = false;
+    if (!error) sendViewport();
   });
 }
 
@@ -290,9 +291,14 @@ async function start() {
   await surface.loadFile(join(__dirname, 'surface.html'));
   if (stopping) return;
   tracker = spawnChild(presenter, [], 'Native presenter', 'presenter');
+  if (values.ocr && runtime) command(5);
   readEvents(tracker, snapshot => {
     if (stopping) return;
     if (snapshot.lookupInput !== undefined) {
+      if (values.ocr && ocrHeld !== snapshot.shift) {
+        ocrHeld = snapshot.shift;
+        sendViewport(state.view);
+      }
       const steps = lookup.input(snapshot);
       update();
       if (steps) {
@@ -305,8 +311,9 @@ async function start() {
       }
       return;
     }
+    if (state.view?.epoch !== snapshot.epoch) ocrHeld = false;
     state.viewport(snapshot);
-    sendSpecimenViewport(snapshot);
+    if (state.view === snapshot) sendViewport(snapshot);
     const viewport = viewportStatus(state.view, state.options.fullClient, state.options.lookup);
     if (viewport !== lastViewport) {
       overlayMessage(`Overlay viewport: ${viewport}.`);
@@ -317,10 +324,11 @@ async function start() {
   const parameters = ['-m', 'shizuru', '--overlay-backend'];
   if (values['shadow-native']) parameters.push('--shadow-native');
   if (values.specimens) parameters.push('--specimens');
+  if (values.ocr && (runtime || values.specimens)) parameters.push('--overlay-ocr');
   if (log) parameters.push('--overlay-log');
   if (runtime) parameters.push('--overlay-lookup');
   backendChild = spawnChild(python, parameters, 'Capture backend', 'backend');
-  sendSpecimenViewport();
+  sendViewport();
   readEvents(backendChild, event => {
     if (runtime && event.type === 'lookup-capture-stopped') {
       backendChild.lookupCaptureStopped = true;
@@ -329,6 +337,12 @@ async function start() {
     }
     if (event.type === 'position-shadow') {
       log?.backend(event);
+      console.error(JSON.stringify(event));
+      return;
+    }
+    if (event.type === 'position-ocr' || event.type === 'position-native') {
+      const { type, ...detail } = event;
+      log?.record(type, detail);
       console.error(JSON.stringify(event));
       return;
     }
@@ -370,6 +384,7 @@ if (!controlPipe) {
       git_head: revision.status === 0 ? revision.stdout.trim() : 'unknown',
       electron: process.versions.electron ?? 'unknown',
       shadow_native: Boolean(values['shadow-native']),
+      ocr: Boolean(values.ocr),
       ...state.options,
     }, message => console.error(message));
   }

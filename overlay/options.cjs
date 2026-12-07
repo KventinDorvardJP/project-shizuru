@@ -15,6 +15,7 @@ function parseOptions(args) {
       'no-boundaries': { type: 'boolean' },
       'shadow-native': { type: 'boolean' },
       specimens: { type: 'boolean' },
+      ocr: { type: 'boolean' },
       yomitan: { type: 'boolean' },
       'yomitan-settings': { type: 'boolean' },
       'import-dictionary': { type: 'string' },
@@ -26,6 +27,9 @@ function parseOptions(args) {
   }
   if (values['import-dictionary'] !== undefined && !values['yomitan-settings']) {
     throw new Error('--import-dictionary requires --yomitan-settings.');
+  }
+  if (values.ocr && (!values['full-client'] || !(values.yomitan || values.specimens) || values['yomitan-settings'])) {
+    throw new Error('Use --ocr with --full-client and --yomitan or --specimens.');
   }
   return { ...values, log: values.log ? (logging[0] === '--log=failed' ? 'failed' : 'full') : undefined };
 }
