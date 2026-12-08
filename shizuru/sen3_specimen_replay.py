@@ -131,6 +131,13 @@ def renderer_cells(record):
     return {index: next(iter(boxes)) for index, boxes in candidates.items() if len(boxes) == 1}
 
 
+def recognition_summary(frame):
+    summary = {key: value for key, value in frame.items() if key not in {"lines", "line_quads", "stages"}}
+    if "stages" in frame:
+        summary["stages"] = [recognition_summary(stage) for stage in frame["stages"]]
+    return summary
+
+
 def inspect(specimen, *, replay=False):
     record = specimen["native"]
     result = {key: record.get(key) for key in ("record_id", "page_id", "kind", "final", "setup", "first_failure",
@@ -144,7 +151,7 @@ def inspect(specimen, *, replay=False):
                   windows=record["windows"], writer=specimen["writer"])
     ocr = specimen.get("ocr_frame", {})
     result["ocr_frame"] = {**ocr, "attempts": [
-        {**attempt, "frame": {key: value for key, value in attempt["frame"].items() if key != "lines"}}
+        {**attempt, "frame": recognition_summary(attempt["frame"])}
         for attempt in ocr.get("attempts", ())]}
     if replay and ocr.get("attempts") and record.get("capture_text") is not None:
         from dataclasses import asdict
@@ -153,11 +160,26 @@ def inspect(specimen, *, replay=False):
         native = renderer_cells(record)
         for evidence, output in zip(ocr.get("attempts", ()), result["ocr_frame"]["attempts"], strict=True):
             frame = evidence["frame"]
-            if "lines" not in frame or "client_crop" not in frame:
+            if "client_crop" not in frame or not ("lines" in frame or "stages" in frame):
                 continue
             indices = evidence["lookup_indices"]
             text = "".join(record["capture_text"][index] for index in indices)
-            cells, decision = localize(text, indices, frame, *frame["client_crop"][2:])
+            width, height = frame["client_crop"][2:]
+            if "stages" in frame:
+                from .sen3_ocr_hybrid import localize_stage
+
+                cells, decision = [], frame.get("alignment", {"state": "stage-cancelled"})
+                stage_replays = []
+                for i, stage in enumerate(frame["stages"]):
+                    if "lines" not in stage:
+                        continue
+                    proposed, outcome = localize_stage(text, indices, stage, width, height)
+                    stage_replays.append({"stage": i, "cell_count": len(proposed), **outcome})
+                    if i == frame["selected_stage"]:
+                        cells, decision = proposed, outcome
+                output["stage_replays"] = stage_replays
+            else:
+                cells, decision = localize(text, indices, frame, width, height)
             comparisons = []
             for cell in cells:
                 if box := native.get(cell.char_index):

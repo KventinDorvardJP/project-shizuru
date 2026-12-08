@@ -55,6 +55,7 @@ let viewportWriting = false;
 let viewportPending;
 let ocrHeld = false;
 let ocrGesture = 0;
+let pendingShift;
 const frameTiming = { scenes_painted: 0, bitmaps_sent: 0, bytes_sent: 0,
   first_bitmap_total_ms: 0, first_bitmap_max_ms: 0, pipe_total_ms: 0, pipe_max_ms: 0 };
 
@@ -318,7 +319,15 @@ async function start() {
     scrollPopup = require('./yomitan.cjs').attachPopup(contents, runtime, overlayMessage);
     contents.ipc.on('lookup-popup', (event, popup) => {
       if (stopping || event.senderFrame !== contents.mainFrame || !lookup.setPopup(popup.id, popup.visible)) return;
-      if (popup.visible) overlayMessage(`Yomitan result ${popup.id}: ${popup.query} at ${JSON.stringify(popup.bounds)}.`, true);
+      if (popup.visible) {
+        overlayMessage(`Yomitan result ${popup.id}: ${popup.query} at ${JSON.stringify(popup.bounds)}.`, true);
+        if (pendingShift && pendingShift.page === state.page.page_id) {
+          log?.record('lookup-first-popup', { session_id: state.session.session_id, page_id: state.page.page_id,
+            viewport_epoch: state.view.epoch, gesture: ocrGesture, source: state.page.position_source,
+            provider: state.page.provider, shift_to_popup_ms: performance.now() - pendingShift.time });
+        }
+        pendingShift = undefined;
+      }
     });
   }
   contents.on('paint', paint);
@@ -333,6 +342,7 @@ async function start() {
       if (values.ocr && ocrHeld !== snapshot.shift) {
         ocrHeld = snapshot.shift;
         if (ocrHeld) ocrGesture++;
+        pendingShift = ocrHeld ? { time: performance.now(), page: state.page?.page_id } : undefined;
         sendViewport(state.view);
       }
       const steps = lookup.input(snapshot);
@@ -347,7 +357,10 @@ async function start() {
       }
       return;
     }
-    if (state.view?.epoch !== snapshot.epoch) ocrHeld = false;
+    if (state.view?.epoch !== snapshot.epoch) {
+      ocrHeld = false;
+      pendingShift = undefined;
+    }
     state.viewport(snapshot);
     if (state.view === snapshot) sendViewport(snapshot);
     const viewport = viewportStatus(state.view, state.options.fullClient);
@@ -360,7 +373,10 @@ async function start() {
   const parameters = ['-m', 'shizuru', '--overlay-backend'];
   if (values['shadow-native']) parameters.push('--shadow-native');
   if (values.specimens) parameters.push('--specimens');
-  if (values.ocr && (runtime || values.specimens)) parameters.push('--overlay-ocr');
+  if (values.ocr && (runtime || values.specimens)) {
+    parameters.push('--overlay-ocr');
+    if (values['hybrid-ocr']) parameters.push('--overlay-hybrid-ocr');
+  }
   if (log) parameters.push('--overlay-log');
   if (runtime) parameters.push('--overlay-lookup');
   backendChild = spawnChild(python, parameters, 'Capture backend', 'backend');
@@ -425,6 +441,7 @@ if (!controlPipe) {
       electron: process.versions.electron ?? 'unknown',
       shadow_native: Boolean(values['shadow-native']),
       ocr: Boolean(values.ocr),
+      hybrid_ocr: Boolean(values['hybrid-ocr']),
       ...state.options,
     }, message => console.error(message));
   }

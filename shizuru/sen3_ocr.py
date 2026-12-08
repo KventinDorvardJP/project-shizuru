@@ -36,18 +36,18 @@ def contains_center(box, other):
     return box.left <= x < box.right and box.top <= y < box.bottom
 
 
-def scan(job):
+def scan(job, *, capture_only=False):
     view = job.view
     width, height = view["Width"], view["Height"]
     args = (view["hwnd"], view["pid"], width, height, view["Dpi"], view["state"],
-            "pixels" if job.retain else "geometry")
+            "capture-only" if capture_only else "pixels" if job.retain else "geometry")
     try:
         process = subprocess.run([WORKER, *map(str, args)], capture_output=True, timeout=2.5,
                                  creationflags=subprocess.CREATE_NO_WINDOW, check=False)
         if process.returncode:
             return {"error": "capture-failed", "worker_error": process.stderr[:100].decode("ascii", "replace").strip()}, [], b""
         head, _, pixels = process.stdout.partition(b"\n")
-        if len(head) > 256 * 1024 or len(pixels) != (width * height * 4 if job.retain else 0):
+        if len(head) > 256 * 1024 or len(pixels) != (width * height * 4 if capture_only or job.retain else 0):
             return {"error": "invalid-worker-output"}, [], b""
         frame = json.loads(head)
         stamp, dequeued = (int(frame[key]) for key in ("compositor_ns", "dequeued_ns"))
@@ -55,7 +55,9 @@ def scan(job):
         # milliseconds ahead of dequeue. #10 measured this on its paint fixture.
         if not (job.started <= stamp <= dequeued + 50 * MS and job.started <= dequeued <= perf_counter_ns()):
             return {"error": "invalid-compositor-time"}, [], b""
-        if "error" in frame:
+        if capture_only and frame.get("capture_only") is not True:
+            return {"error": "capture-helper-needs-rebuild"}, [], b""
+        if capture_only or "error" in frame:
             return frame, [], pixels
         started = perf_counter_ns()
         cells, alignment = localize(job.text, job.indices, frame, width, height)
@@ -70,13 +72,18 @@ def scan(job):
 
 
 class OcrFallback:
-    def __init__(self, active, pid, viewport, lookup, controls, *, worker=scan):
+    def __init__(self, active, pid, viewport, lookup, controls, *, worker=scan, hybrid=False):
         self.active = active
         self.pid = pid
         self.viewport = viewport
         self.lookup = lookup
         self.controls = controls
+        self.closing = False
+        if hybrid:
+            from .sen3_ocr_hybrid import HybridScanner
+            worker = HybridScanner(WORKER, self.stage_current)
         self.worker = worker
+        self.hybrid = hybrid
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cs3-ocr")
         self.job = self.future = None
         self.disabled = None
@@ -104,13 +111,21 @@ class OcrFallback:
 
     def current_view(self):
         view = self.viewport.latest(self.pid)
-        if not (view and view["full_client"] and view["hwnd"] and self.capture_ns
-                and self.capture_ns > int(view["epoch_ns"])):
+        captured = self.capture_ns
+        if not (view and view["full_client"] and view["hwnd"] and captured
+                and captured > int(view["epoch_ns"])):
             return None
         layout = (view["state"], view["Width"], view["Height"])
         if layout in (("windowed", 1280, 720), ("windowed", 1920, 1080), ("fullscreen-window", 1920, 1080)):
             return view
         return None
+
+    def stage_current(self, job):
+        if self.closing or job.retired_ns is not None or job.page != self.active.page_id:
+            return False
+        view = self.current_view()
+        return bool(view and (view["epoch"], view["hwnd"]) == (job.view["epoch"], job.view["hwnd"]) and
+                    (self.native != "qualified" or job.purpose == "native-control"))
 
     def poll(self, *, closing=False):
         if self.future and self.future.done():
@@ -178,13 +193,15 @@ class OcrFallback:
             self.retained |= bool(pixels)
             # One retry for reveal, occlusion, or an initially unbound evidence frame.
             self.retry_at = perf_counter_ns() + 400 * MS
-        if reason in {"worker-not-built", "japanese-ocr-unavailable"}:
+        if reason in {"worker-not-built", "capture-helper-needs-rebuild"} or (
+                reason == "japanese-ocr-unavailable" and not self.hybrid):
             self.disabled = reason
         summary = {"type": "position-ocr", "page_id": job.page, "session_id": self.active.session_id,
                    "viewport_epoch": job.view["epoch"], "position_revision": job.revision, "attempt": job.attempt,
                    "purpose": job.purpose, "disposition": disposition, "reason": reason,
                    "cell_count": len(cells), "total_ms": (perf_counter_ns() - job.started) / MS,
-                   **{key: frame[key] for key in ("compositor_ns", "recognition_ms", "readback_ms", "worker_error") if key in frame}}
+                   **{key: frame[key] for key in ("compositor_ns", "recognition_ms", "readback_ms", "worker_error",
+                                                  "capture_ms", "hybrid_decisions", "provider", "geometry") if key in frame}}
         self.active.emit(summary)
         if self.active.specimens:
             self.active.specimens.ocr(job.page, {**summary, "frame": frame, "cells": list(map(asdict, cells)),
@@ -206,10 +223,14 @@ class OcrFallback:
         self.complete_geometry = len(cells) >= frame.get("alignment", {}).get("projected_tokens", len(job.text))
         self.active.publish("sampled", cells, position_revision=job.revision, position_source="ocr",
                             dismissal_bound=True, viewport_epoch=job.view["epoch"],
-                            lookup_text=job.text, lookup_indices=job.indices)
+                            lookup_text=job.text, lookup_indices=job.indices,
+                            **{key: frame[key] for key in ("provider", "geometry") if key in frame})
         return "geometry-replaced" if conflict else "published"
 
     def close(self):
+        self.closing = True
         self.pool.shutdown(cancel_futures=True)
+        if self.hybrid:
+            self.worker.close()
         if self.future is not None and not self.future.cancelled():
             self.poll(closing=True)

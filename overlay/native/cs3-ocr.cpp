@@ -144,8 +144,11 @@ static std::vector<uint8_t> capture(HWND window, DWORD pid, int width, int heigh
     return pixels;
 }
 
-static void recognize(const std::vector<uint8_t>& pixels, int width, int height, JsonObject output) {
-    const auto engine = OcrEngine::TryCreateFromLanguage(winrt::Windows::Globalization::Language(L"ja-JP"));
+static OcrEngine japanese_engine() {
+    return OcrEngine::TryCreateFromLanguage(winrt::Windows::Globalization::Language(L"ja-JP"));
+}
+
+static void recognize(const OcrEngine& engine, const std::vector<uint8_t>& pixels, int width, int height, JsonObject output) {
     if (!engine) {
         output.Insert(L"error", JsonValue::CreateStringValue(L"japanese-ocr-unavailable"));
         return;
@@ -175,9 +178,50 @@ static void recognize(const std::vector<uint8_t>& pixels, int width, int height,
     output.Insert(L"angle", angle ? JsonValue::CreateNumberValue(angle.Value()) : JsonValue::CreateNullValue());
 }
 
+static bool write_result(JsonObject output) {
+    const auto json = to_string(output.Stringify());
+    return std::fwrite(json.data(), 1, json.size(), stdout) == json.size() && std::fputc('\n', stdout) != EOF;
+}
+
+static DWORD WINAPI exit_with_parent(void* parent) {
+    WaitForSingleObject(parent, INFINITE);
+    ExitProcess(0);
+}
+
+static int recognize_stream(DWORD parentPid) {
+    auto parent = OpenProcess(SYNCHRONIZE, FALSE, parentPid);
+    if (!parent) return 2;
+    auto watcher = CreateThread(nullptr, 0, exit_with_parent, parent, 0, nullptr);
+    if (!watcher) {
+        CloseHandle(parent);
+        return 2;
+    }
+    CloseHandle(watcher);
+    init_apartment(apartment_type::multi_threaded);
+    const auto engine = japanese_engine();
+    _setmode(_fileno(stdin), _O_BINARY);
+    _setmode(_fileno(stdout), _O_BINARY);
+    for (;;) {
+        int32_t size[2]{};
+        const auto read = std::fread(size, 1, sizeof(size), stdin);
+        if (!read && std::feof(stdin)) return 0;
+        const auto [width, height] = size;
+        if (read != sizeof(size) || width <= 0 || width > 1920 || height <= 0 || height > 1080) return 2;
+        std::vector<uint8_t> pixels(size_t(width) * height * 4);
+        if (std::fread(pixels.data(), 1, pixels.size(), stdin) != pixels.size()) return 2;
+        JsonObject output;
+        recognize(engine, pixels, width, height, output);
+        if (!write_result(output) || std::fflush(stdout)) return 1;
+    }
+}
+
 int wmain(int argc, wchar_t** argv) {
     // The host owns the lifetime, verifies the game image and passes the tracked HWND.
     // Output is one UTF-8 JSON line followed by optional packed, unchanged client BGRA.
+    if (argc == 3 && wcscmp(argv[1], L"--recognize-stream") == 0) {
+        try { return recognize_stream(wcstoul(argv[2], nullptr, 10)); }
+        catch (const hresult_error&) { return 1; }
+    }
     if (argc != 8) return 2;
     const auto window = reinterpret_cast<HWND>(_wcstoui64(argv[1], nullptr, 10));
     const auto pid = wcstoul(argv[2], nullptr, 10);
@@ -185,7 +229,8 @@ int wmain(int argc, wchar_t** argv) {
     const auto dpi = wcstoul(argv[5], nullptr, 10);
     const bool fullscreenWindow = wcscmp(argv[6], L"fullscreen-window") == 0;
     if (!fullscreenWindow && wcscmp(argv[6], L"windowed") != 0) return 2;
-    const bool retain = wcscmp(argv[7], L"pixels") == 0;
+    const bool captureOnly = wcscmp(argv[7], L"capture-only") == 0;
+    const bool retain = captureOnly || wcscmp(argv[7], L"pixels") == 0;
     if (!((!fullscreenWindow && width == 1280 && height == 720) || (width == 1920 && height == 1080))) return 2;
     try {
         init_apartment(apartment_type::multi_threaded);
@@ -194,14 +239,14 @@ int wmain(int argc, wchar_t** argv) {
         JsonObject output;
         auto pixels = capture(window, pid, width, height, dpi, fullscreenWindow, output);
         try {
-            recognize(pixels, width, height, output);
+            if (captureOnly) output.Insert(L"capture_only", JsonValue::CreateBooleanValue(true));
+            else recognize(japanese_engine(), pixels, width, height, output);
         } catch (const hresult_error& error) {
             output.Insert(L"error", JsonValue::CreateStringValue(L"recognition-failed"));
             output.Insert(L"hresult", JsonValue::CreateNumberValue(error.code().value));
         }
-        const auto json = to_string(output.Stringify());
         _setmode(_fileno(stdout), _O_BINARY);
-        if (std::fwrite(json.data(), 1, json.size(), stdout) != json.size() || std::fputc('\n', stdout) == EOF) return 1;
+        if (!write_result(output)) return 1;
         if (retain && std::fwrite(pixels.data(), 1, pixels.size(), stdout) != pixels.size()) return 1;
     } catch (const hresult_error& error) {
         std::fprintf(stderr, "capture HRESULT 0x%08x\n", static_cast<unsigned>(error.code().value));

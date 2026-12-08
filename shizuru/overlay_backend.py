@@ -12,7 +12,7 @@ from .capture import run_capture, status
 from .sen3_active import ActivePageDiagnostics, positioning_source
 
 
-def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, specimens=None, ocr=False):
+def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, specimens=None, ocr=False, hybrid_ocr=False):
     stop = Event()
     protocol = sys.stdout
     collector_options = {}
@@ -95,7 +95,8 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
         diagnostic = ActivePageDiagnostics(emit=publish, shadow=shadow)
         if ocr:
             from .sen3_ocr import OcrFallback
-            diagnostic.ocr = OcrFallback(diagnostic, pid, viewport, lookup, specimens.controls if specimens else 0)
+            diagnostic.ocr = OcrFallback(diagnostic, pid, viewport, lookup, specimens.controls if specimens else 0,
+                                         hybrid=hybrid_ocr)
         identity = {"session_id": diagnostic.session_id, "pid": pid}
         if logging:
             identity.update(game=sen3.GAME_ID, executable=sen3.IMAGE_NAME, executable_sha256=sen3.IMAGE_SHA256)

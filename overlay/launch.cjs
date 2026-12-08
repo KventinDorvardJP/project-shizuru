@@ -13,6 +13,7 @@ function launch() {
     console.log('--shadow-native reports the additional native mapper in diagnostic output.');
     console.log('--specimens collects bounded private CS3 native positioning specimens.');
     console.log('--ocr enables local Japanese OCR for lookup or specimen collection.');
+    console.log('--hybrid-ocr tries a textbox crop, full-client Windows OCR and optional local PP-OCRv5.');
     console.log('--full-client --yomitan enables lookup at 1280×720 or 1920×1080.');
     console.log('--yomitan-settings [--import-dictionary <local zip>] opens the isolated Yomitan profile.');
     return;

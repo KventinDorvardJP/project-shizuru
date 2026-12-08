@@ -16,6 +16,7 @@ def main():
     parser.add_argument("--overlay-log", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--overlay-lookup", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--overlay-ocr", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--overlay-hybrid-ocr", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--shadow-native", action="store_true",
                         help="observe additional CS3 native geometry for diagnostics")
     parser.add_argument("--specimens", action="store_true",
@@ -27,6 +28,8 @@ def main():
         parser.error("--overlay-lookup requires --overlay-backend")
     if args.overlay_ocr and not (args.overlay_backend and (args.overlay_lookup or args.specimens)):
         parser.error("--overlay-ocr requires the overlay with lookup or specimens")
+    if args.overlay_hybrid_ocr and not args.overlay_ocr:
+        parser.error("--overlay-hybrid-ocr requires --overlay-ocr")
     if args.shadow_native and not (args.native_positioning or args.overlay_backend):
         parser.error("--shadow-native requires --native-positioning or the overlay")
     if args.specimens and not (args.native_positioning or args.overlay_backend):
@@ -57,7 +60,7 @@ def main():
         if args.overlay_backend:
             from .overlay_backend import run_overlay_backend
             run_overlay_backend(frida, logging=args.overlay_log, lookup=args.overlay_lookup, shadow=args.shadow_native,
-                                specimens=limits, ocr=args.overlay_ocr)
+                                specimens=limits, ocr=args.overlay_ocr, hybrid_ocr=args.overlay_hybrid_ocr)
         elif args.native_positioning:
             run_capture(frida, sen3, source=positioning_source(shadow=args.shadow_native, specimens=args.specimens),
                         diagnostics_factory=lambda: ActivePageDiagnostics(shadow=args.shadow_native),

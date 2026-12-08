@@ -120,6 +120,15 @@ test('lookup uses the existing viewport, page, binding and geometry admission ch
   assert.equal(state.lookupPage(), null);
 });
 
+test('hybrid OCR is an explicit opt-in that uses the existing OCR prerequisites', () => {
+  const base = ['--full-client', '--yomitan'];
+  assert.equal(parseOptions([...base, '--ocr'])['hybrid-ocr'], undefined);
+  const hybrid = parseOptions([...base, '--hybrid-ocr']);
+  assert.equal(hybrid.ocr, true);
+  assert.equal(hybrid['hybrid-ocr'], true);
+  assert.throws(() => parseOptions(['--hybrid-ocr']), /full-client/);
+});
+
 test('geometry revision recovery, replacement and retirement invalidate input and popup results', () => {
   const state = new OverlayState({ fullClient: true, lookup: true, boundaries: true, status: false });
   const lookup = new LookupState();

@@ -17,6 +17,7 @@ function parseOptions(args) {
       'shadow-native': { type: 'boolean' },
       specimens: { type: 'boolean' },
       ocr: { type: 'boolean' },
+      'hybrid-ocr': { type: 'boolean' },
       yomitan: { type: 'boolean' },
       'yomitan-settings': { type: 'boolean' },
       'import-dictionary': { type: 'string' },
@@ -32,6 +33,7 @@ function parseOptions(args) {
   if (values['import-dictionary'] !== undefined && !values['yomitan-settings']) {
     throw new Error('--import-dictionary requires --yomitan-settings.');
   }
+  if (values['hybrid-ocr']) values.ocr = true;
   if (values.ocr && (!values['full-client'] || !(values.yomitan || values.specimens) || values['yomitan-settings'])) {
     throw new Error('Use --ocr with --full-client and --yomitan or --specimens.');
   }

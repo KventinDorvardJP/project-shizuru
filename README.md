@@ -209,6 +209,25 @@ Add `--specimens` to capture private evidence automatically, including early or 
 
 If the OCR positions are still missing or incomplete after the page reveals, release **Shift** and press it again for one fresh scan on that page.
 
+### Opt-in hybrid OCR trial
+
+Build the OCR helper again and install the isolated x64 Python 3.12 environment from the repository root. The detector and recognizer are the ONNX exports used in the comparative study. The worker verifies both hashes before initialization and keeps the CPU model loaded while the game attachment is active. [Verified hashes and study](docs/investigations/cs3-local-ocr-comparison.md#reproduce-the-comparisons) · [License notices](licenses/ocr-provenance.md)
+
+```powershell
+npm.cmd --prefix overlay run build:ocr
+.\.venv\Scripts\python.exe -m venv .local/ocr-env
+& .local/ocr-env/Scripts/python.exe -m pip install -r requirements-ocr.txt
+$registry = 'https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.8.0/onnx/PP-OCRv5'
+foreach ($task in 'det','rec') {
+    $name = "ch_PP-OCRv5_${task}_mobile.onnx"
+    curl.exe -fL "$registry/$task/$name" -o ".local/$name"
+    if ($LASTEXITCODE) { throw "Download failed for $name" }
+}
+npm.cmd --prefix overlay start -- --full-client --gameplay --yomitan --hybrid-ocr --log
+```
+
+Each attempt uses one foreground game frame. Windows OCR tries an automatically detected textbox crop, then the full client when the crop supplies no positions. If both are empty, the optional CPU-only PP-OCRv5 worker can try the full client with a 960 px long-side cap. A missing environment or failed model still allows full-client Windows OCR. `SHIZURU_OCR_PYTHON` can point to another compatible isolated environment. Use `--ocr` for the original Windows-only path. The optional model supplies estimated character positions, and the native Japanese capture continues to supply the lookup text. [Eligibility and limitations](docs/specifications/cs3-positioning-contract.md#ocr-fallback)
+
 ### 1080p fullscreen gameplay
 
 Set the CS3 launcher to **Fullscreen**, with a 1920 × 1080 resolution on a 1920 × 1080 display. This launcher option saves `BORDERLESS`. Shizuru presents a separate Windows desktop overlay and requires a desktop-composited game window. True exclusive fullscreen falls outside the supported setup.

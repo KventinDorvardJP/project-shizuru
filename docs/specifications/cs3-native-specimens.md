@@ -45,6 +45,8 @@ The specimen file count includes one metadata file per occurrence. The byte limi
 
 Repeated lookup presses use increasing attempt IDs within the occurrence. The recorder keeps at most four attempts, preserving the attempt associated with the original crop and the latest remaining attempts. `attempts_omitted` counts older attempts discarded from the record.
 
+Hybrid attempts in version 2 add `frame.stages` and `selected_stage`. All stages share the parent frame's compositor timestamp and original BGRA sidecar. Stage `crop` is in physical client pixels, and Windows word rectangles use the coordinates of that crop with the stage's angle. PP records detected line quads and CTC-estimated character rectangles in full-client input pixels. `selected_stage` identifies the first accepted subset, or null if no stage supplied one. The replay reader recomputes stage alignment and the speaker-row abstention without model setup. `--raw` includes private stage recognition text and quads. Earlier version 1 and 2 files remain readable.
+
 ## Operational limits
 
 The recorder arms a 240 ms window at applicable preparation or the first display and schedules up to three more about 450 ms, 1.35 s and 3.1 s after display. A callback or measured-work budget can stop a window early. Matching dispatches retain the first cursor, and at most 48 per detailed invocation. Raw draws retain at most 96 scratch bytes, 48 glyph IDs plus a sentinel check, and 12 wrapper or draw observations per invocation. A rolling ledger retains the first two and most recent three invocations, the first failed and terminal invocations, and the first recovery. These roles can share an invocation.
