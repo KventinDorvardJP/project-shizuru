@@ -4,6 +4,7 @@
 #include <io.h>
 #include <fcntl.h>
 #include <cstdio>
+#include <chrono>
 #include <vector>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -33,7 +34,10 @@ int main(int argc, char** argv) {
         writer.WriteBytes(bytes);
         const auto bitmap = SoftwareBitmap::CreateCopyFromBuffer(writer.DetachBuffer(),
             BitmapPixelFormat::Bgra8, w, h, BitmapAlphaMode::Ignore);
+        const auto started = std::chrono::steady_clock::now();
         const auto result = engine.RecognizeAsync(bitmap).get();
+        const auto recognition_ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
         JsonArray lines;
         for (const auto line : result.Lines()) {
             JsonArray words;
@@ -50,6 +54,7 @@ int main(int argc, char** argv) {
         output.Insert(L"lines", lines);
         auto angle = result.TextAngle();
         output.Insert(L"angle", angle ? JsonValue::CreateNumberValue(angle.Value()) : JsonValue::CreateNullValue());
+        output.Insert(L"recognition_ms", JsonValue::CreateNumberValue(recognition_ms));
         auto text = to_string(output.Stringify());
         std::fwrite(text.data(), 1, text.size(), stdout);
     } catch (const hresult_error& e) {
