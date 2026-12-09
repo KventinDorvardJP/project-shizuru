@@ -11,6 +11,7 @@ const { parseOptions } = require('./options.cjs');
 const { OverlayState, viewportStatus } = require('./state.cjs');
 const { configureSurface, createSurface } = require('./surface.cjs');
 const { LookupState } = require('./lookup-state.cjs');
+const { sameVisibleSubtitle } = require('./subtitle-placement.js');
 
 const root = resolve(__dirname, '..');
 const python = join(root, '.venv', 'Scripts', 'python.exe');
@@ -40,6 +41,7 @@ let backendChild;
 let tracker;
 let stopping = false;
 let scene;
+let presented;
 let sceneKey;
 let token = 0;
 let waitingForFrame = false;
@@ -59,7 +61,8 @@ let ocrHeld = false;
 let ocrGesture = 0;
 let pendingShift;
 const frameTiming = { scenes_painted: 0, bitmaps_sent: 0, bytes_sent: 0,
-  first_bitmap_total_ms: 0, first_bitmap_max_ms: 0, pipe_total_ms: 0, pipe_max_ms: 0 };
+  first_bitmap_total_ms: 0, first_bitmap_max_ms: 0, pipe_total_ms: 0, pipe_max_ms: 0,
+  equivalent_updates_skipped: 0 };
 
 function sendViewport(snapshot) {
   if ((!values.specimens && !values.ocr && !autoSubtitles) || stopping) return;
@@ -120,6 +123,7 @@ function command(kind, argument = 0, width = 0, height = 0) {
 }
 
 function conceal() {
+  presented = null;
   if (clearQueued) return;
   command(0);
   clearQueued = true;
@@ -142,7 +146,12 @@ function update() {
   const next = state.scene(selection);
   if (sceneKey === next?.key) return;
   sceneKey = next?.key;
-  conceal();
+  const keep = sameVisibleSubtitle(presented, next);
+  if (keep && presented === scene && scene.contentKey === next.contentKey) {
+    frameTiming.equivalent_updates_skipped++;
+    return;
+  }
+  if (!keep) conceal();
   clearTimeout(paintTimeout);
   clearTimeout(noticeTimeout);
   waitingForFrame = Boolean(next);
@@ -215,6 +224,7 @@ function paint(_event, _dirty, image) {
   waitingForFrame = false;
   writingFrame = true;
   clearQueued = false;
+  presented = scene;
   clearTimeout(paintTimeout);
   if (!scene.selection) surface.webContents.stopPainting();
   command(scene.selection ? 4 : 2, scene.selection ? scene.lookupGate : epoch, width, height);
@@ -322,6 +332,11 @@ async function start() {
   if (!existsSync(python) || !existsSync(presenter)) throw new Error('Complete the overlay setup in README.md.');
   surface = createSurface(runtime?.session);
   const contents = surface.webContents;
+  contents.ipc.on('subtitle-bounds', (event, id, bounds) => {
+    if (!stopping && event.senderFrame === contents.mainFrame && scene?.token === id) {
+      scene.subtitleBounds = bounds;
+    }
+  });
   if (runtime) {
     scrollPopup = require('./yomitan.cjs').attachPopup(contents, runtime, overlayMessage);
     contents.ipc.on('lookup-popup', (event, popup) => {

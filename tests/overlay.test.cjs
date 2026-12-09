@@ -7,6 +7,7 @@ const { createInterface } = require('node:readline');
 const { test } = require('node:test');
 const { parseOptions } = require('../overlay/options.cjs');
 const { OverlayState, projectCell, viewportStatus } = require('../overlay/state.cjs');
+const { sameVisibleSubtitle } = require('../overlay/subtitle-placement.js');
 
 const cell = { char_index: 13, left: 569, top: 75, right: 601.375, bottom: 117 };
 const layout = {
@@ -109,6 +110,38 @@ test('auto clears across continuation, native close and viewport changes', () =>
   event(state, 3, { state: 'invalidated', reason: 'native-close' });
   fallbackArea(state, 3, { attempt: 2, viewport_epoch: 4 });
   assert.equal(state.scene(), null);
+});
+
+test('equivalent auto evidence keeps the painted scene and notice redraws preserve the subtitle', () => {
+  const state = started({ gameplay: true, status: false, boundaries: false, subtitlePosition: 'auto' });
+  event(state, 1, { state: 'pending', received_ns: '101' });
+  official(state, 1);
+  fallbackArea(state, 1, { area: { left: 0, top: 0, right: 1920, bottom: 260 } });
+  const painted = state.scene(null, 10);
+  painted.subtitleBounds = {
+    top: { left: 440, top: 40, right: 840, bottom: 130 },
+    bottom: { left: 440, top: 590, right: 840, bottom: 680 },
+  };
+  const native = { char_index: 0, left: 850, top: 125, right: 900, bottom: 167 };
+  event(state, 1, { state: 'sampled', dismissal_bound: true, cells: [native] });
+  const recovered = state.scene(null, 20);
+  assert.notEqual(recovered.key, painted.key);
+  assert.equal(recovered.contentKey, painted.contentKey);
+  assert.equal(sameVisibleSubtitle(painted, recovered), true);
+  assert.equal(sameVisibleSubtitle({ ...painted, subtitleBounds: undefined }, recovered), false);
+  state.notice = { epoch: layout.epoch, expires: 30 };
+  const withNotice = state.scene(null, 25);
+  assert.notEqual(withNotice.contentKey, recovered.contentKey);
+  assert.equal(sameVisibleSubtitle(painted, withNotice), true);
+  assert.equal(sameVisibleSubtitle(painted, { ...withNotice, selection: { id: 1 } }), false);
+
+  event(state, 1, { state: 'sampled', position_revision: 2, dismissal_bound: true,
+    cells: [{ ...native, top: 800, bottom: 842 }] });
+  assert.equal(sameVisibleSubtitle(painted, state.scene(null, 40)), false);
+  event(state, 2, { state: 'pending', received_ns: '104' });
+  official(state, 2);
+  fallbackArea(state, 2);
+  assert.equal(sameVisibleSubtitle(painted, state.scene(null, 45)), false);
 });
 
 test('late official results coexist with Yomitan and are independent of position revisions', () => {

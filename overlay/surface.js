@@ -7,6 +7,7 @@ function subtitleText(text) {
   // This is a display projection. Keep the provider's resource text intact.
   // A leading expression/motion/balloon group can adjoin the first English word.
   return text.replace(/#[0-9]+R[^#\n]+#/gu, '')
+    .replace(/^#1U#K(?=[A-Z])/gmu, '')
     .replace(/^#E(?:_[0-9]+|\[(?:[0-9]+|[AI])\])#M_(?:[0-9]+|A)#B_[0-9]+/gmu, '')
     .replace(/#(?:E\[(?:[0-9]+|[AI])\]|B\[[0-9]+\]|0T#2F|(?:[EMB]_[0-9]+|M_A|k|[0-9]*[KU])(?![A-Za-z0-9_]))/gu, '')
     .replace(/^#3K(?=[A-Z])|^#4S(?![A-Za-z0-9_[\]])|(?<=\S)#(?:18|1000)W(?![A-Za-z0-9_[\]])/gmu, '');
@@ -24,17 +25,17 @@ function drawSubtitle(subtitle, status) {
   }
   // Both probes and the final choice happen before this scene's bitmap is tagged.
   // Measure the wrapped box with the same CSS used for the manual positions.
-  const { left, right, top, bottom } = subtitle.area;
-  const fits = () => {
-    const box = officialSubtitle.getBoundingClientRect();
-    return box.top >= 0 && box.bottom <= innerHeight && box.left >= 0 && box.right <= innerWidth &&
-      (box.right <= left || box.left >= right || box.bottom <= top || box.top >= bottom);
+  const measure = edge => {
+    officialSubtitle.dataset.position = edge;
+    const { left, right, top, bottom } = officialSubtitle.getBoundingClientRect();
+    return top >= 0 && bottom <= innerHeight && left >= 0 && right <= innerWidth
+      ? { left, right, top, bottom } : null;
   };
-  officialSubtitle.dataset.position = 'top';
-  if (!fits()) {
-    officialSubtitle.dataset.position = 'bottom';
-    officialSubtitle.hidden = !fits();
-  }
+  const bounds = { top: measure('top'), bottom: measure('bottom') };
+  const edge = pickSubtitlePosition(bounds, subtitle.area);
+  officialSubtitle.hidden = edge === null;
+  if (edge) officialSubtitle.dataset.position = edge;
+  return bounds;
 }
 
 function drawScene() {
@@ -91,7 +92,8 @@ function drawScene() {
     context.strokeStyle = '#fff0a1';
     context.strokeRect(x, y, width, height);
   }
-  drawSubtitle(subtitle, status);
+  const bounds = drawSubtitle(subtitle, status);
+  if (bounds) window.shizuru.subtitleBounds(token, bounds);
   setLookupSelection(selection);
   // Tag this bitmap so paint events from older scenes cannot present stale cells.
   const marker = context.createImageData(1, 1);

@@ -7,13 +7,14 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from time import perf_counter_ns
 
-from .sen3_ocr_alignment import localize, source_rows
+from .sen3_ocr_alignment import japanese, localize, source_rows
 
 
 WORKER = Path(__file__).resolve().parents[1] / ".local" / "cs3-ocr.exe"
 MS = 1_000_000
 AUTOMATIC_ATTEMPTS = 2
 SUBTITLE_PURPOSE = "subtitle-area"
+NATIVE_OPPORTUNITY_MS = 2000
 
 
 @dataclass
@@ -29,6 +30,7 @@ class Job:
     text: str
     indices: list
     retired_ns: int | None = None
+    share_subtitle: bool = False
 
 
 def contains_center(box, other):
@@ -43,22 +45,57 @@ def subtitle_area(text, indices, cells, alignment):
         return None
     matched = {cell.char_index for cell in cells}
     rows = source_rows(text, indices)
-    if (not rows or len(matched) < max(3, (sum(map(len, rows)) + 1) // 2) or
-            not all(any(index in matched for _, index in row) for row in rows)):
+    if not rows or len(matched) < max(3, (sum(map(len, rows)) + 1) // 2):
         return None
-    border = max(64, 2 * max(cell.bottom - cell.top for cell in cells))
-    return {"left": 0, "top": max(0, min(cell.top for cell in cells) - border),
-            "right": 1920, "bottom": min(1080, max(cell.bottom for cell in cells) + border)}
+    anchored = [sum(japanese(token) and index in matched for token, index in row) for row in rows]
+    missing = [i for i, row in enumerate(rows) if not any(index in matched for _, index in row)]
+    if any(len(rows[i]) > 4 or not any(anchored[j] >= 5 for j in (i - 1, i + 1) if 0 <= j < len(rows))
+           for i in missing):
+        return None
+    # A short authored line adjacent to a strong body anchor needs clearance even
+    # when its OCR box could be a speaker label. No short match supplies an anchor.
+    row_height = max(cell.bottom - cell.top for cell in cells)
+    border = max(64, 2 * row_height)
+    above = border + (1.5 * row_height if 0 in missing else 0)
+    below = border + (1.5 * row_height if len(rows) - 1 in missing else 0)
+    return {"left": 0, "top": max(0, min(cell.top for cell in cells) - above),
+            "right": 1920, "bottom": min(1080, max(cell.bottom for cell in cells) + below)}
 
 
-def scan(job, *, capture_only=False):
+def acquire(args, current):
+    if current is None:
+        return subprocess.run(args, capture_output=True, timeout=2.5,
+                              creationflags=subprocess.CREATE_NO_WINDOW, check=False)
+    if not current():
+        return None
+    with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          creationflags=subprocess.CREATE_NO_WINDOW) as process:
+        deadline = perf_counter_ns() + 2500 * MS
+        try:
+            while current():
+                if perf_counter_ns() >= deadline:
+                    raise subprocess.TimeoutExpired(args, 2.5)
+                try:
+                    stdout, stderr = process.communicate(timeout=.025)
+                    return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
+                except subprocess.TimeoutExpired:
+                    continue
+            return None
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate()
+
+
+def scan(job, *, capture_only=False, current=None):
     view = job.view
     width, height = view["Width"], view["Height"]
     args = (view["hwnd"], view["pid"], width, height, view["Dpi"], view["state"],
             "capture-only" if capture_only else "pixels" if job.retain else "geometry")
     try:
-        process = subprocess.run([WORKER, *map(str, args)], capture_output=True, timeout=2.5,
-                                 creationflags=subprocess.CREATE_NO_WINDOW, check=False)
+        process = acquire([WORKER, *map(str, args)], current)
+        if process is None:
+            return {"error": "stage-cancelled"}, [], b""
         if process.returncode:
             return {"error": "capture-failed", "worker_error": process.stderr[:100].decode("ascii", "replace").strip()}, [], b""
         head, _, pixels = process.stdout.partition(b"\n")
@@ -75,11 +112,19 @@ def scan(job, *, capture_only=False):
         if capture_only or "error" in frame:
             return frame, [], pixels
         started = perf_counter_ns()
-        if job.purpose == SUBTITLE_PURPOSE:
+        placement = job.purpose == SUBTITLE_PURPOSE
+        if placement or job.share_subtitle:
             # Reuse the Windows alignment and speaker-label check for placement.
             from .sen3_ocr_hybrid import localize_stage
-            cells, alignment = localize_stage(job.text, job.indices,
-                                              {**frame, "crop": (0, 0, width, height)}, width, height)
+            try:
+                protected, evidence = localize_stage(job.text, job.indices,
+                                                     {**frame, "crop": (0, 0, width, height)}, width, height)
+                frame["subtitle_area"] = subtitle_area(job.text, job.indices, protected, evidence)
+            except (KeyError, TypeError, ValueError, OverflowError):
+                if placement:
+                    raise
+        if placement:
+            cells, alignment = protected, evidence
         else:
             cells, alignment = localize(job.text, job.indices, frame, width, height)
         frame["alignment"] = {**alignment, "ms": (perf_counter_ns() - started) / MS}
@@ -102,7 +147,7 @@ class OcrFallback:
         self.controls = controls
         self.dictionary_ocr = dictionary_ocr
         self.subtitle_placement = subtitle_placement
-        self.subtitle_worker = worker
+        self.subtitle_worker = (lambda job: scan(job, current=lambda: self.stage_current(job))) if worker is scan else worker
         self.subtitle_disabled = None
         self.closing = False
         self.scanner = None
@@ -128,6 +173,7 @@ class OcrFallback:
         self.subtitle_attempts = 0
         self.subtitle_retry_at = 0
         self.subtitle_ready = False
+        self.subtitle_revision = 0
         view = self.viewport.latest(self.pid)
         self.used_gesture = view["ocr_gesture"] if view else 0
 
@@ -157,7 +203,8 @@ class OcrFallback:
         view = self.current_view()
         return bool(view and (view["epoch"], view["hwnd"]) == (job.view["epoch"], job.view["hwnd"]) and
                     (self.native != "qualified" or job.purpose == "native-control") and
-                    (job.purpose != SUBTITLE_PURPOSE or self.subtitle_requested(view)))
+                    (job.purpose != SUBTITLE_PURPOSE or (self.subtitle_requested(view) and
+                                                         not self.lookup_requested(view))))
 
     def poll(self, *, closing=False):
         if self.future and self.future.done():
@@ -188,7 +235,7 @@ class OcrFallback:
             if self.attempts or not recorder or self.controls <= 0:
                 return
             purpose = "native-control"
-        requested = self.lookup and view["shift"] and self.bound_ns
+        requested = self.lookup_requested(view)
         gesture = view["ocr_gesture"]
         if purpose == "fallback" and not (requested or
                 (recorder and (self.native == "failed" or self.bound_ns and now >= self.capture_ns + 1800 * MS))):
@@ -211,13 +258,18 @@ class OcrFallback:
         self.active.position_revision += 1
         text, indices = self.active.projection
         return Job(self.active.page_id, self.active.position_revision, view, now, self.attempts, purpose,
-                   recorder is not None and not self.retained, self.bound_ns is not None, text, indices)
+                   recorder is not None and not self.retained, self.bound_ns is not None, text, indices,
+                   share_subtitle=self.subtitle_placement and self.bound_ns is not None and self.native != "qualified")
+
+    def lookup_requested(self, view):
+        return self.dictionary_ocr and not self.disabled and self.lookup and view["shift"] and self.bound_ns
 
     def subtitle_job(self, view, now):
+        settle = NATIVE_OPPORTUNITY_MS if self.native == "pending" else 450
         if (not self.subtitle_requested(view) or self.subtitle_disabled or self.subtitle_ready or
-                self.native == "qualified" or not self.bound_ns or
+                self.native == "qualified" or not self.bound_ns or self.lookup_requested(view) or
                 self.subtitle_attempts >= AUTOMATIC_ATTEMPTS or
-                now < max(self.capture_ns + 450 * MS, self.bound_ns + 100 * MS, self.subtitle_retry_at)):
+                now < max(self.capture_ns + settle * MS, self.bound_ns + 100 * MS, self.subtitle_retry_at)):
             return None
         self.subtitle_attempts += 1
         text, indices = self.active.projection
@@ -250,6 +302,8 @@ class OcrFallback:
             disposition = "unbound"
         else:
             disposition = self.apply_localization(job, frame, cells)
+            if job.share_subtitle and (area := frame.get("subtitle_area")):
+                self.publish_subtitle(job, frame, area, "localized", source="dictionary-windows")
 
         if current:
             self.retained |= bool(pixels)
@@ -278,13 +332,22 @@ class OcrFallback:
             self.subtitle_disabled = error
         if not current or self.native == "qualified" or not self.bound_ns:
             return
-        area = subtitle_area(job.text, job.indices, cells, frame.get("alignment", {}))
-        self.subtitle_ready = area is not None
+        if error == "stage-cancelled":
+            self.subtitle_attempts -= 1
+            return
+        area = frame.get("subtitle_area") if "subtitle_area" in frame else subtitle_area(
+            job.text, job.indices, cells, frame.get("alignment", {}))
         self.subtitle_retry_at = perf_counter_ns() + 500 * MS
+        self.publish_subtitle(job, frame, area, error or ("localized" if area else "no-reliable-area"))
+
+    def publish_subtitle(self, job, frame, area, reason, *, source="windows-ocr"):
+        self.subtitle_ready = area is not None
+        self.subtitle_revision += 1
         self.active.emit({"type": SUBTITLE_PURPOSE, "session_id": self.active.session_id, "page_id": job.page,
-                          "viewport_epoch": job.view["epoch"], "attempt": job.attempt, "area": area,
-                          "source": "windows-ocr", "reason": error or ("localized" if area else "no-reliable-area"),
+                          "viewport_epoch": job.view["epoch"], "attempt": job.attempt,
+                          "area_revision": self.subtitle_revision, "area": area, "source": source, "reason": reason,
                           "stage": frame.get("placement_stage", "full-client"),
+                          "started_after_ms": (job.started - self.capture_ns) / MS,
                           "total_ms": (perf_counter_ns() - job.started) / MS})
 
     def apply_localization(self, job, frame, cells):

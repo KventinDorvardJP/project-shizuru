@@ -150,14 +150,17 @@ class HybridScanner:
         self.current = current
 
     def __call__(self, job):
-        from .sen3_ocr import scan
+        from .sen3_ocr import SUBTITLE_PURPOSE, scan
 
         started = perf_counter()
-        frame, _, pixels = scan(job, capture_only=True)
+        current = (lambda: self.current(job)) if job.purpose == SUBTITLE_PURPOSE else None
+        frame, _, pixels = scan(job, capture_only=True, current=current)
         frame["capture_ms"] = (perf_counter() - started) * 1000
         if not pixels:
             return frame, [], b""
         cells = self.recognize(job, frame, pixels)
+        if current is not None and not current():
+            frame["error"] = "stage-cancelled"
         return frame, cells, pixels if job.retain else b""
 
     def recognize(self, job, frame, pixels):
@@ -198,12 +201,14 @@ class HybridScanner:
                               "reason": alignment["state"], "cell_count": len(cells),
                               "stage_ms": (perf_counter() - started) * 1000,
                               **{k: result[k] for k in ("recognition_ms", "init_ms", "cpu_ms", "rss_mib") if k in result}})
-            usable = subtitle_area(job.text, job.indices, cells, alignment) if placement else cells
+            area = subtitle_area(job.text, job.indices, cells, alignment) if provider == "windows" and (
+                placement or job.share_subtitle) else None
+            usable = area if placement else cells
             if usable:
                 frame.update(selected_stage=len(stages) - 1, provider=provider, geometry=geometry,
                              recognition_ms=result.get("recognition_ms"), alignment=alignment)
-                if placement:
-                    frame["placement_stage"] = "full-client" if box == full else "panel"
+                if area:
+                    frame.update(subtitle_area=area, placement_stage="full-client" if box == full else "panel")
                 return cells
             return []
 

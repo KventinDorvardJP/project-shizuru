@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 import json
+import sys
 from concurrent.futures import Future
 from subprocess import CompletedProcess, TimeoutExpired
 from pathlib import Path
@@ -8,7 +9,7 @@ from time import perf_counter_ns
 from unittest.mock import patch
 
 from shizuru.sen3_active import ActivePageDiagnostics
-from shizuru.sen3_ocr import Job, OcrFallback, scan, subtitle_area
+from shizuru.sen3_ocr import Job, MS, NATIVE_OPPORTUNITY_MS, OcrFallback, acquire, scan, subtitle_area
 from shizuru.sen3_ocr_alignment import localize
 from shizuru.sen3_positioning import CharacterCell
 from shizuru.sen3_specimen_replay import read_specimen, verify_image
@@ -68,6 +69,17 @@ class LocalizationTests(unittest.TestCase):
         self.assertIsNone(subtitle_area(japanese, list(range(len(japanese))), first, partial))
         self.assertIsNone(subtitle_area(japanese, list(range(len(japanese))), cells,
                                         {**report, "conflicting_rows": 1}))
+
+    def test_subtitle_band_accounts_for_short_authored_row_beside_a_strong_anchor(self):
+        japanese = "はい\n一緒に歩こう"
+        cells, report = self.align(japanese, glyphs("一緒に歩こう", 350, 69))
+        area = subtitle_area(japanese, list(range(len(japanese))), cells, report)
+        self.assertLess(area["top"], 45 * 1.5)
+        self.assertTrue(all(cell.char_index >= 3 for cell in cells))
+        self.assertIsNone(subtitle_area("はい", [0, 1], [], report))
+        weak = "はい\n北海道"
+        cells, report = self.align(weak, glyphs("北海道", 350, 69))
+        self.assertIsNone(subtitle_area(weak, list(range(len(weak))), cells, report))
 
 
 class LifecycleTests(unittest.TestCase):
@@ -250,6 +262,7 @@ class LifecycleTests(unittest.TestCase):
     def test_subtitle_fallback_retries_once_and_discards_native_takeover_and_retirement(self):
         request = self.enable_subtitles()
         self.viewport.add(request)
+        self.ocr.native = "failed"
         self.ocr.subtitle_worker = lambda j: ({"compositor_ns": str(j.started)}, [], b"")
         self.ocr.poll()
         self.ocr.future.result()
@@ -282,8 +295,59 @@ class LifecycleTests(unittest.TestCase):
                 self.ocr.viewport = ViewportHistory()
                 self.ocr.viewport.add(request)
 
+    def test_native_has_a_bounded_opportunity_and_failure_opens_the_earlier_window(self):
+        request = self.enable_subtitles()
+        self.viewport.add(request)
+        view = self.ocr.current_view()
+        self.assertIsNone(self.ocr.subtitle_job(view, self.now))
+        deadline = self.ocr.capture_ns + NATIVE_OPPORTUNITY_MS * MS
+        self.assertIsNone(self.ocr.subtitle_job(view, deadline - 1))
+        self.ocr.native = "qualified"
+        self.assertIsNone(self.ocr.subtitle_job(view, deadline))
+        self.ocr.native = "pending"
+        self.assertEqual(self.ocr.subtitle_job(view, deadline).purpose, "subtitle-area")
+        self.ocr.native = "failed"
+        self.assertEqual(self.ocr.subtitle_job(view, self.now).purpose, "subtitle-area")
+
+    def test_shift_cancels_placement_and_reuses_bound_dictionary_windows_evidence(self):
+        request = self.enable_subtitles()
+        self.ocr.dictionary_ocr = self.ocr.lookup = True
+        self.ocr.native = "failed"
+        self.viewport.add(request)
+        cells = [CharacterCell(i, 800 + 20 * i, 75, 820 + 20 * i, 100) for i in range(3)]
+        area = subtitle_area("北海道", [0, 1, 2], cells, {})
+        jobs = []
+        def submit(_worker, job):
+            jobs.append(job)
+            return Future()
+        with patch.object(self.ocr.pool, "submit", submit):
+            self.ocr.poll()
+            self.assertTrue(self.ocr.stage_current(jobs[0]))
+            self.viewport.add({**request, "shift": True, "ocr_gesture": 1})
+            self.assertFalse(self.ocr.stage_current(jobs[0]))
+            self.ocr.future.set_result(({"error": "stage-cancelled"}, [], b""))
+            self.ocr.poll()
+            self.assertEqual(self.ocr.subtitle_attempts, 0)
+            self.assertEqual(jobs[1].purpose, "fallback")
+            self.assertTrue(jobs[1].share_subtitle)
+            self.ocr.future.set_result(({"subtitle_area": area}, cells, b""))
+            self.ocr.poll()
+            self.assertTrue(self.ocr.subtitle_ready)
+            self.assertEqual(self.ocr.selected, {c.char_index: c for c in cells})
+            self.assertEqual(next(e for e in self.events if e["type"] == "subtitle-area")["source"],
+                             "dictionary-windows")
+            self.viewport.add(request)
+            self.ocr.poll()
+            self.assertEqual(len(jobs), 2)
+
 
 class ImageTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "win32", "Windows capture subprocess")
+    def test_capture_acquisition_can_cancel_a_running_helper(self):
+        started = perf_counter_ns()
+        self.assertIsNone(acquire([sys._base_executable, "-c", "import time; time.sleep(30)"],
+                                  lambda: perf_counter_ns() - started < 250 * MS))
+
     @staticmethod
     def packet(record):
         return {"record_id": record, "page_id": record, "kind": "failure", "final": True, "first_failure": {},

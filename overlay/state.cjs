@@ -103,11 +103,12 @@ class OverlayState {
       return;
     }
     if (event.type === 'subtitle-area') {
+      const revision = event.area_revision ?? event.attempt;
       if (this.options.subtitlePosition === 'auto' && this.page && this.page.state !== 'invalidated' &&
           event.page_id === this.page.page_id && event.viewport_epoch === this.view?.epoch &&
-          !this.pagePresentation() && Number.isSafeInteger(event.attempt) &&
-          event.attempt > (this.subtitleArea?.attempt ?? 0)) {
-        this.subtitleArea = event;
+          !this.pagePresentation() && Number.isSafeInteger(revision) &&
+          revision > (this.subtitleArea?.area_revision ?? 0)) {
+        this.subtitleArea = { ...event, area_revision: revision };
       }
       return;
     }
@@ -237,11 +238,16 @@ class OverlayState {
     const subtitle = this.subtitle();
     if (!options.status && !cells.length && !selection && !notice && !subtitle) return null;
     const sceneIdentity = [this.revision, view.epoch, selection?.id, notice?.expires];
-    if (subtitle) sceneIdentity.push([page.page_id, subtitle]);
+    const subtitleKey = subtitle && JSON.stringify([this.revision, view.epoch, page.page_id,
+      subtitle.position, subtitle.text, options.status]);
+    if (subtitleKey) sceneIdentity.push(subtitleKey);
     if (!options.gameplay) sceneIdentity.push(page?.page_id, this.positionRevision, outcome, binding, detail,
       page?.visits, suppression);
+    const contentKey = JSON.stringify(sceneIdentity);
     return {
-      key: JSON.stringify(sceneIdentity),
+      key: subtitle?.area ? JSON.stringify([contentKey, subtitle.area]) : contentKey,
+      contentKey,
+      subtitleKey,
       epoch: view.epoch,
       width: view.Width,
       height: view.Height,

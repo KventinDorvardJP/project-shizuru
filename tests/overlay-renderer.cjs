@@ -46,6 +46,12 @@ if (process.versions.electron) {
     `);
     assert.deepEqual(decisions, ['top', 'hidden', 'hidden', 'top', 'bottom']);
     const tokens = [0xF18943, 0x353807, 0xE70735];
+    const subtitleBounds = new Map();
+    contents.ipc.on('subtitle-bounds', (event, token, bounds) => {
+      assert.equal(event.senderFrame, contents.mainFrame);
+      subtitleBounds.set(token, bounds);
+    });
+    assert.equal(await contents.executeJavaScript("subtitleText('#1U#KFirst? #Keep')"), 'First? #Keep');
     const wrapped = 'The official text can wrap while preserving the authored line break. '.repeat(3);
     const subtitles = [
       { text: '#E_0#M_0#B[7]Official English.\n<Literal text>', position: 'auto',
@@ -113,6 +119,11 @@ if (process.versions.electron) {
         assert.equal(panel.text, subtitles[1].text);
         assert.ok(panel.height > 120);
         assert.equal(panel.position, 'bottom');
+      }
+      if (scene !== 2) {
+        const { top, bottom } = subtitleBounds.get(tokens[scene]);
+        assert.equal(Math.round(bottom.bottom - bottom.top), panel.height);
+        assert.equal(Math.round(top.bottom - top.top), panel.height);
       }
       if (scene === 2) assert.equal(panel.text, '');
       scene++;
