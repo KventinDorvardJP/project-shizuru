@@ -7,7 +7,7 @@ if (process.versions.electron) {
   const { configureSurface, createSurface } = require(join(overlay, 'surface.cjs'));
   const fail = error => { console.error(error); app.exit(1); };
   process.on('uncaughtException', fail);
-    process.on('unhandledRejection', fail);
+  process.on('unhandledRejection', fail);
   configureSurface();
   app.setPath('userData', process.argv[2]);
   const timeout = setTimeout(() => fail(new Error('Timed out waiting for 1× offscreen frames.')), 10000);
@@ -29,10 +29,31 @@ if (process.versions.electron) {
     assert.equal(await contents.executeJavaScript(String.raw`
       subtitleText('#3KFirst\n#E[A]#M_4#B_0Second\n#3Knight #E[Q]')
     `), 'First\nSecond\n#3Knight #E[Q]');
+    const decisions = await contents.executeJavaScript(`
+      (() => {
+        const area = {left: 0, top: 30, right: innerWidth, bottom: innerHeight - 30};
+        return [
+          {text: 'Short', position: 'auto', area: {...area, top: 170, bottom: 250}},
+          {text: 'Short', position: 'auto', area},
+          {text: 'Short', position: 'auto'},
+          {text: 'Short', position: 'top', area},
+          {text: 'Short', position: 'bottom', area},
+        ].map(subtitle => {
+          drawSubtitle(subtitle, null);
+          return officialSubtitle.hidden ? 'hidden' : officialSubtitle.dataset.position;
+        });
+      })()
+    `);
+    assert.deepEqual(decisions, ['top', 'hidden', 'hidden', 'top', 'bottom']);
     const tokens = [0xF18943, 0x353807, 0xE70735];
     const wrapped = 'The official text can wrap while preserving the authored line break. '.repeat(3);
-    const subtitles = [{ text: '#E_0#M_0#B[7]Official English.\n<Literal text>', position: 'top' },
-      { text: wrapped + '\nSecond authored line.', position: 'bottom' }, null];
+    const subtitles = [
+      { text: '#E_0#M_0#B[7]Official English.\n<Literal text>', position: 'auto',
+        area: { left: 100, top: 495, right: 1180, bottom: 710 } },
+      { text: wrapped + '\nSecond authored line.', position: 'auto',
+        area: { left: 0, top: 170, right: 1920, bottom: 250 } },
+      null,
+    ];
     let scene = 0;
     const send = () => {
       const width = scene === 1 ? 1920 : 1280;
@@ -76,7 +97,8 @@ if (process.versions.electron) {
       const panel = await contents.executeJavaScript(`
         ({
           text: officialSubtitle.textContent, hidden: officialSubtitle.hidden,
-          height: officialSubtitle.offsetHeight, handlesInput: getComputedStyle(officialSubtitle).pointerEvents !== 'none',
+          height: officialSubtitle.offsetHeight, position: officialSubtitle.dataset.position,
+          handlesInput: getComputedStyle(officialSubtitle).pointerEvents !== 'none',
           scans: !officialSubtitle.hasAttribute('data-gsm-yomitan-scan-disable'),
           childCount: officialSubtitle.childElementCount, lookup: lookupTarget.textContent
         })
@@ -90,6 +112,7 @@ if (process.versions.electron) {
       if (scene === 1) {
         assert.equal(panel.text, subtitles[1].text);
         assert.ok(panel.height > 120);
+        assert.equal(panel.position, 'bottom');
       }
       if (scene === 2) assert.equal(panel.text, '');
       scene++;
@@ -97,7 +120,7 @@ if (process.versions.electron) {
         setImmediate(send);
       } else {
         clearTimeout(timeout);
-        console.log('Electron rendered 1× 720p → 1080p → 720p scenes with wrapping, subtitle retirement and lookup.');
+        console.log('Electron rendered 1× 720p → 1080p → 720p scenes with Auto placement, retirement and lookup.');
         app.exit(0);
       }
     });

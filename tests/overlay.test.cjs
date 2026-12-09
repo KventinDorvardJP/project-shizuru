@@ -42,6 +42,7 @@ test('official subtitles are opt-in with an optional index and top or bottom pla
   assert.equal(options['official-english'], true);
   assert.equal(options['official-index'], 'my index');
   assert.equal(options['subtitle-position'], 'bottom');
+  assert.equal(parseOptions(['--full-client', '--official-english', '--subtitle-position', 'auto'])['subtitle-position'], 'auto');
   assert.throws(() => parseOptions(['--official-english']), /full-client/);
   assert.throws(() => parseOptions(['--full-client', '--subtitle-position', 'bottom']), /requires|require/);
   assert.throws(() => parseOptions(['--full-client', '--official-english', '--subtitle-position', 'side']), /top or bottom/);
@@ -49,6 +50,65 @@ test('official subtitles are opt-in with an optional index and top or bottom pla
   event(disabled, 1, { state: 'pending', received_ns: '101' });
   official(disabled, 1);
   assert.equal(disabled.scene(), null);
+});
+
+function fallbackArea(state, pageId, fields = {}) {
+  state.backend({ type: 'subtitle-area', session_id: 'a', page_id: pageId, viewport_epoch: 3, attempt: 1,
+    area: { left: 0, top: 0, right: 1920, bottom: 240 }, ...fields });
+}
+
+test('auto waits for independent area evidence, prefers padded native bounds and rejects old attempts', () => {
+  const state = started({ gameplay: true, status: false, boundaries: false, subtitlePosition: 'auto' });
+  event(state, 1, { state: 'pending', received_ns: '101' });
+  official(state, 1);
+  assert.equal(state.scene(), null);
+  fallbackArea(state, 1, { viewport_epoch: 2 });
+  fallbackArea(state, 2);
+  fallbackArea(state, 1, { session_id: 'old' });
+  assert.equal(state.scene(), null);
+  fallbackArea(state, 1, { area: null });
+  assert.equal(state.scene(), null);
+  fallbackArea(state, 1, { attempt: 2 });
+  const area = { left: 0, top: 0, right: 1280, bottom: 160 };
+  assert.deepEqual(state.scene().subtitle, { text: 'Official opening', position: 'auto', area });
+  assert.equal(state.lookupPage(), null);
+  fallbackArea(state, 1, { area: null });
+  assert.deepEqual(state.scene().subtitle.area, area);
+  event(state, 1, { state: 'sampled', position_source: 'ocr', position_revision: 1, viewport_epoch: 3,
+    dismissal_bound: true, cells: [cell] });
+  assert.deepEqual(state.scene().subtitle.area, area);
+  event(state, 1, { state: 'sampled', position_revision: 2, dismissal_bound: true,
+    cells: [{ char_index: 0, left: 915, right: 950, top: 880, bottom: 922 }] });
+  assert.deepEqual(state.scene().subtitle.area, { left: 546, top: 530, right: 698, bottom: 671 });
+  const key = state.scene().key;
+  state.viewport({ ...layout, X: -1300 });
+  assert.equal(state.scene().key, key);
+});
+
+test('auto clears across continuation, native close and viewport changes', () => {
+  const state = started({ gameplay: true, status: false, boundaries: false, subtitlePosition: 'auto' });
+  event(state, 1, { state: 'pending', received_ns: '101' });
+  official(state, 1);
+  fallbackArea(state, 1);
+  assert.ok(state.scene().subtitle);
+  event(state, 2, { state: 'pending', received_ns: '102' });
+  official(state, 2, { text: 'Continuation' });
+  fallbackArea(state, 1, { attempt: 2 });
+  assert.equal(state.scene(), null);
+  fallbackArea(state, 2);
+  assert.equal(state.scene().subtitle.text, 'Continuation');
+  state.viewport({ ...layout, epoch: 4, epoch_ns: '103', State: 'fullscreen-window', Width: 1920, Height: 1080 });
+  fallbackArea(state, 2, { attempt: 2, viewport_epoch: 4 });
+  assert.equal(state.scene(), null);
+  event(state, 3, { state: 'pending', received_ns: '104' });
+  official(state, 3);
+  fallbackArea(state, 3);
+  assert.equal(state.scene(), null);
+  fallbackArea(state, 3, { viewport_epoch: 4 });
+  assert.equal(state.scene().subtitle.area.bottom, 240);
+  event(state, 3, { state: 'invalidated', reason: 'native-close' });
+  fallbackArea(state, 3, { attempt: 2, viewport_epoch: 4 });
+  assert.equal(state.scene(), null);
 });
 
 test('late official results coexist with Yomitan and are independent of position revisions', () => {

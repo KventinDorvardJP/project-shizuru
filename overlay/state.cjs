@@ -28,12 +28,27 @@ function projectCell(cell, view) {
   };
 }
 
+function validArea(area) {
+  return area && [area.left, area.top, area.right, area.bottom].every(Number.isFinite) &&
+    area.left >= 0 && area.top >= 0 && area.right <= MAX_WIDTH && area.bottom <= MAX_HEIGHT &&
+    area.right > area.left && area.bottom > area.top;
+}
+
 function validCells(cells) {
   return Array.isArray(cells) && cells.length > 0 && cells.length <= 4096 && cells.every(cell =>
-    cell && Number.isSafeInteger(cell.char_index) && cell.char_index >= 0 &&
-    [cell.left, cell.top, cell.right, cell.bottom].every(Number.isFinite) &&
-    cell.left >= 0 && cell.top >= 0 && cell.right <= MAX_WIDTH && cell.bottom <= MAX_HEIGHT &&
-    cell.right > cell.left && cell.bottom > cell.top);
+    validArea(cell) && Number.isSafeInteger(cell.char_index) && cell.char_index >= 0);
+}
+
+function nativeTextArea(cells) {
+  const rowHeight = Math.max(...cells.map(cell => cell.bottom - cell.top));
+  const xPad = Math.max(96, 2 * rowHeight);
+  const yPad = Math.max(64, 2 * rowHeight);
+  return {
+    left: Math.max(0, Math.min(...cells.map(cell => cell.left)) - xPad),
+    top: Math.max(0, Math.min(...cells.map(cell => cell.top)) - yPad),
+    right: Math.min(MAX_WIDTH, Math.max(...cells.map(cell => cell.right)) + xPad),
+    bottom: Math.min(MAX_HEIGHT, Math.max(...cells.map(cell => cell.bottom)) + yPad),
+  };
 }
 
 function positionRevision(event, previous, legacyUnavailable) {
@@ -53,12 +68,13 @@ class OverlayState {
     this.view = null;
     this.page = null;
     this.official = null;
+    this.subtitleArea = null;
     this.notice = null;
     this.positionRevision = 0;
   }
 
   end() {
-    this.session = this.view = this.page = this.notice = this.official = null;
+    this.session = this.view = this.page = this.notice = this.official = this.subtitleArea = null;
     this.positionRevision = 0;
     this.revision++;
   }
@@ -86,18 +102,29 @@ class OverlayState {
       }
       return;
     }
+    if (event.type === 'subtitle-area') {
+      if (this.options.subtitlePosition === 'auto' && this.page && this.page.state !== 'invalidated' &&
+          event.page_id === this.page.page_id && event.viewport_epoch === this.view?.epoch &&
+          !this.pagePresentation() && Number.isSafeInteger(event.attempt) &&
+          event.attempt > (this.subtitleArea?.attempt ?? 0)) {
+        this.subtitleArea = event;
+      }
+      return;
+    }
     if (event.type !== 'active-page' || !Number.isSafeInteger(event.page_id) || event.page_id <= 0) return;
     if (event.state === 'pending') {
       if (this.page && event.page_id <= this.page.page_id) return;
       const openedNs = event.captured_ns === null ? null : BigInt(event.captured_ns ?? event.received_ns);
       this.page = { ...event, openedNs };
       this.official = null;
+      this.subtitleArea = null;
       this.notice = null;
       this.positionRevision = 0;
     } else if (event.page_id === this.page?.page_id && this.page.state !== 'invalidated') {
       if (event.state === 'invalidated') {
         this.page = { ...event, openedNs: this.page.openedNs };
         this.official = null;
+        this.subtitleArea = null;
         this.notice = null;
         return;
       }
@@ -165,6 +192,29 @@ class OverlayState {
     };
   }
 
+  subtitle() {
+    const { official, page, view, options } = this;
+    const position = options.subtitlePosition;
+    if (!position || official?.state !== 'available' || typeof official.text !== 'string' ||
+        !official.text.trim() || this.pagePresentation()) return null;
+    if (position !== 'auto') return { text: official.text, position };
+
+    let area;
+    if (page.state === 'sampled' && page.dismissal_bound === true &&
+        (page.position_source ?? 'native-qualified') === 'native-qualified' && !this.presentation()) {
+      area = nativeTextArea(page.cells);
+    } else if (this.subtitleArea?.viewport_epoch === view.epoch && validArea(this.subtitleArea.area)) {
+      area = this.subtitleArea.area;
+    }
+    if (!area) return null;
+    // These are protected rectangles in the same client-local units as the subtitle DOM.
+    const scale = view.Width / MAX_WIDTH;
+    return { text: official.text, position, area: {
+      left: Math.floor(area.left * scale), top: Math.floor(area.top * scale),
+      right: Math.ceil(area.right * scale), bottom: Math.ceil(area.bottom * scale),
+    } };
+  }
+
   scene(selection = null, now = performance.now()) {
     const { view, page, session, options } = this;
     if (!session || !view) return null;
@@ -184,12 +234,10 @@ class OverlayState {
     if (suppression) selection = null;
     const notice = !suppression && this.notice?.epoch === view.epoch && now < this.notice.expires
       ? this.notice : null;
-    const subtitle = options.subtitlePosition && this.official?.state === 'available' &&
-      typeof this.official.text === 'string' && this.official.text.trim() && !this.pagePresentation()
-      ? { text: this.official.text, position: options.subtitlePosition } : null;
+    const subtitle = this.subtitle();
     if (!options.status && !cells.length && !selection && !notice && !subtitle) return null;
     const sceneIdentity = [this.revision, view.epoch, selection?.id, notice?.expires];
-    if (subtitle) sceneIdentity.push([page.page_id, subtitle.position, subtitle.text]);
+    if (subtitle) sceneIdentity.push([page.page_id, subtitle]);
     if (!options.gameplay) sceneIdentity.push(page?.page_id, this.positionRevision, outcome, binding, detail,
       page?.visits, suppression);
     return {

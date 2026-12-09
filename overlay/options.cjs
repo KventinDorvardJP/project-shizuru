@@ -43,8 +43,8 @@ function parseOptions(args) {
       (values['official-index'] !== undefined || values['subtitle-position'] !== undefined)) {
     throw new Error('--official-index and --subtitle-position require --official-english.');
   }
-  if (values['subtitle-position'] !== undefined && !['top', 'bottom'].includes(values['subtitle-position'])) {
-    throw new Error('Use --subtitle-position top or bottom.');
+  if (values['subtitle-position'] !== undefined && !['auto', 'top', 'bottom'].includes(values['subtitle-position'])) {
+    throw new Error('Use --subtitle-position auto, top or bottom.');
   }
   if (values['hybrid-ocr']) values.ocr = true;
   if (values.ocr && (!values['full-client'] || !(values.yomitan || values.specimens) || values['yomitan-settings'])) {

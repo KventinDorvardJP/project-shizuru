@@ -4,6 +4,16 @@ Issue #20 provides a preparation command and a read-only Python lookup for the f
 
 ## Prepare and check an installation
 
+If you already have the verified #20 production index at `.local/i20-index.json.gz`, copy it to the documented default path from the repository root. The operation keeps the old file and refuses to overwrite an existing destination. Alternatively, pass the existing path with `--official-index .local/i20-index.json.gz`. Research indexes from earlier issues use a different format.
+
+```powershell
+$prepared = (Resolve-Path .local/i20-index.json.gz).Path
+$default = Join-Path (Get-Location).Path '.local/cs3-localization.json.gz'
+if (-not (Test-Path -LiteralPath $default)) {
+    [System.IO.File]::Copy($prepared, $default, $false)
+}
+```
+
 Use x64 Python 3.12 and a Visual Studio x64 Developer PowerShell with MSVC C++ tools. From the Shizuru repository root, download the MIT-licensed decoder source separately and build its read-only bridge.
 
 ```powershell
@@ -56,4 +66,25 @@ Issue #21 wires the local reader to the opt-in `official-en` output. The shared 
 
 Provider readiness and page outcome travel in `translation-provider` and `translation-page` events. A page result includes `output`, `provider`, `session_id`, `page_id`, `state`, and either the official text, method and source from the reader or an unavailable reason. A page can first report missing identity and then receive English after late qualification. Geometry and OCR updates leave the request and provenance intact. The optional diagnostic log keeps English source and method metadata. English page text passes over the private overlay connection and stays in memory.
 
-The existing click-through presenter applies foreground, full-client and fresh-page gates. Placement defaults to the top center, with bottom center available. The subtitle wraps as plain text and preserves authored line breaks. The renderer omits recognized ruby annotations and presentation markup such as leading expression/motion/balloon groups, numeric `#B[…]` and the observed `#0T#2F` pair. Unknown markup stays literal. Unsupported byte controls, unmapped pages and pagination conflicts remain unavailable. Equal-count inference can miss text moved between pages. [Launch options](../../README.md#official-english-subtitles) · [Issue #21](https://github.com/KventinDorvardJP/project-shizuru/issues/21)
+The existing click-through presenter applies foreground, full-client and fresh-page gates. The subtitle wraps as plain text and preserves authored line breaks. The renderer omits recognized ruby annotations and presentation markup such as leading expression/motion/balloon groups, numeric `#B[…]` and the observed `#0T#2F` pair. Unknown markup stays literal. Unsupported byte controls, unmapped pages and pagination conflicts remain unavailable. Equal-count inference can miss text moved between pages. [Launch options](../../README.md#official-english-subtitles) · [Issue #21](https://github.com/KventinDorvardJP/project-shizuru/issues/21)
+
+### Automatic placement
+
+Auto measures the actual wrapped subtitle against a protected Japanese text area. It prefers top center, then tries bottom center. When evidence is pending or unavailable, or both positions intersect the protected area, English stays hidden until useful evidence or a new page arrives. Manual Top and Bottom overrides place English at the selected edge.
+
+Dismissal-bound native cell geometry supplies a padded extent in the current client. When native cells are unavailable or still pending, the existing Windows Graphics Capture and Japanese Windows OCR helper can run up to two background placement attempts for a bound occurrence with an official result. The existing alignment and speaker-label checks require matches on each authored row containing matchable tokens, with at least half of the projected tokens (minimum three). That evidence supplies a padded full-width band. The first attempt uses the full client. The retry can use a crop proposed by the optional #15 color detector before trying full-client Windows OCR again. A detected crop alone cannot establish placement. This is a Windows-only placement pass, independent of dictionary OCR.
+
+The OCR band's result is tied to the attachment, occurrence and viewport epoch. Native geometry takes priority when it arrives. A position-only window move preserves client-local geometry. After focus loss or a viewport change, open a fresh page. Native cells and the Windows OCR band approximate where the Japanese text is drawn. Missing Windows components, unreadable rows, unbound dialogue and unusual layouts can leave English hidden. [Evidence and limitations](../investigations/cs3-live-official-subtitles.md#automatic-placement-correction)
+
+#### Optional panel-assisted retry
+
+Reuse the existing hybrid OCR environment at `.local/ocr-env` or configured through `SHIZURU_OCR_PYTHON`. For placement alone, the worker needs these three packages. From the repository root, create the environment if needed.
+
+```powershell
+if (-not (Test-Path -LiteralPath .local/ocr-env/Scripts/python.exe)) {
+    .\.venv\Scripts\python.exe -m venv .local/ocr-env
+}
+.\.local\ocr-env\Scripts\python.exe -m pip install opencv-python==5.1.0.95 numpy==2.5.5 psutil==7.2.2
+```
+
+The default subtitle launch picks up this environment. A missing or unsuccessful detector leaves the retry available on the full client. Neural OCR for dictionary use has its own setup. [Hybrid OCR setup](../../README.md#opt-in-hybrid-ocr-trial)

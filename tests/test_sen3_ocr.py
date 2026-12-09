@@ -8,7 +8,7 @@ from time import perf_counter_ns
 from unittest.mock import patch
 
 from shizuru.sen3_active import ActivePageDiagnostics
-from shizuru.sen3_ocr import Job, OcrFallback, scan
+from shizuru.sen3_ocr import Job, OcrFallback, scan, subtitle_area
 from shizuru.sen3_ocr_alignment import localize
 from shizuru.sen3_positioning import CharacterCell
 from shizuru.sen3_specimen_replay import read_specimen, verify_image
@@ -56,6 +56,18 @@ class LocalizationTests(unittest.TestCase):
         self.assertFalse(self.align("北海道", [word("北海道", 100, 113)], angle=90)[0])
         rotated, _ = self.align("北海道", glyphs("北海道", 100, 113), angle=5)
         self.assertNotEqual(rotated[0].top, 113 * 1.5)
+
+    def test_subtitle_band_protects_corroborated_rows_and_rejects_conflicts_and_missing_rows(self):
+        japanese = "北海道の街\n一緒に歩こう"
+        top = glyphs("北海道の街", 340, 45)
+        bottom = glyphs("一緒に歩こう", 350, 69)
+        cells, report = self.align(japanese, top, bottom)
+        area = subtitle_area(japanese, list(range(len(japanese))), cells, report)
+        self.assertEqual(area, {"left": 0, "top": 3.5, "right": 1920, "bottom": 197.5})
+        first, partial = self.align(japanese, top)
+        self.assertIsNone(subtitle_area(japanese, list(range(len(japanese))), first, partial))
+        self.assertIsNone(subtitle_area(japanese, list(range(len(japanese))), cells,
+                                        {**report, "conflicting_rows": 1}))
 
 
 class LifecycleTests(unittest.TestCase):
@@ -200,6 +212,75 @@ class LifecycleTests(unittest.TestCase):
             self.ocr.complete({}, current, b"", closing=False)
             self.assertEqual(self.events[-1]["disposition"], "no-improvement")
             self.assertEqual(self.ocr.selected, {0: cell})
+
+    def enable_subtitles(self):
+        self.ocr.lookup = self.ocr.dictionary_ocr = False
+        self.ocr.subtitle_placement = True
+        self.viewport.add({**self.view, "shift": False})
+        return {**self.view, "shift": False, "subtitle_session": self.active.session_id, "subtitle_page": 1}
+
+    def test_subtitle_capture_requires_current_translation_and_no_lookup_gesture(self):
+        request = self.enable_subtitles()
+        cells = [CharacterCell(i, 800 + 20 * i, 75, 820 + 20 * i, 100) for i in range(3)]
+        jobs = []
+
+        def submit(job):
+            jobs.append(job)
+            return {"compositor_ns": str(job.started)}, cells, b""
+
+        self.ocr.subtitle_worker = submit
+        self.ocr.poll()
+        self.assertIsNone(self.ocr.job)
+        self.viewport.add({**request, "subtitle_page": 2})
+        self.ocr.poll()
+        self.assertIsNone(self.ocr.job)
+        self.viewport.add(request)
+        self.active.publish_position("unavailable", detail="unsupported controls", dismissal_bound=True)
+        revision = self.active.position_revision
+        self.ocr.poll()
+        self.ocr.future.result()
+        self.ocr.poll()
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual((jobs[0].purpose, jobs[0].retain, jobs[0].bound), ("subtitle-area", False, True))
+        self.assertEqual(self.events[-1]["type"], "subtitle-area")
+        self.assertEqual(self.events[-1]["area"]["top"], 11)
+        self.assertEqual(self.active.position_revision, revision)
+        self.assertFalse(self.ocr.selected)
+
+    def test_subtitle_fallback_retries_once_and_discards_native_takeover_and_retirement(self):
+        request = self.enable_subtitles()
+        self.viewport.add(request)
+        self.ocr.subtitle_worker = lambda j: ({"compositor_ns": str(j.started)}, [], b"")
+        self.ocr.poll()
+        self.ocr.future.result()
+        self.ocr.poll()
+        self.assertEqual(self.events[-1]["reason"], "no-reliable-area")
+        self.ocr.subtitle_retry_at = 0
+        self.ocr.poll()
+        self.ocr.future.result()
+        self.ocr.native = "qualified"
+        self.ocr.poll()
+        self.assertEqual(sum(e["type"] == "subtitle-area" for e in self.events), 1)
+        self.ocr.native = "failed"
+        self.ocr.poll()
+        self.assertIsNone(self.ocr.job)
+        self.assertEqual(self.ocr.subtitle_attempts, 2)
+
+        for change in ("viewport", "close"):
+            with self.subTest(change=change):
+                self.ocr.subtitle_attempts = 0
+                self.ocr.subtitle_retry_at = 0
+                self.ocr.poll()
+                self.ocr.future.result()
+                if change == "viewport":
+                    self.viewport.add({**request, "epoch": 2, "epoch_ns": str(self.now + 1)})
+                else:
+                    self.active.clear("native-close")
+                self.ocr.poll()
+                self.assertEqual(sum(e["type"] == "subtitle-area" for e in self.events), 1)
+                # Use a new history for the next independent retirement case.
+                self.ocr.viewport = ViewportHistory()
+                self.ocr.viewport.add(request)
 
 
 class ImageTests(unittest.TestCase):

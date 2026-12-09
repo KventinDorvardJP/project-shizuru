@@ -253,13 +253,17 @@ In OBS, Display Capture can include the desktop overlay in the stream. Game Capt
 
 ### Official English subtitles
 
-Use the qualified Japanese Steam build and its original installed English script resources. Prepare the local correspondence index once using the #20 setup. The overlay uses the running game's installation and defaults to `.local/cs3-localization.json.gz`. The decoder bridge is needed during index preparation only. [Index preparation and supported resources](docs/specifications/cs3-local-official-english.md#prepare-and-check-an-installation)
+Use the qualified Japanese Steam build and its original installed English script resources. The overlay uses the running game's installation and defaults to `.local/cs3-localization.json.gz`. Use an existing verified production index or prepare it once using the #20 setup. If your production index is at `.local/i20-index.json.gz`, the setup explains how to copy it to the default path without overwriting an existing file. [Index preparation and supported resources](docs/specifications/cs3-local-official-english.md#prepare-and-check-an-installation)
 
 ```powershell
 npm.cmd --prefix overlay start -- --full-client --gameplay --yomitan --ocr --official-english
 ```
 
-Open fresh dialogue in framed 1280 × 720 or borderless 1920 × 1080. The current official English page appears near the top center when the installed source and page match. Authored line breaks are preserved and long lines wrap. Hold **Shift** as usual to look up Japanese with Yomitan. Use `--subtitle-position bottom` to move subtitles near the bottom or `--official-index <path>` to use another prepared index. Omit `--official-english` for a session without subtitles. Yomitan and OCR flags are optional.
+Open fresh dialogue in framed 1280 × 720 or borderless 1920 × 1080. Auto placement is the default. It tries top center first, then bottom center if the wrapped English block would overlap the protected Japanese area. It waits for current placement evidence and hides English when neither position is safe. Use `--subtitle-position top` or `--subtitle-position bottom` to force a position, which can cover Japanese text.
+
+Auto uses bound native geometry first. When needed, it can use the Windows OCR helper and Japanese language capability from the [OCR setup](#optional-cs3-ocr-fallback). This placement check runs independently of the `--ocr` and `--yomitan` flags and needs no Shift press. An optional panel detector can help on the second attempt when full-window OCR misses the Japanese text. [Panel detector setup](docs/specifications/cs3-local-official-english.md#optional-panel-assisted-retry)
+
+Hold **Shift** as usual when you want to use Yomitan. Use `--official-index <path>` to select a different production index, or omit `--official-english` to disable English subtitles.
 
 The subtitle clears on advance or observed native textbox close/reset. Start a fresh page after returning focus or changing display mode. When identity, correspondence, the index or installed resources are unavailable, the subtitle area stays clear and Japanese capture and lookup continue. Conservative and inferred correspondence and the English source span are available with `--log`. Printable markup outside the recognized display rules can appear literally. [Source, lifecycle and presentation limits](docs/specifications/cs3-local-official-english.md#live-overlay)
 

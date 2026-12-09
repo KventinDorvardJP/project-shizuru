@@ -15,13 +15,13 @@ from .translation import PageTranslations
 
 
 def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, specimens=None, ocr=False,
-                        hybrid_ocr=False, official_index=None):
+                        hybrid_ocr=False, official_index=None, auto_subtitles=False):
     stop = Event()
     protocol = sys.stdout
     protocol_lock = Lock()
     collector_options = {}
     viewport = None
-    if specimens is not None or ocr:
+    if specimens is not None or ocr or auto_subtitles:
         from .sen3_specimens import ViewportHistory
         viewport = ViewportHistory()
     if specimens is not None:
@@ -68,7 +68,7 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
     @contextmanager
     def session(pid, image):
         def publish(event):
-            if event["type"] == "position-ocr":
+            if event["type"] in ("position-ocr", "subtitle-area"):
                 emit(event)
                 return
             if event["type"] == "position-shadow":
@@ -110,10 +110,10 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
                 status(terminal)
 
         diagnostic = ActivePageDiagnostics(emit=publish, shadow=shadow)
-        if ocr:
+        if ocr or auto_subtitles:
             from .sen3_ocr import OcrFallback
             diagnostic.ocr = OcrFallback(diagnostic, pid, viewport, lookup, specimens.controls if specimens else 0,
-                                         hybrid=hybrid_ocr)
+                                         hybrid=hybrid_ocr, dictionary_ocr=ocr, subtitle_placement=auto_subtitles)
         identity = {"session_id": diagnostic.session_id, "pid": pid}
         if logging:
             identity.update(game=sen3.GAME_ID, executable=sen3.IMAGE_NAME, executable_sha256=sen3.IMAGE_SHA256)
@@ -130,7 +130,8 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
     Thread(target=watch_parent, daemon=True).start()
     try:
         with redirect_stdout(DialogueOutput() if logging else sys.stderr):
-            run_capture(frida, sen3, source=positioning_source(shadow=shadow, specimens=specimens is not None, ocr=ocr),
+            run_capture(frida, sen3, source=positioning_source(shadow=shadow, specimens=specimens is not None,
+                                                             ocr=ocr or auto_subtitles),
                         overlay=session, stop=stop, **collector_options)
     finally:
         if translations is not None:

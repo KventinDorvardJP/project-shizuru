@@ -144,6 +144,7 @@ class HybridScanner:
     def __init__(self, helper, current):
         root = helper.parent
         python = Path(os.environ.get("SHIZURU_OCR_PYTHON", root / "ocr-env" / "Scripts" / "python.exe"))
+        self.panel_installed = python.is_file()
         self.windows = ImageWorker([helper, "--recognize-stream", str(os.getpid())])
         self.optional = ImageWorker([python, "-m", "shizuru.sen3_ocr_neural", str(os.getpid()), str(root)])
         self.current = current
@@ -160,6 +161,9 @@ class HybridScanner:
         return frame, cells, pixels if job.retain else b""
 
     def recognize(self, job, frame, pixels):
+        from .sen3_ocr import SUBTITLE_PURPOSE, subtitle_area
+
+        placement = job.purpose == SUBTITLE_PURPOSE
         width, height = job.view["Width"], job.view["Height"]
         full = (0, 0, width, height)
         deadline = job.started / 1_000_000_000 + 3.5
@@ -194,10 +198,14 @@ class HybridScanner:
                               "reason": alignment["state"], "cell_count": len(cells),
                               "stage_ms": (perf_counter() - started) * 1000,
                               **{k: result[k] for k in ("recognition_ms", "init_ms", "cpu_ms", "rss_mib") if k in result}})
-            if cells:
+            usable = subtitle_area(job.text, job.indices, cells, alignment) if placement else cells
+            if usable:
                 frame.update(selected_stage=len(stages) - 1, provider=provider, geometry=geometry,
                              recognition_ms=result.get("recognition_ms"), alignment=alignment)
-            return cells
+                if placement:
+                    frame["placement_stage"] = "full-client" if box == full else "panel"
+                return cells
+            return []
 
         if not current():
             return []
@@ -205,7 +213,9 @@ class HybridScanner:
         # Keep a window for the full-client Windows stage even if an optional
         # stage consumes its entire remaining budget.
         reserve = .8
-        panel = optional(1, min(deadline - reserve, started + .8)) if started < deadline - reserve else {
+        # The subtitle retry may be the first use of the optional detector in the attachment.
+        panel_budget = 2.4 if placement else .8
+        panel = optional(1, min(deadline - reserve, started + panel_budget)) if started < deadline - reserve else {
             "error": "stage-budget"}
         box = panel.get("box")
         decisions.append({"provider": "panel-detector", "crop": box,
@@ -214,7 +224,7 @@ class HybridScanner:
         cells = recognize_stage("windows", "word", box, reserve=reserve) if valid_crop(box, width, height) else []
         if not cells:
             cells = recognize_stage("windows", "word", full)
-        if not cells and job.bound:
+        if not cells and job.bound and not placement:
             cells = recognize_stage("pp-ocrv5-mobile", "ctc-estimate", full)
         if not cells:
             frame["alignment"] = stages[-1]["alignment"] if stages else {"state": "stage-cancelled"}

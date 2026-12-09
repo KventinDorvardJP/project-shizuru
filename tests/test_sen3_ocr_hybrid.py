@@ -4,7 +4,7 @@ import unittest
 from time import perf_counter, perf_counter_ns
 from unittest.mock import Mock
 
-from shizuru.sen3_ocr import Job, WORKER
+from shizuru.sen3_ocr import Job, SUBTITLE_PURPOSE, WORKER
 from shizuru.sen3_ocr_alignment import localize
 from shizuru.sen3_ocr_hybrid import HybridScanner, ImageWorker, localize_stage
 
@@ -55,6 +55,27 @@ class HybridTests(unittest.TestCase):
         for call in self.scanner.optional.request.call_args_list:
             self.assertIs(call.args[1], self.pixels)
         self.assertIs(self.scanner.windows.request.call_args.args[1], self.pixels)
+
+    def test_subtitle_retry_accepts_a_panel_only_when_its_windows_text_corroborates_the_page(self):
+        self.job.purpose = SUBTITLE_PURPOSE
+        self.job.text = "北海道です\n一緒に歩こう"
+        self.job.indices = list(range(len(self.job.text)))
+        self.scanner.optional.request.return_value = {"box": [350, 490, 460, 200]}
+        self.scanner.windows.request.return_value = {
+            "angle": None, "lines": [row("北海道です", 10, 30), row("一緒に歩こう", 10, 65)]}
+        self.assertTrue(self.scanner.recognize(self.job, self.frame, self.pixels))
+        self.assertEqual(self.frame["placement_stage"], "panel")
+        self.scanner.windows.request.assert_called_once()
+        self.scanner.optional.request.assert_called_once()
+        self.assertEqual(struct.unpack("<III", self.scanner.optional.request.call_args.args[0])[0], 1)
+
+        self.scanner.optional.request.reset_mock()
+        self.scanner.windows.request.reset_mock()
+        self.scanner.windows.request.side_effect = [
+            {"angle": None, "lines": [row("北海道です", 10, 30)]}, {"angle": None, "lines": []}]
+        self.assertFalse(self.scanner.recognize(self.job, self.frame, self.pixels))
+        self.assertEqual(self.scanner.windows.request.call_count, 2)
+        self.scanner.optional.request.assert_called_once()
 
     def test_unbound_or_stale_job_does_not_run_neural(self):
         self.job.bound = False

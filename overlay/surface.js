@@ -14,10 +14,27 @@ function subtitleText(text) {
 
 function drawSubtitle(subtitle, status) {
   const text = subtitle ? subtitleText(subtitle.text) : '';
-  officialSubtitle.hidden = !text.trim();
-  officialSubtitle.dataset.position = subtitle?.position ?? 'top';
+  const position = subtitle?.position ?? 'top';
+  officialSubtitle.hidden = !text.trim() || (position === 'auto' && !subtitle.area);
   officialSubtitle.toggleAttribute('data-status', Boolean(status));
   if (officialSubtitle.textContent !== text) officialSubtitle.textContent = text;
+  if (officialSubtitle.hidden || position !== 'auto') {
+    officialSubtitle.dataset.position = position;
+    return;
+  }
+  // Both probes and the final choice happen before this scene's bitmap is tagged.
+  // Measure the wrapped box with the same CSS used for the manual positions.
+  const { left, right, top, bottom } = subtitle.area;
+  const fits = () => {
+    const box = officialSubtitle.getBoundingClientRect();
+    return box.top >= 0 && box.bottom <= innerHeight && box.left >= 0 && box.right <= innerWidth &&
+      (box.right <= left || box.left >= right || box.bottom <= top || box.top >= bottom);
+  };
+  officialSubtitle.dataset.position = 'top';
+  if (!fits()) {
+    officialSubtitle.dataset.position = 'bottom';
+    officialSubtitle.hidden = !fits();
+  }
 }
 
 function drawScene() {

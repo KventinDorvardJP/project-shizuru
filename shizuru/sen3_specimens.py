@@ -68,6 +68,9 @@ class ViewportHistory:
         point["ocr_gesture"] = gesture if type(gesture) is int and 0 <= gesture <= 2**53 - 1 else 0
         hwnd = event.get("hwnd")
         point["hwnd"] = hwnd if isinstance(hwnd, str) and hwnd.isascii() and hwnd.isdigit() and int(hwnd) else None
+        subtitle_session, subtitle_page = event.get("subtitle_session"), event.get("subtitle_page")
+        if isinstance(subtitle_session, str) and len(subtitle_session) == 32 and type(subtitle_page) is int:
+            point.update(subtitle_session=subtitle_session, subtitle_page=subtitle_page)
         with self.lock:
             if self.events and all(self.events[-1][key] == point[key] for key in ("pid", "revision", "observed_ns")):
                 self.events[-1] = point

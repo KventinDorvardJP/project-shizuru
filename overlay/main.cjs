@@ -25,8 +25,9 @@ const state = new OverlayState({
   indices: Boolean(values.indices),
   status: !values.gameplay && !values['no-status'],
   ...(values.yomitan ? { lookup: true } : {}),
-  ...(values['official-english'] ? { subtitlePosition: values['subtitle-position'] ?? 'top' } : {}),
+  ...(values['official-english'] ? { subtitlePosition: values['subtitle-position'] ?? 'auto' } : {}),
 });
+const autoSubtitles = state.options.subtitlePosition === 'auto';
 const lookup = new LookupState();
 const profile = join(root, '.local', 'overlay-electron');
 mkdirSync(profile, { recursive: true });
@@ -61,14 +62,18 @@ const frameTiming = { scenes_painted: 0, bitmaps_sent: 0, bytes_sent: 0,
   first_bitmap_total_ms: 0, first_bitmap_max_ms: 0, pipe_total_ms: 0, pipe_max_ms: 0 };
 
 function sendViewport(snapshot) {
-  if ((!values.specimens && !values.ocr) || stopping) return;
+  if ((!values.specimens && !values.ocr && !autoSubtitles) || stopping) return;
   if (snapshot) viewportPending = snapshot;
   if (!backendChild || viewportWriting || !viewportPending) return;
   const current = viewportPending;
   viewportPending = undefined;
   viewportWriting = true;
+  const requested = autoSubtitles && state.official?.state === 'available' &&
+    typeof state.official.text === 'string' && state.official.text.trim();
   backendChild.stdin.write(`${JSON.stringify({ ...current, full_client: state.options.fullClient,
-    shift: ocrHeld, ocr_gesture: ocrGesture })}\n`, error => {
+    shift: ocrHeld, ocr_gesture: ocrGesture, ...(requested ? {
+      subtitle_session: state.official.session_id, subtitle_page: state.official.page_id,
+    } : {}) })}\n`, error => {
     viewportWriting = false;
     if (!error) sendViewport();
   });
@@ -385,6 +390,7 @@ async function start() {
     parameters.push('--overlay-official-index',
       resolve(root, values['official-index'] ?? '.local/cs3-localization.json.gz'));
   }
+  if (autoSubtitles) parameters.push('--overlay-auto-subtitles');
   backendChild = spawnChild(python, parameters, 'Capture backend', 'backend');
   sendViewport();
   readEvents(backendChild, event => {
@@ -402,8 +408,17 @@ async function start() {
           : `Local official English unavailable (${event.reason}).`, event.state === 'ready');
       } else {
         state.backend(event);
+        if (autoSubtitles) sendViewport(state.view);
         update();
       }
+      return;
+    }
+    if (event.type === 'subtitle-area') {
+      if (stopping) return;
+      const { type, ...detail } = event;
+      log?.record(type, detail);
+      state.backend(event);
+      update();
       return;
     }
     if (event.type === 'position-shadow') {

@@ -16,7 +16,7 @@ function launch() {
     console.log('--hybrid-ocr tries a textbox crop, full-client Windows OCR and optional local PP-OCRv5.');
     console.log('--full-client --yomitan enables lookup at 1280×720 or 1920×1080.');
     console.log('--full-client --official-english enables subtitles from .local/cs3-localization.json.gz.');
-    console.log('--official-index <path> selects a prepared index. --subtitle-position top|bottom defaults to top.');
+    console.log('--official-index <path> selects a prepared index. --subtitle-position auto|top|bottom defaults to auto.');
     console.log('--yomitan-settings [--import-dictionary <local zip>] opens the isolated Yomitan profile.');
     return;
   }
