@@ -1,7 +1,7 @@
 # Cold Steel III official localization and optional machine translation
 
-**Status:** Owner approved, 2026-12-09  
-**Authority:** [#17 acceptance comment](https://github.com/KventinDorvardJP/project-shizuru/issues/17#issuecomment-7550447415)  
+**Status:** Owner approved, 2026-12-09
+**Authority:** [#17 acceptance comment](https://github.com/KventinDorvardJP/project-shizuru/issues/17#issuecomment-7550447415)
 **Research basis:** [#16 acceptance](https://github.com/KventinDorvardJP/project-shizuru/issues/16#issuecomment-7547968255), [#17 report](../investigations/cs3-correspondence/README.md) and [execution follow-up](../investigations/cs3-correspondence/execution-followup.md)
 
 ## Decision
