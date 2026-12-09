@@ -340,6 +340,8 @@ Shizuru should not replace Yomitan with a custom dictionary system merely to sim
 
 ## 9. Translation subsystem
 
+The approved CS3 direction is recorded in [decision 2026-12-09](docs/decisions/2026-12-09-cs3-official-localization.md). The status here distinguishes approved direction from implementation choices still open.
+
 ### 9.1. Shared translation infrastructure
 
 Status: Established
@@ -360,6 +362,8 @@ Missing translation support or provider failures must not prevent normal text ex
 
 The translation subsystem should remain separate from game instrumentation.
 
+Official localization correspondence and translation fidelity are separate. A provider returns the official source/page corresponding to the current Japanese resource, instruction and displayed span, even when that localization omits, rewrites or mistranslates the Japanese. Semantic dissimilarity alone is not grounds to reject or alter a match. Optional machine translation of captured Japanese is a distinct output with independent selection and failure handling; it may be displayed with the official output and cannot replace, correct or veto it. Neither translation output is required for capture or dictionary use.
+
 ### 9.2. Provider responsibilities
 
 Status: Proposed
@@ -378,24 +382,30 @@ The exact provider interface and translation-result representation remain undeci
 
 A universal localization database format is not an initial requirement.
 
-### 9.3. TITDB provider
+### 9.3. Cold Steel III local official provider
 
-Status: Established
+Status: Owner-approved direction; implementation and production qualification pending
 
-Trails in the Database will be the initial translation provider for supported Kiseki games.
+Use a build-qualified, metadata-only correspondence index over original installed Japanese and English resources. English resources are read-only: do not execute the English VM or persist an extracted dialogue corpus. Resolve only the requested English page.
 
-The existing contextual matching implementation in kiseki-texthooker should be inspected and preserved or adapted rather than unnecessarily replaced.
+Lookup is independent by qualified resource identity, Japanese instruction PC and current page span. Prefer conservative structural correspondence first, then guarded equal-count ordinal inference when page counts agree and no contradictory anchor or other concrete contrary evidence exists. Preserve each method and its provenance. Abstain when identity is genuinely ambiguous or evidence conflicts. Do not use semantic similarity as a fidelity check or expose undisplayed future pages.
 
-Status: Proposed
+Occurrence state is still required to reject stale results and enforce lifecycle safety. It is not a sequential correspondence reader. Do not enable the experimental bracketed-gap policy by default.
 
-Native script identifiers obtained from the game may improve TITDB matching.
+The #17 census and specimen results are research candidate coverage, not a guarantee of accuracy or production readiness. Loaded-resource provenance, reader licensing, unsupported controls, true pagination differences and live reliability remain to be qualified. See [owner acceptance of #17](https://github.com/KventinDorvardJP/project-shizuru/issues/17#issuecomment-7550447415) and the [research report](docs/investigations/cs3-correspondence/README.md).
 
-For Cold Steel III, the proposed relationship is:
+### 9.4. TITDB fallback
+
+Status: Owner-approved direction; implementation pending
+
+Use TITDB when local CS3 correspondence is unavailable or insufficient. When reliable, native script identity narrows the search; use script-constrained contextual search as needed. Do not treat native instruction offsets as TITDB row numbers. Keep existing useful contextual matching behavior where appropriate and keep TITDB provider-specific.
+
+For Cold Steel III, research observed this relationship:
 
 - Native script filename: `a2005.dat`
 - TITDB script identifier: `a2005`
 
-This relationship should be verified against actual game metadata and TITDB's extraction implementation.
+Use this identity only when available and reliable; it narrows TITDB search and does not make a native PC a TITDB row number.
 
 The proposed matching approach is:
 
@@ -404,11 +414,9 @@ The proposed matching approach is:
 3. Resolve remaining ambiguity using contextual matching.
 4. Fall back to the existing broader search approach when script metadata is unavailable or insufficient.
 
-The exact existing matching algorithm must be confirmed by inspecting kiseki-texthooker's source code.
+Preserve useful existing contextual matching functionality where applicable. Native script instruction offsets must not be assumed to correspond directly to TITDB dialogue row numbers.
 
-Native script instruction offsets must not be assumed to correspond directly to TITDB dialogue row numbers.
-
-### 9.4. Local localization providers
+### 9.5. Other local localization providers
 
 Status: Established
 

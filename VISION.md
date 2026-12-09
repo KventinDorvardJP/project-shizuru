@@ -12,7 +12,7 @@ Its three primary functions are:
 
 - Independent game-specific text extraction.
 - Direct in-game dictionary lookup through Yomitan.
-- Official English translation retrieval through an extensible translation subsystem, initially supporting Trails in the Database (TITDB).
+- Official English localization retrieval through an extensible subsystem, local-first for qualified Cold Steel III resources with TITDB fallback; optional independent machine translation.
 
 Additional functionality includes reading statistics, dialogue history, a game library and game-specific configuration.
 
@@ -110,6 +110,8 @@ Yomitan should remain the dictionary interface. Shizuru is not intended to devel
 
 ## 6. English translation retrieval
 
+The approved CS3 direction and research limitations are recorded in [the 2026-12-09 localization decision](docs/decisions/2026-12-09-cs3-official-localization.md).
+
 ### 6.1. General translation subsystem
 
 Shizuru should provide a reusable translation subsystem capable of retrieving corresponding English dialogue from suitable localization databases.
@@ -130,24 +132,27 @@ For games without a suitable translation source, translation functionality shoul
 
 Supporting translation retrieval for every game does not require providing a translation database for every game.
 
-### 6.2. TITDB integration
+The purpose of official retrieval is to let the player compare the Japanese original with the English localization actually released. Correct correspondence means retrieving the official source and page that correspond to the current Japanese resource, instruction and displayed span. It does not mean that English must preserve every Japanese meaning. Official omissions, rewrites and mistranslations are part of the source and must be reproduced faithfully, not corrected, suppressed or rejected for semantic dissimilarity. Distinguish these localization differences from a genuinely wrong source or cross-page alignment.
 
-Trails in the Database will be the initial translation provider for supported Kiseki games.
+Optional machine translation is a separate rendering of the captured Japanese. It must be independently selectable and may be shown alongside the official localization. It is never required for basic capture, dictionary use or official retrieval, and must not silently replace, correct or veto the official result. Each output has independent availability and failure handling.
 
-Shizuru should preserve and improve the contextual matching capabilities already established in kiseki-texthooker.
+### 6.2. Cold Steel III official localization retrieval
 
-The TITDB provider should:
+For Cold Steel III, prioritize a local-first reader of the original installed Japanese and English resources, using a build-qualified metadata-only correspondence index. Resolve only the requested English page from read-only resources. Use TITDB as fallback when local identity is unavailable or insufficient, narrowing by reliable native script identity and using script-constrained contextual search where appropriate.
 
-- Retrieve the official English translation corresponding to extracted Japanese dialogue.
-- Resolve ambiguous matches using available contextual information.
-- Utilize game-provided script identifiers when available and reliable.
-- Remain functional when additional script metadata is unavailable.
+Preserve the established useful contextual matching behavior where applicable. Keep provider-specific matching within providers.
 
-The objective is to improve translation-matching accuracy through better information obtained from the game, rather than unnecessarily replace the existing matching algorithm.
+Local correspondence should use independent lookup by qualified resource identity, Japanese instruction PC and current displayed page span. Prefer conservative structural matches; guarded equal-count ordinal inference is a distinct inferred method and may be used only without contradictory anchors or other concrete contrary evidence. Retain method and provenance. Abstain on genuine ambiguity or conflicting evidence. Do not reject a correspondence solely because the official English meaning differs from the Japanese.
 
-TITDB-specific behavior should remain within its provider and should not become a mandatory dependency of the shared translation subsystem.
+Occurrence state remains necessary to reject stale results and enforce lifecycle safety, but do not use a stateful sequential reader for correspondence. Experimental bracketed-gap matching is not enabled by default. Never reveal undisplayed future English pages.
 
-### 6.3. Local localization databases
+The #17 measurements describe candidate coverage on one fingerprinted installed corpus and retained specimens, not guaranteed accuracy or production readiness. Full loaded-resource provenance, compatible reader licensing, unsupported controls, page-boundary differences and live reliability still require implementation qualification. The reference cases are `f0000` / TITDB row 33 (Laura; owner-observed English gameplay with Japanese voice) and `tk_common:39a4c/1` / row 1461 (archived display and localization omission). These illustrate localization discrepancies, not correspondence errors; private specimens remain private.
+
+### 6.3. TITDB fallback and other providers
+
+TITDB is the fallback official source for CS3 when local lookup cannot supply a reliable result. Reliable native script identity should narrow its search; contextual matching may resolve remaining ambiguity. Native instruction offsets are not TITDB row numbers. TITDB-specific behavior remains optional to the shared subsystem.
+
+### 6.4. Other local localization databases
 
 Shizuru should accommodate locally stored localization databases as a potential alternative to remote translation sources.
 
@@ -168,9 +173,9 @@ Creating a local Rewrite+ localization database is a potential future task of su
 
 The application architecture should accommodate this possibility without making its implementation a prerequisite for initial development.
 
-### 6.4. Translation priorities
+### 6.5. Translation priorities
 
-The initial translation implementation should prioritize integrating the existing TITDB functionality through a reusable translation subsystem.
+For CS3, prioritize local-first official retrieval with a TITDB fallback through reusable provider infrastructure. Optional independent machine translation and subtitle presentation are later, separately scoped work.
 
 Additional providers and localization databases may be developed independently as needed.
 
@@ -226,7 +231,7 @@ Game profiles should accommodate the availability or absence of optional transla
 
 ## 9. Initial game support
 
-英雄伝説 閃の軌跡III (Trails of Cold Steel III) comes first. After standalone capture, prioritize reliable in-game Yomitan lookup, then TITDB, a practical interface and reading statistics, and replacement of kiseki-texthooker. Rewrite Reader already meets the owner's current needs. Rewrite+ remains planned after Cold Steel III is useful for everyday play.
+英雄伝説 閃の軌跡III (Trails of Cold Steel III) comes first. Prioritize usable in-game Yomitan lookup, then local-first official localization retrieval with TITDB fallback, a practical interface and reading statistics, and replacement of kiseki-texthooker. Rewrite Reader already meets the owner's current needs. Rewrite+ remains planned after Cold Steel III is useful for everyday play.
 
 These games represent the two primary use cases established by the existing applications:
 
@@ -235,7 +240,7 @@ These games represent the two primary use cases established by the existing appl
 
 Initial support for Rewrite+ does not require an English localization database.
 
-Initial translation support for Cold Steel III will use TITDB.
+Cold Steel III official localization retrieval is local-first with TITDB fallback. Optional machine translation remains independent.
 
 Shizuru should be designed to support additional games as the project owner progresses through their Japanese game library.
 

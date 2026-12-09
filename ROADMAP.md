@@ -19,7 +19,7 @@ The existence of a milestone in this document does not constitute authorization 
 
 ## 2. Current development priorities
 
-The immediate priority is independent Japanese dialogue capture for Cold Steel III using the approved Frida prototype. Next establish reliable in-game Yomitan lookup, then add TITDB, a practical interface and statistics, and replace kiseki-texthooker for everyday use. External browser lookup in kiseki-texthooker works for the owner. Its current in-game lookup is unusable for the owner.
+The immediate priority is usable in-game Yomitan lookup for Cold Steel III. Next plan local-first official localization retrieval with TITDB fallback, then a practical interface and statistics, and replacement of kiseki-texthooker for everyday use. External browser lookup in kiseki-texthooker works for the owner. Its current in-game lookup is unusable for the owner.
 
 Rewrite Reader already meets the owner's current needs. Defer Rewrite+ and multi-game validation until Cold Steel III is useful for everyday play.
 
@@ -309,13 +309,15 @@ Exact positioning techniques may differ between games.
 
 Correctness and usability take priority over latency optimization.
 
-## 8. Phase 5 — English translation subsystem
+## 8. Phase 5 — Official localization and optional machine translation
+
+The owner-approved architecture and its qualification limits are recorded in [decision 2026-12-09](docs/decisions/2026-12-09-cs3-official-localization.md).
 
 ### Objective
 
-Establish reusable official English translation retrieval, initially using TITDB for supported Kiseki games.
+Establish reusable official localization retrieval, beginning with a local-first Cold Steel III provider and TITDB fallback. Correct correspondence retrieves the official source/page for the current Japanese resource, instruction and displayed span. Reproduce official omissions, rewrites and mistranslations faithfully; semantic similarity is not a correspondence acceptance criterion. Optional independently generated machine translation of captured Japanese is a separate output that may be displayed at the same time.
 
-Integration depends on a usable dialogue stream and access to the applicable provider. Use a minimal way to request and display a result with any configuration needed to exercise the provider. The full translation view and persistent configuration are covered in Phase 6.
+This phase follows reliable in-game Yomitan lookup in the Cold Steel III priority sequence. The research in #16/#17 establishes feasibility, not production readiness. Production implementation requires separate scoped assignments. Qualify with natural gameplay; do not require exhaustive offline coverage. Full translation presentation and persistent configuration remain Phase 6 work.
 
 ### Phase 5A — Shared translation infrastructure
 
@@ -329,26 +331,28 @@ Implement the minimum shared functionality necessary to:
 
 The architecture should accommodate additional providers without requiring their immediate implementation.
 
-### Phase 5B — TITDB provider
+### Phase 5B — Local Cold Steel III provider
 
-Inspect and integrate the existing contextual matching functionality from kiseki-texthooker.
+Integrate a build-qualified metadata-only correspondence index referencing original installed Japanese and English resources. Resolve English read-only and only for the current displayed page. Keep the English VM unexecuted and do not store a persistent extracted dialogue corpus.
 
-Preserve its useful behavior rather than unnecessarily replacing the matching algorithm.
+Use independent lookup by resource identity, Japanese instruction PC and page span. Prefer conservative structural matches; allow guarded equal-count ordinal inference as a separately identified method only without conflicting anchors or concrete contrary evidence. Preserve provenance and abstain on genuine ambiguity. Occurrence state is for freshness/lifecycle safety, not sequential alignment. Experimental bracketed gaps are not on by default. Never reveal later undisplayed pages.
 
-Where reliable native script identifiers are available:
+Plan the implementation around natural gameplay qualification and these known constraints: loaded-resource provenance, licensing-compatible reader dependencies, unsupported controls, possible page-boundary drift, and actual reliability. Research candidate counts are not guarantees. Do not encode a coverage quota.
 
-- Use script metadata to narrow the translation search.
-- Resolve remaining ambiguity using appropriate contextual information.
-- Fall back to broader search behavior when metadata is unavailable or insufficient.
+### Phase 5C — TITDB fallback
 
-Where native script metadata is unavailable, retain an appropriate contextual matching approach.
+Use reliable native script identity to constrain TITDB search when local lookup cannot provide a result. Apply script-constrained contextual matching where identity is reliable; preserve useful existing behavior. Native instruction PCs are not TITDB row numbers.
+
+### Phase 5D — Optional independent machine translation
+
+Plan an optional machine-translation provider for captured Japanese as a separate assignment. Keep it independently selectable from official localization and allow simultaneous display. It must never silently replace, correct or veto official text. Provider APIs, models, storage and UI details remain open until assigned.
 
 ### Deliverables
 
-- Shared translation infrastructure.
-- TITDB provider.
-- Translation retrieval for Cold Steel III.
-- Contextual matching functionality.
+- Shared official-localization infrastructure and independently handled output failures.
+- Build-qualified metadata-only local CS3 index preparation and read-only page resolution.
+- TITDB fallback constrained by reliable native identity, with contextual search as needed.
+- Optional independent machine-translation provider and simultaneous output presentation, if assigned.
 - Relevant configuration and diagnostic capabilities.
 - Documentation and test results.
 
@@ -357,17 +361,20 @@ Where native script metadata is unavailable, retain an appropriate contextual ma
 This phase is complete when:
 
 - Shizuru retrieves corresponding official English translations for supported Cold Steel III dialogue.
-- Ambiguous dialogue matches are handled using appropriate contextual information.
-- Reliable native script metadata is utilized where available.
+- Official localization omissions, rewrites and mistranslations are reproduced when the source/page correspondence is correct; semantic dissimilarity alone does not reject the result.
+- Correspondence method and provenance are retained, and genuine ambiguity/conflicting evidence abstains.
+- Reliable loaded resource identity, Japanese instruction PC and current page span drive local lookup; TITDB contextual search is constrained by reliable script identity where available.
+- No later undisplayed page is exposed.
+- Machine translation, if implemented, is separately selectable and can coexist with official output; neither output is required for capture or dictionary use.
 - Translation failures do not interrupt independent application functionality.
 - Rewrite+ remains fully usable without a translation provider.
 - The architecture accommodates future translation providers without requiring redesign of unrelated subsystems.
-- Existing translation functionality from kiseki-texthooker is preserved or improved under tested conditions.
+- Useful contextual matching from kiseki-texthooker is preserved or adapted where applicable.
 
 ### Outside the scope of this phase
 
 - Construction of a Rewrite+ localization database.
-- Extraction of localization resources from English game releases.
+- Redistribution or mutation of game resources, or publication of a persistent extracted dialogue corpus.
 - Universal localization database formats.
 - Translation providers for every supported game.
 - Mandatory machine translation integration.
@@ -544,7 +551,7 @@ Phase numbers describe priorities. Schedule authorized tasks according to the ev
 
 - Phase 1 starts after the owner records the Phase 0 decisions and authorizes a prototype task. Phase 2 can refine the capture infrastructure and dialogue representation as Cold Steel III needs them. Validate shared behavior across games when Rewrite+ is added.
 - Phase 3A positioning and Phase 3B script metadata are separate investigations. Each can proceed when its test inputs are available. Phase 4 dictionary integration needs captured dialogue and a viable mapping approach for the game being integrated.
-- For Cold Steel III, prioritize reliable in-game dictionary lookup before TITDB. Translation needs a usable dialogue stream and a provider. Contextual matching provides a path while script metadata is unavailable.
+- For Cold Steel III, prioritize usable in-game dictionary lookup before production translation work. Then plan the approved local-first official provider, TITDB fallback and optional independent machine translation as separate scoped work. The #16/#17 research is not production qualification.
 - Phases 4 and 5 can use minimal interaction and configuration surfaces. Phase 6 builds the full game library, interface and persistence. Reading statistics depend on capture events that support the intended measurements.
 - Phase 7 evaluates the integrated features and lifecycle under real gameplay. Assess Cold Steel III replacement readiness independently before taking up Rewrite+.
 

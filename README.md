@@ -8,7 +8,7 @@ Named after Shizuru from Rewrite, the project aims to integrate language assista
 
 - Independent game-specific Japanese dialogue extraction.
 - Direct in-game dictionary lookup through Yomitan.
-- Extensible official English translation retrieval, initially supporting Trails in the Database (TITDB).
+- Local-first official English localization retrieval for qualified Cold Steel III resources, with Trails in the Database (TITDB) as fallback; optional independent machine translation.
 - Passive reading statistics.
 - Dialogue history.
 - Game library and game-specific configuration.

@@ -30,6 +30,7 @@ Cloud ChatGPT supports planning and review. Local Codex handles repository work,
 - Keep game-specific behavior separate from shared functionality. Follow the approved boundaries in [ARCHITECTURE.md](ARCHITECTURE.md).
 - Reuse proven implementations where they fit, respect licenses, and avoid unnecessary rewrites, dependencies and recurring costs.
 - Keep Rewrite Reader and kiseki-texthooker available as working fallbacks until Shizuru can replace them reliably. Modifying, removing or disrupting either reference application requires explicit authorization.
+- For official localization retrieval, correctness means identifying the corresponding official source and displayed page. Reproduce that localization faithfully, including omissions, rewrites and mistranslations; semantic similarity is not a requirement, and a discrepancy alone is not a correspondence defect. Keep optional machine translation of captured Japanese separate from, and unable to replace, correct or veto, the official result.
 
 ## Evidence and reporting
 
