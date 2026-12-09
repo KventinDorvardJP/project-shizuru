@@ -1,5 +1,7 @@
 import io
 import json
+from pathlib import Path
+from queue import Queue
 import unittest
 from unittest.mock import Mock, patch
 
@@ -7,12 +9,63 @@ from shizuru import overlay_backend
 
 
 class OverlayBackendTests(unittest.TestCase):
+    def test_translation_uses_current_and_late_identity_without_waiting_for_cells(self):
+        protocol = io.StringIO()
+        translated = Queue()
+        original_write = protocol.write
+
+        def write(line):
+            count = original_write(line)
+            event = json.loads(line)
+            if event["type"] == "translation-page":
+                translated.put(event)
+            return count
+
+        protocol.write = write
+        image = Path("game/bin/x64") / overlay_backend.sen3.IMAGE_NAME
+        first = {"pc": 64, "page_start": 0, "page_end": 12}
+        continuation = {"pc": 64, "page_start": 13, "page_end": 25}
+        provider = Mock(side_effect=lambda identity: {"state": "available", "text": "Official English",
+                                                     "source": identity})
+
+        def capture(frida, adapter, *, source, overlay, stop):
+            def display(diagnostic, page, **identity):
+                diagnostic.handle({"type": "dialogue", "game": adapter.GAME_ID, "text": "同じ台詞",
+                                   "pageId": page, **identity})
+
+            with overlay(123, image) as diagnostics:
+                display(diagnostics, 1, script_identity=first)
+                self.assertEqual(translated.get(timeout=2)["source"], first)
+                display(diagnostics, 2, script_identity_status="awaiting-textbox")
+                self.assertEqual(translated.get(timeout=2)["reason"], "identity-unavailable")
+                diagnostics.publish_position("unavailable", detail="fixture")
+                diagnostics.handle({"type": "script-identity", "game": adapter.GAME_ID, "pageId": 2,
+                                    "script_identity_status": "qualified", "script_identity": continuation})
+                self.assertEqual(translated.get(timeout=2)["source"], continuation)
+                diagnostics.clear("native-close")
+                display(diagnostics, 3, script_identity=first)
+                self.assertEqual(translated.get(timeout=2)["source"], first)
+
+        with (
+            patch.object(overlay_backend.sys, "stdout", protocol),
+            patch.object(overlay_backend.sys, "stderr", io.StringIO()),
+            patch.object(overlay_backend, "Thread"),
+            patch.object(overlay_backend, "run_capture", side_effect=capture),
+            patch.object(overlay_backend, "open_official_english", return_value=provider) as open_provider,
+        ):
+            overlay_backend.run_overlay_backend(Mock(), logging=True, official_index="index")
+
+        open_provider.assert_called_once_with(image, "index")
+        self.assertEqual([call.args[0] for call in provider.call_args_list], [first, continuation, first])
+        self.assertEqual([row["type"] for row in map(json.loads, protocol.getvalue().splitlines())
+                          if row["type"].startswith("session")], ["session-start", "session-end"])
+
     def test_lookup_mode_sends_original_text_only_with_a_bound_sample(self):
         protocol, terminal = io.StringIO(), io.StringIO()
         text = "𠮷文\n次"
 
         def capture(frida, adapter, *, source, overlay, stop):
-            with overlay(123) as diagnostics:
+            with overlay(123, None) as diagnostics:
                 for page, bound in enumerate((False, True), start=1):
                     diagnostics.handle({"type": "dialogue", "game": adapter.GAME_ID,
                                         "text": text, "pageId": page})
@@ -40,7 +93,7 @@ class OverlayBackendTests(unittest.TestCase):
         protocol, terminal = io.StringIO(), io.StringIO()
 
         def capture(frida, adapter, *, source, overlay, stop):
-            with overlay(123) as diagnostics:
+            with overlay(123, None) as diagnostics:
                 diagnostics.handle({"type": "dialogue", "game": adapter.GAME_ID,
                                     "text": "試験", "pageId": 1})
                 print("試験")
@@ -48,7 +101,7 @@ class OverlayBackendTests(unittest.TestCase):
                                     "error": "unsupported control", "visits": 0,
                                     "dismissalBound": False})
                 diagnostics.clear("native-close")
-            with overlay(456) as diagnostics:
+            with overlay(456, None) as diagnostics:
                 diagnostics.handle({"type": "dialogue", "game": adapter.GAME_ID,
                                     "text": "𠮷文\n次", "pageId": 1})
                 voiced = {"type": "page-runs", "pageId": 1, "visits": 256, "dismissalBound": True,
@@ -110,7 +163,7 @@ class OverlayBackendTests(unittest.TestCase):
         protocol, terminal = io.StringIO(), io.StringIO()
 
         def capture(frida, adapter, *, source, overlay, stop):
-            with overlay(123) as diagnostics:
+            with overlay(123, None) as diagnostics:
                 diagnostics.handle({"type": "dialogue", "game": adapter.GAME_ID,
                                     "text": "𠮷#1P文", "pageId": 1, "capturedNs": "100"})
                 diagnostics.publish_position("unavailable", detail="fixture")
@@ -170,14 +223,14 @@ class OverlayBackendTests(unittest.TestCase):
         ):
             overlay_backend.run_overlay_backend(Mock(), logging=True, lookup=True)
 
-        self.assertEqual(json.loads(protocol.getvalue()), {"type": "lookup-capture-stopped"})
+        self.assertEqual(json.loads(protocol.getvalue()), {"type": "overlay-capture-stopped"})
 
     def test_logging_frames_route_terminal_dialogue_and_qualify_failure_text(self):
         protocol, terminal = io.StringIO(), io.StringIO()
         first, second = "𠮷文\n次\n", "別の台詞"
 
         def capture(frida, adapter, *, source, overlay, stop):
-            with overlay(123) as diagnostics:
+            with overlay(123, None) as diagnostics:
                 diagnostics.handle({"type": "dialogue", "game": adapter.GAME_ID,
                                     "text": first, "pageId": 1})
                 print(first, end="\n\n", flush=True)

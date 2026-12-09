@@ -251,6 +251,18 @@ npm.cmd --prefix overlay start -- --full-client --gameplay --yomitan --ocr --spe
 
 In OBS, Display Capture can include the desktop overlay in the stream. Game Capture and Window Capture targeting CS3 alone capture the game source separately from Shizuru's desktop window. Use local preview to check what your scene includes. [OBS Display Capture](https://obsproject.com/kb/display-capture-sources) · [Game Capture](https://obsproject.com/kb/game-capture-source) · [Window Capture](https://obsproject.com/kb/window-capture-sources)
 
+### Official English subtitles
+
+Use the qualified Japanese Steam build and its original installed English script resources. Prepare the local correspondence index once using the #20 setup. The overlay uses the running game's installation and defaults to `.local/cs3-localization.json.gz`. The decoder bridge is needed during index preparation only. [Index preparation and supported resources](docs/specifications/cs3-local-official-english.md#prepare-and-check-an-installation)
+
+```powershell
+npm.cmd --prefix overlay start -- --full-client --gameplay --yomitan --ocr --official-english
+```
+
+Open fresh dialogue in framed 1280 × 720 or borderless 1920 × 1080. The current official English page appears near the top center when the installed source and page match. Authored line breaks are preserved and long lines wrap. Hold **Shift** as usual to look up Japanese with Yomitan. Use `--subtitle-position bottom` to move subtitles near the bottom or `--official-index <path>` to use another prepared index. Omit `--official-english` for a session without subtitles. Yomitan and OCR flags are optional.
+
+The subtitle clears on advance or observed native textbox close/reset. Start a fresh page after returning focus or changing display mode. When identity, correspondence, the index or installed resources are unavailable, the subtitle area stays clear and Japanese capture and lookup continue. Conservative and inferred correspondence and the English source span are available with `--log`. Printable markup outside the recognized display rules can appear literally. [Source, lifecycle and presentation limits](docs/specifications/cs3-local-official-english.md#live-overlay)
+
 ### Automatic overlay diagnostic logs
 
 ```powershell

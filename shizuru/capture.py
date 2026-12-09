@@ -110,7 +110,7 @@ def capture_session(frida, device, process, adapter, source, diagnostics=None, *
                     specimen_factory=None):
     path = image_path(process, adapter)
     verify_image(path, adapter)
-    with (nullcontext(diagnostics) if overlay is None else overlay(process.pid)) as diagnostic:
+    with (nullcontext(diagnostics) if overlay is None else overlay(process.pid, path)) as diagnostic:
         recorder = specimen_factory(diagnostic.session_id, process.pid, source) if specimen_factory else None
         if recorder is not None:
             diagnostic.specimens = recorder

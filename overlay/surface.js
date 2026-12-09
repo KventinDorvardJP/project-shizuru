@@ -1,10 +1,28 @@
 const canvas = document.querySelector('canvas');
 const context = canvas.getContext('2d');
+const officialSubtitle = document.getElementById('official-subtitle');
 let pendingScene;
+
+function subtitleText(text) {
+  // This is a display projection. Keep the provider's resource text intact.
+  // A leading expression/motion/balloon group can adjoin the first English word.
+  return text.replace(/#[0-9]+R[^#\n]+#/gu, '')
+    .replace(/^#E(?:_[0-9]+|\[(?:[0-9]+|[AI])\])#M_(?:[0-9]+|A)#B_[0-9]+/gmu, '')
+    .replace(/#(?:E\[(?:[0-9]+|[AI])\]|B\[[0-9]+\]|0T#2F|(?:[EMB]_[0-9]+|M_A|k|[0-9]*[KU])(?![A-Za-z0-9_]))/gu, '')
+    .replace(/^#3K(?=[A-Z])|^#4S(?![A-Za-z0-9_[\]])|(?<=\S)#(?:18|1000)W(?![A-Za-z0-9_[\]])/gmu, '');
+}
+
+function drawSubtitle(subtitle, status) {
+  const text = subtitle ? subtitleText(subtitle.text) : '';
+  officialSubtitle.hidden = !text.trim();
+  officialSubtitle.dataset.position = subtitle?.position ?? 'top';
+  officialSubtitle.toggleAttribute('data-status', Boolean(status));
+  if (officialSubtitle.textContent !== text) officialSubtitle.textContent = text;
+}
 
 function drawScene() {
   if (!pendingScene || innerWidth !== pendingScene.width || innerHeight !== pendingScene.height) return;
-  const { token, width, height, boundaries, indices, cells, status, selection, notice } = pendingScene;
+  const { token, width, height, boundaries, indices, cells, status, selection, notice, subtitle } = pendingScene;
   pendingScene = null;
   if (canvas.width !== width) canvas.width = width;
   if (canvas.height !== height) canvas.height = height;
@@ -56,6 +74,7 @@ function drawScene() {
     context.strokeStyle = '#fff0a1';
     context.strokeRect(x, y, width, height);
   }
+  drawSubtitle(subtitle, status);
   setLookupSelection(selection);
   // Tag this bitmap so paint events from older scenes cannot present stale cells.
   const marker = context.createImageData(1, 1);
@@ -67,5 +86,10 @@ window.addEventListener('resize', drawScene);
 window.shizuru.dismissLookup(() => { pendingScene = null; });
 window.shizuru.onScene(scene => {
   pendingScene = scene;
+  if (!scene) {
+    drawSubtitle(null, null);
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    return;
+  }
   drawScene();
 });

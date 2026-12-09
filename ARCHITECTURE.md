@@ -378,13 +378,13 @@ A translation provider may be responsible for:
 
 Reusable matching functionality may be shared between providers where actual requirements justify it.
 
-The exact provider interface and translation-result representation remain undecided.
+Issue #21 implements a background page-request worker for one configured output. It binds results to the active attachment and occurrence and leaves source verification and matching with the provider. The first output is `official-en`. Future providers can supply a fallback within that output or serve a separately selected output. [Overlay contract](docs/specifications/cs3-local-official-english.md#live-overlay)
 
 A universal localization database format is not an initial requirement.
 
 ### 9.3. Cold Steel III local official provider
 
-Status: Owner-approved direction; implementation and production qualification pending
+Status: Owner-approved direction. Local index and reader accepted in #20. Live integration implemented in #21.
 
 Use a build-qualified, metadata-only correspondence index over original installed Japanese and English resources. English resources are read-only: do not execute the English VM or persist an extracted dialogue corpus. Resolve only the requested English page.
 
@@ -392,7 +392,7 @@ Lookup is independent by qualified resource identity, Japanese instruction PC an
 
 Occurrence state is still required to reject stale results and enforce lifecycle safety. It is not a sequential correspondence reader. Do not enable the experimental bracketed-gap policy by default.
 
-The #17 census and specimen results are research candidate coverage, not a guarantee of accuracy or production readiness. Loaded-resource provenance, reader licensing, unsupported controls, true pagination differences and live reliability remain to be qualified. See [owner acceptance of #17](https://github.com/KventinDorvardJP/project-shizuru/issues/17#issuecomment-7550447415) and the [research report](docs/investigations/cs3-correspondence/README.md).
+The candidate counts describe the qualified corpus. The production path uses #19's full loaded-resource checks and #20's license-compatible index preparation. Unsupported controls, variable pagination and broader live reliability limit coverage. [Owner approval](https://github.com/KventinDorvardJP/project-shizuru/issues/17#issuecomment-7550447415) · [Production reader evidence](docs/investigations/cs3-correspondence/production.md) · [Live overlay contract](docs/specifications/cs3-local-official-english.md#live-overlay)
 
 ### 9.4. TITDB fallback
 

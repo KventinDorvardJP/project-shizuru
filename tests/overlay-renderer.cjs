@@ -7,6 +7,7 @@ if (process.versions.electron) {
   const { configureSurface, createSurface } = require(join(overlay, 'surface.cjs'));
   const fail = error => { console.error(error); app.exit(1); };
   process.on('uncaughtException', fail);
+    process.on('unhandledRejection', fail);
   configureSurface();
   app.setPath('userData', process.argv[2]);
   const timeout = setTimeout(() => fail(new Error('Timed out waiting for 1× offscreen frames.')), 10000);
@@ -20,7 +21,18 @@ if (process.versions.electron) {
       [lookupBefore.textContent, lookupTarget.textContent];
     `);
     assert.deepEqual(projected, ['𠮷', '文次']);
+    assert.equal(await contents.executeJavaScript(String.raw`
+      subtitleText('#E[5]#M_A#B_0Official rewrite#18W.\n#4S Second #99Z, #keep, #4Slight and #M_90test.<em>')
+    `), 'Official rewrite.\n Second #99Z, #keep, #4Slight and #M_90test.<em>');
+    assert.equal(await contents.executeJavaScript(
+      "subtitleText('#E_0#M_0#B[7]Third...#K#0T#2Fcontinue. #B[?]')"), 'Third...continue. #B[?]');
+    assert.equal(await contents.executeJavaScript(String.raw`
+      subtitleText('#3KFirst\n#E[A]#M_4#B_0Second\n#3Knight #E[Q]')
+    `), 'First\nSecond\n#3Knight #E[Q]');
     const tokens = [0xF18943, 0x353807, 0xE70735];
+    const wrapped = 'The official text can wrap while preserving the authored line break. '.repeat(3);
+    const subtitles = [{ text: '#E_0#M_0#B[7]Official English.\n<Literal text>', position: 'top' },
+      { text: wrapped + '\nSecond authored line.', position: 'bottom' }, null];
     let scene = 0;
     const send = () => {
       const width = scene === 1 ? 1920 : 1280;
@@ -33,12 +45,13 @@ if (process.versions.electron) {
           'Native visibility unverified', 'Backend detail repeated lines'],
         cells: scene === 0 ? [{ index: 0, x: 80, y: 80, width: 20, height: 20 }] : [],
         notice: scene === 1 ? { expires: 2500 } : null,
+        subtitle: subtitles[scene],
         selection: scene !== 2 ? { id: scene + 1, text: '𠮷文\n次',
           box: { index: 3, x: scene === 1 ? 1870 : 120, y: scene === 1 ? 1030 : 120,
             width: 20, height: 20 } } : null,
       });
     };
-    contents.on('paint', (_event, _dirty, image) => {
+    contents.on('paint', async (_event, _dirty, image) => {
       const marker = image.crop({ x: 0, y: 0, width: 1, height: 1 }).toBitmap({ scaleFactor: 1 });
       if (marker.length !== 4 || marker.readUInt32LE(0) !== 0xFF000000 + tokens[scene]) return;
       const { width, height } = image.getSize(1);
@@ -52,18 +65,39 @@ if (process.versions.electron) {
       assert.equal(Boolean(pixel(80, 90)), scene === 0);
       assert.equal(Boolean(pixel(120, 130)), scene === 0);
       assert.equal(Boolean(pixel(10, 709)), scene === 2);
+      assert.equal(Boolean(pixel(640, 45)), scene === 0);
       if (scene === 1) {
         assert.ok(pixel(1870, 1040));
         assert.ok(pixel(1900, 20));
         assert.equal(pixel(1880, 1040), 0);
+        assert.ok(pixel(960, 1010));
       }
       contents.stopPainting();
+      const panel = await contents.executeJavaScript(`
+        ({
+          text: officialSubtitle.textContent, hidden: officialSubtitle.hidden,
+          height: officialSubtitle.offsetHeight, handlesInput: getComputedStyle(officialSubtitle).pointerEvents !== 'none',
+          scans: !officialSubtitle.hasAttribute('data-gsm-yomitan-scan-disable'),
+          childCount: officialSubtitle.childElementCount, lookup: lookupTarget.textContent
+        })
+      `);
+      assert.equal(panel.hidden, scene === 2);
+      assert.equal(panel.handlesInput, false);
+      assert.equal(panel.scans, false);
+      assert.equal(panel.childCount, 0);
+      assert.equal(panel.lookup, scene === 2 ? '' : '次');
+      if (scene === 0) assert.equal(panel.text, 'Official English.\n<Literal text>');
+      if (scene === 1) {
+        assert.equal(panel.text, subtitles[1].text);
+        assert.ok(panel.height > 120);
+      }
+      if (scene === 2) assert.equal(panel.text, '');
       scene++;
       if (scene < tokens.length) {
         setImmediate(send);
       } else {
         clearTimeout(timeout);
-        console.log('Electron rendered 1× 720p → 1080p → 720p scenes, including the edge selection and notice.');
+        console.log('Electron rendered 1× 720p → 1080p → 720p scenes with wrapping, subtitle retirement and lookup.');
         app.exit(0);
       }
     });

@@ -25,6 +25,7 @@ const state = new OverlayState({
   indices: Boolean(values.indices),
   status: !values.gameplay && !values['no-status'],
   ...(values.yomitan ? { lookup: true } : {}),
+  ...(values['official-english'] ? { subtitlePosition: values['subtitle-position'] ?? 'top' } : {}),
 });
 const lookup = new LookupState();
 const profile = join(root, '.local', 'overlay-electron');
@@ -146,6 +147,7 @@ function update() {
   }
   if (!next) {
     surface.webContents.stopPainting();
+    surface.webContents.send('scene', null);
     scene = null;
     return;
   }
@@ -249,7 +251,7 @@ async function stop(code) {
       finished = true;
       clearTimeout(deadline);
       child.removeListener(event, finish);
-      child.removeListener('lookup-capture-stopped', finishAcknowledged);
+      child.removeListener('overlay-capture-stopped', finishAcknowledged);
       child.removeListener('exit', finishAcknowledged);
       child.stdout.destroy();
       child.stderr?.destroy();
@@ -257,7 +259,7 @@ async function stop(code) {
       done();
     };
     const finishAcknowledged = () => {
-      if (child.lookupCaptureStopped && child.exitCode === 0) setImmediate(finish);
+      if (child.captureStopped && child.exitCode === 0) setImmediate(finish);
     };
     const deadline = setTimeout(() => {
       if (log) overlayMessage('Timed out draining an overlay child. Its final output may be incomplete.');
@@ -266,8 +268,8 @@ async function stop(code) {
       finish();
     }, 5000);
     child.once(event, finish);
-    if (log && child === backendChild && state.options.lookup) {
-      child.once('lookup-capture-stopped', finishAcknowledged);
+    if (log && child === backendChild && (state.options.lookup || state.options.subtitlePosition)) {
+      child.once('overlay-capture-stopped', finishAcknowledged);
       child.once('exit', finishAcknowledged);
       finishAcknowledged();
     }
@@ -379,12 +381,29 @@ async function start() {
   }
   if (log) parameters.push('--overlay-log');
   if (runtime) parameters.push('--overlay-lookup');
+  if (state.options.subtitlePosition) {
+    parameters.push('--overlay-official-index',
+      resolve(root, values['official-index'] ?? '.local/cs3-localization.json.gz'));
+  }
   backendChild = spawnChild(python, parameters, 'Capture backend', 'backend');
   sendViewport();
   readEvents(backendChild, event => {
-    if (runtime && event.type === 'lookup-capture-stopped') {
-      backendChild.lookupCaptureStopped = true;
-      backendChild.emit('lookup-capture-stopped');
+    if (event.type === 'overlay-capture-stopped') {
+      backendChild.captureStopped = true;
+      backendChild.emit('overlay-capture-stopped');
+      return;
+    }
+    if (event.type === 'translation-provider' || event.type === 'translation-page') {
+      if (stopping || event.session_id !== state.session?.session_id) return;
+      const { type, text, ...metadata } = event;
+      log?.record(type, metadata);
+      if (type === 'translation-provider') {
+        overlayMessage(event.state === 'ready' ? 'Local official English is ready.'
+          : `Local official English unavailable (${event.reason}).`, event.state === 'ready');
+      } else {
+        state.backend(event);
+        update();
+      }
       return;
     }
     if (event.type === 'position-shadow') {

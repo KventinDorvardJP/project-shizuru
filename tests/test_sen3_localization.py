@@ -13,6 +13,8 @@ from shizuru.sen3_correspondence import Comparison
 from shizuru.sen3_localization_pages import Unsupported, selected_page
 from shizuru.sen3_localization_prepare import SenScriptsDecoder, _compare, _page_rows, _write_index
 from shizuru.sen3_script import Script
+from shizuru.sen3_translation import open_official_english
+from shizuru.translation import ProviderUnavailable
 from collections import Counter
 
 
@@ -117,6 +119,17 @@ class ReaderTests(unittest.TestCase):
         ):
             with self.subTest(fields=fields):
                 self.assertEqual(self.lookup(**fields), local.UnavailablePage(reason))
+
+    def test_provider_preserves_current_page_and_provenance(self):
+        lookup = open_official_english(self.image, self.index)
+        first = lookup(self.identity)
+        continuation = lookup(self.identity | {"page_start": 18, "page_end": 34})
+        self.assertEqual((first["state"], first["text"], first["method"]), ("available", "Official rewrite", "inferred"))
+        self.assertEqual((continuation["text"], continuation["source"]["page_start"]), ("Only the second page", 18))
+        self.assertEqual(lookup(self.identity | {"page_end": 34}), {"state": "unavailable", "reason": "page-unmapped"})
+        self.index.unlink()
+        with self.assertRaisesRegex(ProviderUnavailable, "index-missing"):
+            open_official_english(self.image, self.index)
 
     def test_cached_pair_detects_file_change_and_removal(self):
         reader = local.OfficialEnglishReader(self.game, self.index)

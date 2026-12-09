@@ -21,6 +21,9 @@ function parseOptions(args) {
       yomitan: { type: 'boolean' },
       'yomitan-settings': { type: 'boolean' },
       'import-dictionary': { type: 'string' },
+      'official-english': { type: 'boolean' },
+      'official-index': { type: 'string' },
+      'subtitle-position': { type: 'string' },
       log: { type: 'boolean' },
     },
   });
@@ -32,6 +35,16 @@ function parseOptions(args) {
   }
   if (values['import-dictionary'] !== undefined && !values['yomitan-settings']) {
     throw new Error('--import-dictionary requires --yomitan-settings.');
+  }
+  if (values['official-english'] && (!values['full-client'] || values['yomitan-settings'])) {
+    throw new Error('Use --official-english with --full-client, separately from Yomitan settings.');
+  }
+  if (!values['official-english'] &&
+      (values['official-index'] !== undefined || values['subtitle-position'] !== undefined)) {
+    throw new Error('--official-index and --subtitle-position require --official-english.');
+  }
+  if (values['subtitle-position'] !== undefined && !['top', 'bottom'].includes(values['subtitle-position'])) {
+    throw new Error('Use --subtitle-position top or bottom.');
   }
   if (values['hybrid-ocr']) values.ocr = true;
   if (values.ocr && (!values['full-client'] || !(values.yomitan || values.specimens) || values['yomitan-settings'])) {

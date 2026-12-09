@@ -5,6 +5,7 @@ const { existsSync } = require('node:fs');
 const { join } = require('node:path');
 const { createInterface } = require('node:readline');
 const { test } = require('node:test');
+const { parseOptions } = require('../overlay/options.cjs');
 const { OverlayState, projectCell, viewportStatus } = require('../overlay/state.cjs');
 
 const cell = { char_index: 13, left: 569, top: 75, right: 601.375, bottom: 117 };
@@ -28,6 +29,87 @@ function sampled(state, pageId = 1, opened = '101') {
   event(state, pageId, { state: 'pending', received_ns: opened });
   event(state, pageId, { state: 'sampled', dismissal_bound: true, cells: [cell] });
 }
+
+function official(state, pageId, fields) {
+  state.backend({ type: 'translation-page', output: 'official-en', state: 'available',
+    session_id: 'a', page_id: pageId, text: 'Official opening', method: 'conservative', ...fields });
+}
+
+test('official subtitles are opt-in with an optional index and top or bottom placement', () => {
+  assert.equal(parseOptions(['--full-client'])['official-english'], undefined);
+  const options = parseOptions(['--full-client', '--official-english', '--official-index', 'my index',
+    '--subtitle-position', 'bottom']);
+  assert.equal(options['official-english'], true);
+  assert.equal(options['official-index'], 'my index');
+  assert.equal(options['subtitle-position'], 'bottom');
+  assert.throws(() => parseOptions(['--official-english']), /full-client/);
+  assert.throws(() => parseOptions(['--full-client', '--subtitle-position', 'bottom']), /requires|require/);
+  assert.throws(() => parseOptions(['--full-client', '--official-english', '--subtitle-position', 'side']), /top or bottom/);
+  const disabled = started({ gameplay: true, status: false, boundaries: false });
+  event(disabled, 1, { state: 'pending', received_ns: '101' });
+  official(disabled, 1);
+  assert.equal(disabled.scene(), null);
+});
+
+test('late official results coexist with Yomitan and are independent of position revisions', () => {
+  const state = started({ gameplay: true, status: false, boundaries: false, lookup: true, subtitlePosition: 'top' });
+  event(state, 1, { state: 'pending', received_ns: '101' });
+  official(state, 1, { state: 'unavailable', text: undefined });
+  assert.equal(state.scene(), null);
+  official(state, 1);
+  const subtitleOnly = state.scene(null, 100);
+  assert.deepEqual(subtitleOnly.subtitle, { text: 'Official opening', position: 'top' });
+  assert.equal(state.official.method, 'conservative');
+  event(state, 1, { state: 'sampled', position_source: 'ocr', viewport_epoch: 3, position_revision: 1,
+    dismissal_bound: true, lookup_text: '文'.repeat(14), cells: [cell] });
+  assert.equal(state.scene(null, 100).key, subtitleOnly.key);
+  const lookup = state.lookupPage();
+  assert.equal(lookup.text, '文'.repeat(14));
+  const selection = { id: 77, text: lookup.text, box: lookup.cells[0] };
+  assert.equal(state.scene(selection, 100).selection, selection);
+  assert.deepEqual(state.scene(selection, 100).subtitle, subtitleOnly.subtitle);
+  event(state, 1, { state: 'sampled', position_revision: 2, dismissal_bound: true, cells: [] });
+  assert.equal(state.lookupPage(), null);
+  assert.deepEqual(state.scene(null, 100).subtitle, subtitleOnly.subtitle);
+  state.viewport({ ...layout, X: 140 });
+  assert.equal(state.scene().key, subtitleOnly.key);
+  state.viewport({ ...layout, epoch: 4, epoch_ns: '102', State: 'background' });
+  assert.equal(state.scene(), null);
+  state.viewport({ ...layout, epoch: 5, epoch_ns: '103' });
+  assert.equal(state.scene(), null);
+});
+
+test('advance, close, reset and attachment retirement reject late subtitles', () => {
+  const state = started({ gameplay: true, status: false, boundaries: false, subtitlePosition: 'bottom' });
+  event(state, 1, { state: 'pending', received_ns: '101' });
+  official(state, 1);
+  const first = state.scene();
+  event(state, 2, { state: 'pending', received_ns: '102' });
+  official(state, 1);
+  official(state, 3);
+  assert.equal(state.scene(), null);
+  official(state, 2, { text: 'Official continuation', method: 'inferred' });
+  official(state, 1, { state: 'unavailable' });
+  assert.equal(state.scene().subtitle.text, 'Official continuation');
+  event(state, 2, { state: 'invalidated', reason: 'native-close' });
+  official(state, 2);
+  assert.equal(state.scene(), null);
+  event(state, 3, { state: 'pending', received_ns: '103' });
+  official(state, 3);
+  assert.notEqual(state.scene().key, first.key);
+  event(state, 3, { state: 'invalidated', reason: 'native-reset' });
+  assert.equal(state.scene(), null);
+  state.backend({ type: 'session-end', session_id: 'a' });
+  state.backend({ type: 'session-start', session_id: 'b', pid: layout.pid });
+  state.viewport({ ...layout, revision: state.revision });
+  event(state, 1, { session_id: 'b', state: 'pending', received_ns: '104' });
+  official(state, 1);
+  assert.equal(state.scene(), null);
+  official(state, 1, { session_id: 'b' });
+  assert.equal(state.scene().subtitle.position, 'bottom');
+  state.end();
+  assert.equal(state.scene(), null);
+});
 
 test('physical 720p and 1080p mapping retains fractional widths, with desktop origin applied once', () => {
   const projected = projectCell(cell, layout);

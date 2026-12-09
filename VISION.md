@@ -175,7 +175,7 @@ The application architecture should accommodate this possibility without making 
 
 ### 6.5. Translation priorities
 
-For CS3, prioritize local-first official retrieval with a TITDB fallback through reusable provider infrastructure. Optional independent machine translation and subtitle presentation are later, separately scoped work.
+For CS3, prioritize local-first official retrieval with a TITDB fallback through reusable provider infrastructure. The initial local workflow includes opt-in subtitles. Optional independent machine translation remains separately scoped work. [CS3 subtitle setup](README.md#official-english-subtitles)
 
 Additional providers and localization databases may be developed independently as needed.
 

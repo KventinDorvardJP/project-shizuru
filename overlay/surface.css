@@ -1,5 +1,25 @@
 body { margin: 0; overflow: hidden; background: transparent; }
 canvas { display: block; }
+#official-subtitle {
+  position: absolute;
+  left: 50%;
+  top: 5.5%;
+  transform: translateX(-50%);
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(76vw, 62ch);
+  padding: .42em .8em .5em;
+  border-radius: .38em;
+  background: rgba(12, 15, 21, .88);
+  color: #fff;
+  font: 500 clamp(20px, 1.55vw, 30px)/1.28 "Segoe UI", sans-serif;
+  text-align: center;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+#official-subtitle[data-position="bottom"] { top: auto; bottom: 5.5%; }
+#official-subtitle[data-position="bottom"][data-status] { bottom: max(5.5%, 100px); }
 #lookup-line {
   position: absolute;
   color: transparent;

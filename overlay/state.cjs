@@ -52,12 +52,13 @@ class OverlayState {
     this.session = null;
     this.view = null;
     this.page = null;
+    this.official = null;
     this.notice = null;
     this.positionRevision = 0;
   }
 
   end() {
-    this.session = this.view = this.page = this.notice = null;
+    this.session = this.view = this.page = this.notice = this.official = null;
     this.positionRevision = 0;
     this.revision++;
   }
@@ -78,16 +79,25 @@ class OverlayState {
       this.nativeFailure(event, now);
       return;
     }
+    if (event.type === 'translation-page') {
+      if (this.options.subtitlePosition && event.output === 'official-en' &&
+          this.page && this.page.state !== 'invalidated' && event.page_id === this.page.page_id) {
+        this.official = event;
+      }
+      return;
+    }
     if (event.type !== 'active-page' || !Number.isSafeInteger(event.page_id) || event.page_id <= 0) return;
     if (event.state === 'pending') {
       if (this.page && event.page_id <= this.page.page_id) return;
       const openedNs = event.captured_ns === null ? null : BigInt(event.captured_ns ?? event.received_ns);
       this.page = { ...event, openedNs };
+      this.official = null;
       this.notice = null;
       this.positionRevision = 0;
     } else if (event.page_id === this.page?.page_id && this.page.state !== 'invalidated') {
       if (event.state === 'invalidated') {
         this.page = { ...event, openedNs: this.page.openedNs };
+        this.official = null;
         this.notice = null;
         return;
       }
@@ -122,11 +132,18 @@ class OverlayState {
         (!this.view || view.epoch >= this.view.epoch)) this.view = view;
   }
 
-  presentation() {
+  pagePresentation() {
     const { view, page, options } = this;
     const viewport = viewportStatus(view, options.fullClient);
     if (!admittedViewport(viewport)) return viewport;
     if (page && (page.openedNs === null || page.openedNs <= BigInt(view.epoch_ns))) return 'waiting for a fresh page';
+    return null;
+  }
+
+  presentation() {
+    const suppression = this.pagePresentation();
+    if (suppression) return suppression;
+    const { page, view } = this;
     if (page?.viewport_epoch !== undefined && page.viewport_epoch !== view.epoch) {
       return 'waiting for a current position result';
     }
@@ -167,8 +184,12 @@ class OverlayState {
     if (suppression) selection = null;
     const notice = !suppression && this.notice?.epoch === view.epoch && now < this.notice.expires
       ? this.notice : null;
-    if (!options.status && !cells.length && !selection && !notice) return null;
+    const subtitle = options.subtitlePosition && this.official?.state === 'available' &&
+      typeof this.official.text === 'string' && this.official.text.trim() && !this.pagePresentation()
+      ? { text: this.official.text, position: options.subtitlePosition } : null;
+    if (!options.status && !cells.length && !selection && !notice && !subtitle) return null;
     const sceneIdentity = [this.revision, view.epoch, selection?.id, notice?.expires];
+    if (subtitle) sceneIdentity.push([page.page_id, subtitle.position, subtitle.text]);
     if (!options.gameplay) sceneIdentity.push(page?.page_id, this.positionRevision, outcome, binding, detail,
       page?.visits, suppression);
     return {
@@ -181,6 +202,7 @@ class OverlayState {
       cells,
       selection,
       notice,
+      subtitle,
       status: options.status ? [
         `Session ${session.session_id}   Page ${page?.page_id ?? '—'}`,
         `Backend ${outcome}${page?.position_source === 'ocr' ? ' (OCR)' : ''}   Cells ${page?.cells?.length ?? 0}   Visits ${page?.visits ?? '—'}   Dismissal ${binding}`,

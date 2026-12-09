@@ -4,17 +4,21 @@ import json
 import os
 import sys
 from contextlib import contextmanager, redirect_stdout
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 from time import perf_counter_ns
 
 from . import sen3
 from .capture import run_capture, status
 from .sen3_active import ActivePageDiagnostics, positioning_source
+from .sen3_translation import open_official_english
+from .translation import PageTranslations
 
 
-def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, specimens=None, ocr=False, hybrid_ocr=False):
+def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, specimens=None, ocr=False,
+                        hybrid_ocr=False, official_index=None):
     stop = Event()
     protocol = sys.stdout
+    protocol_lock = Lock()
     collector_options = {}
     viewport = None
     if specimens is not None or ocr:
@@ -41,12 +45,17 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
             stop.set()
 
     def emit(event, *, final=False):
-        if stop.is_set() and not final:
-            return
-        try:
-            print(json.dumps(event, allow_nan=False), file=protocol, flush=True)
-        except BrokenPipeError:
-            stop.set()
+        with protocol_lock:
+            if stop.is_set() and not final:
+                return
+            try:
+                protocol.write(json.dumps(event, allow_nan=False) + "\n")
+                protocol.flush()
+            except BrokenPipeError:
+                stop.set()
+
+    translations = (PageTranslations(emit, output="official-en", provider="cs3-local")
+                    if official_index is not None else None)
 
     class DialogueOutput:
         def write(self, text):
@@ -57,7 +66,7 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
             pass  # Each protocol record is flushed by emit.
 
     @contextmanager
-    def session(pid):
+    def session(pid, image):
         def publish(event):
             if event["type"] == "position-ocr":
                 emit(event)
@@ -88,7 +97,15 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
                 event["terminal_diagnostic"] = terminal
                 if event["state"] == "unavailable":
                     event["text"] = text
+            observe_translation = translations is not None and (
+                event["type"] == "script-identity" or
+                (event["type"] == "active-page" and event["state"] == "pending"))
+            if translations is not None and event["type"] == "active-page" and event["state"] == "invalidated":
+                translations.retire(event["session_id"], event["page_id"])
             emit(event)
+            if observe_translation:
+                translations.page(event["session_id"], event["page_id"], event.get("script_identity"),
+                                  event.get("script_identity_status"))
             if not logging:
                 status(terminal)
 
@@ -101,17 +118,25 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
         if logging:
             identity.update(game=sen3.GAME_ID, executable=sen3.IMAGE_NAME, executable_sha256=sen3.IMAGE_SHA256)
         emit({"type": "session-start", **identity})
+        if translations is not None:
+            translations.attach(diagnostic.session_id, lambda: open_official_english(image, official_index))
         try:
             yield diagnostic
         finally:
+            if translations is not None:
+                translations.retire(diagnostic.session_id)
             emit({"type": "session-end", **identity})
 
     Thread(target=watch_parent, daemon=True).start()
-    with redirect_stdout(DialogueOutput() if logging else sys.stderr):
-        run_capture(frida, sen3, source=positioning_source(shadow=shadow, specimens=specimens is not None, ocr=ocr),
-                    overlay=session, stop=stop, **collector_options)
-    if lookup and stop.is_set():
+    try:
+        with redirect_stdout(DialogueOutput() if logging else sys.stderr):
+            run_capture(frida, sen3, source=positioning_source(shadow=shadow, specimens=specimens is not None, ocr=ocr),
+                        overlay=session, stop=stop, **collector_options)
+    finally:
+        if translations is not None:
+            translations.close()
+    if (lookup or official_index is not None) and stop.is_set():
         # On Windows a Frida descendant can keep the redirected handles open
         # after this process has detached and exited normally.
         sys.stderr.flush()
-        emit({"type": "lookup-capture-stopped"}, final=True)
+        emit({"type": "overlay-capture-stopped"}, final=True)

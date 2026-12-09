@@ -317,7 +317,7 @@ The owner-approved architecture and its qualification limits are recorded in [de
 
 Establish reusable official localization retrieval, beginning with a local-first Cold Steel III provider and TITDB fallback. Correct correspondence retrieves the official source/page for the current Japanese resource, instruction and displayed span. Reproduce official omissions, rewrites and mistranslations faithfully; semantic similarity is not a correspondence acceptance criterion. Optional independently generated machine translation of captured Japanese is a separate output that may be displayed at the same time.
 
-This phase follows reliable in-game Yomitan lookup in the Cold Steel III priority sequence. The research in #16/#17 establishes feasibility, not production readiness. Production implementation requires separate scoped assignments. Qualify with natural gameplay; do not require exhaustive offline coverage. Full translation presentation and persistent configuration remain Phase 6 work.
+This phase follows reliable in-game Yomitan lookup in the Cold Steel III priority sequence. The research in #16/#17 informed the qualified #19 identity and #20 reader. Issue #21 integrates the local reader and provides basic opt-in subtitles. Qualify with natural gameplay. Full translation presentation and persistent configuration remain Phase 6 work. [Subtitle setup](README.md#official-english-subtitles)
 
 ### Phase 5A — Shared translation infrastructure
 
