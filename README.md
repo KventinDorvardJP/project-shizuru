@@ -77,6 +77,8 @@ Start the Japanese Steam executable `ed8_3_PC_JP.exe` for app 991270, build 1666
 
 Press Ctrl+C to detach. Run the same command again to reattach to the running game. If the game exits normally while capture is running, Shizuru waits for a new instance. An unsupported executable, multiple Japanese instances or a failed hook check stops capture with a diagnostic.
 
+CS3 capture can attach a verified Japanese script file, instruction offset and page byte span to a displayed occurrence. Use `--native-positioning` to inspect this optional metadata. [CS3 execution identity contract](docs/specifications/cs3-script-identity.md)
+
 Text capture omits the verified leading `#E[I]` expression, line-leading `#4S` size command and inline `#18W` and `#1000W` waits. Japanese literals such as `㈱` and authored line breaks are preserved. Pages cleaned by these rules remain outside qualified presentation geometry. [Exact rules and fixture coverage](docs/investigations/cs3-control-family-coverage.md#verified-text-projection-checkpoint-c3)
 
 Run the host tests with the project Python and the decoder fixtures with Node.js:

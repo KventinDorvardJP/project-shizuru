@@ -299,8 +299,8 @@ Project Shizuru will have achieved its primary objectives when it can reliably:
 
 - Extract Japanese dialogue from supported games independently of Agent.
 - Provide direct in-game Yomitan dictionary lookup.
-- Retrieve accurate official English translations when compatible translation providers and localization databases are available.
-- Support TITDB as the translation provider for supported Kiseki games.
+- Retrieve the corresponding official English source and displayed page faithfully when compatible providers and resources are available.
+- Retrieve official CS3 localization from qualified installed resources, with TITDB as the fallback.
 - Accommodate additional translation providers without requiring redesign of the shared application.
 - Operate normally for games without translation providers.
 - Collect useful reading statistics automatically.

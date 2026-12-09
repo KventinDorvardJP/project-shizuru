@@ -17,8 +17,7 @@ def positioning_source(*, shadow=False, specimens=False, ocr=False):
         names += ("sen3_shadow.js",)
     if specimens:
         names += ("sen3_specimens.js",)
-    scripts = [sen3.SCRIPT.with_name(name) for name in names] + [sen3.SCRIPT]
-    source = "\n".join(script.read_text(encoding="utf-8") for script in scripts)
+    source = sen3.capture_source(*names)
     flags = ('const SHIZURU_NATIVE_SHADOW = true;\n' if shadow else '') + ('const SHIZURU_OCR = true;\n' if ocr else '')
     return '"use strict";\n' + flags + source if flags else source
 
@@ -49,6 +48,7 @@ class ActivePageDiagnostics:
         self.specimens = None
         self.ocr = None
         self.projection = None
+        self.script_identity = None
 
     def for_specimen_drain(self):
         diagnostics = copy(self)
@@ -117,6 +117,7 @@ class ActivePageDiagnostics:
 
     def clear(self, reason=None, retired_ns=None):
         if self.page_id is not None:
+            self.script_identity = None
             if self.ocr is not None:
                 self.ocr.retire(retired_ns or perf_counter_ns())
             self.publish_shadow({"outcome": "interrupted", "reason": reason or "occurrence-retired"})
@@ -144,13 +145,20 @@ class ActivePageDiagnostics:
                 if self.ocr is not None:
                     self.projection = lookup_projection(text)
                     self.ocr.reset(timing.get("captured_ns"))
-                self.publish("pending", **timing)
+                self.script_identity = payload.get("script_identity")
+                identity = {key: payload[key] for key in ("script_identity", "script_identity_status") if key in payload}
+                self.publish("pending", **timing, **identity)
             return
         if page_id != self.page_id:
             return
         if kind == "page-invalidated":
             stamp = payload.get("retiredNs")
             self.clear(payload.get("reason"), int(stamp) if isinstance(stamp, str) and stamp.isascii() and stamp.isdigit() else None)
+        elif (kind == "script-identity" and payload.get("game") == sen3.GAME_ID
+              and "script_identity_status" in payload):
+            self.script_identity = payload.get("script_identity")
+            identity = {key: payload[key] for key in ("script_identity", "script_identity_status") if key in payload}
+            self.publish(payload.get("script_identity_status"), event_type="script-identity", **identity)
         elif kind == "page-lookup-bound" and self.ocr is not None:
             stamp = payload.get("boundNs")
             if isinstance(stamp, str) and stamp.isascii() and stamp.isdigit() and self.ocr.capture_ns:

@@ -41,7 +41,7 @@ def verify_image(path, adapter):
 
 
 def receive(events, game_id, diagnostics=None, detached=None, *, stop=None, specimen_message=None,
-            specimen_diagnostics=None):
+            specimen_diagnostics=None, qualify_dialogue=None):
     deadline = monotonic() + 10
     ready = False
     while stop is None or not stop.is_set():
@@ -88,14 +88,18 @@ def receive(events, game_id, diagnostics=None, detached=None, *, stop=None, spec
         if specimen_diagnostics is not None and (ended or (stop is not None and stop.is_set())):
             specimen_diagnostics(payload)
             continue
-        if ready and diagnostics is not None and not ended:
+        live = ready and not ended and (stop is None or not stop.is_set())
+        if (live and qualify_dialogue is not None and payload.get("type") in ("dialogue", "script-identity")
+                and payload.get("game") == game_id):
+            payload = qualify_dialogue(payload)
+        if live and diagnostics is not None:
             diagnostics.handle(payload)
         if payload.get("type") == "ready" and not ready:
             ready = True
             status(f"{game_id}: ready. Open a fresh conversation. Ctrl+C detaches.")
         elif ready and payload.get("type") == "decode-error":
             status(f"{game_id}: skipped dialogue buffer: {payload.get('detail')}")
-        elif ready and payload.get("type") == "dialogue":
+        elif live and payload.get("type") == "dialogue":
             text = payload.get("text")
             if payload.get("game") == game_id and isinstance(text, str):
                 sys.stdout.write(f"{text}\n\n")
@@ -121,6 +125,7 @@ def attach(frida, device, process, path, adapter, source, diagnostics, stop, rec
     detach_reason = "host-detach"
     drain_diagnostics = None
     drain_packets = []
+    resources = adapter.script_resources(path) if hasattr(adapter, "script_resources") else None
 
     def on_detached(reason, crash):
         nonlocal detach_reason
@@ -201,7 +206,8 @@ def attach(frida, device, process, path, adapter, source, diagnostics, stop, rec
         script.load()
         receive(events, adapter.GAME_ID, diagnostics, detached, stop=stop,
                 specimen_message=specimen_message if recorder else None,
-                specimen_diagnostics=record_during_shutdown if recorder else None)
+                specimen_diagnostics=record_during_shutdown if recorder else None,
+                qualify_dialogue=resources.qualify if resources is not None else None)
     except frida.ProcessNotFoundError:
         status("Game exited during attachment.")
     except frida.InvalidOperationError as error:
@@ -242,7 +248,7 @@ def attach(frida, device, process, path, adapter, source, diagnostics, stop, rec
 def run_capture(frida, adapter, *, source=None, diagnostics_factory=None, overlay=None, stop=None,
                 specimen_factory=None):
     if source is None:
-        source = adapter.SCRIPT.read_text(encoding="utf-8")
+        source = adapter.capture_source() if hasattr(adapter, "capture_source") else adapter.SCRIPT.read_text(encoding="utf-8")
     device = frida.get_local_device()
     waiting = False
     def wait():

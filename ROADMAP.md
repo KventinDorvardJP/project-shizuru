@@ -19,7 +19,7 @@ The existence of a milestone in this document does not constitute authorization 
 
 ## 2. Current development priorities
 
-The immediate priority is usable in-game Yomitan lookup for Cold Steel III. Next plan local-first official localization retrieval with TITDB fallback, then a practical interface and statistics, and replacement of kiseki-texthooker for everyday use. External browser lookup in kiseki-texthooker works for the owner. Its current in-game lookup is unusable for the owner.
+The tested borderless Yomitan workflow supports normal Cold Steel III play. The current milestone is local-first official localization retrieval with TITDB fallback, starting with production script execution identity. A practical interface and statistics, then replacement of kiseki-texthooker for everyday use, follow. External browser lookup in kiseki-texthooker works for the owner. Its current in-game lookup is unusable for the owner.
 
 Rewrite Reader already meets the owner's current needs. Defer Rewrite+ and multi-game validation until Cold Steel III is useful for everyday play.
 
