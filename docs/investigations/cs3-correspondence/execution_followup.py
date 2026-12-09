@@ -1,29 +1,12 @@
 """Page policy and bounded execution replay for the Issue #17 follow-up."""
 
-from collections import Counter, defaultdict
+from collections import defaultdict
 from dataclasses import dataclass
 
 from alignment import PREFIX, read_pages
 from index import command
 from scripts import Unsupported
-
-
-def equal_count(jp, en):
-    if not jp or not en:
-        return "unreadable-pages"
-    if len(jp) != len(en):
-        return "page-count-differs"
-    if [p.voices for p in jp] != [p.voices for p in en]:
-        return "page-voice-conflict"
-    # A distinctive exact text projection can also contradict an ordinal. Ignore
-    # short fragments and punctuation. This uses already-decoded page projections.
-    jtext, etext = ([" ".join(p.text.split()) for p in side] for side in (jp, en))
-    jc, ec = Counter(jtext), Counter(etext)
-    en_at = {s: i for i, s in enumerate(etext)}
-    if any(len(s) >= 4 and any(c.isalnum() for c in s) and jc[s] == ec[s] == 1 and en_at[s] != i
-           for i, s in enumerate(jtext)):
-        return "exact-page-anchor-conflict"
-    return "equal-count"
+from shizuru.sen3_localization_pages import equal_count
 
 
 def spans(pages):

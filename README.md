@@ -90,6 +90,10 @@ node --test tests/sen3.test.cjs
 
 See [STATUS.md](STATUS.md) for validation coverage. The adapted adapter is distributed with its [MIT notice](licenses/agent-scripts-MIT.txt).
 
+### Local CS3 official English lookup
+
+Prepare a metadata-only index for the supported Steam installation, then use a qualified Japanese page identity to retrieve its official English page. The [setup and Python contract](docs/specifications/cs3-local-official-english.md) include the decoder build and a local diagnostic command.
+
 ### Automatic native positioning diagnostic
 
 Run this on the same supported Japanese build and start a fresh conversation after the ready message. At the 4/23 field exercise camp, fully reveal Jessica’s first textbox and hold it for about seven seconds. Advance to the second page, then repeat the conversation to see separate page IDs for the identical first page.
