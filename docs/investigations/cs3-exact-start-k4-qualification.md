@@ -25,4 +25,4 @@ node --test tests/*.test.cjs
 .venv/Scripts/python.exe -m unittest discover -s tests
 ```
 
-All 103 Node tests and 98 Python tests passed. The short owner check and any remaining live qualification are tracked on issue #28. The original archive, captures and logs stay private. [Live qualification](https://github.com/KventinDorvardJP/project-shizuru/issues/28)
+All 103 Node tests and 98 Python tests passed. In the subsequent live check at `67e7c0d`, session `ae9e5e86` p26 published 24 bound native cells and supplied native-attributed Yomitan results. The owner confirmed mouse and keyboard targeting and clearing on replacement, and accepted the bounded family. The original archive, captures and logs stay private. [Live qualification](https://github.com/KventinDorvardJP/project-shizuru/issues/28#issuecomment-7587762365) · [Owner acceptance](https://github.com/KventinDorvardJP/project-shizuru/issues/28#issuecomment-7588140710)

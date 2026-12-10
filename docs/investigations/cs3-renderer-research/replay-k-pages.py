@@ -4,8 +4,8 @@ import argparse
 from collections import Counter
 from pathlib import Path
 
-from shizuru.sen3_positioning import map_page
-from shizuru.sen3_specimen_replay import active_bytes, operands, read_specimen, source_candidates
+from body_correspondence import compare
+from shizuru.sen3_specimen_replay import read_specimen
 
 
 def prefix(record):
@@ -23,63 +23,6 @@ def prefix(record):
     if tag in (b"#3K", b"#4K") and source == tag + text.encode().replace(b"\n", b"\x01") + b"\x02":
         return tag.decode()
     return None
-
-
-def compare(record, invocation):
-    """Test one recorded invocation. Keep incomplete passes independent."""
-    if invocation["result"] != "terminal-body-draw":
-        return invocation["result"], ()
-    prepared = record["prepared"]
-    address = prepared["address"]
-    owners = [invocation.get(name) or {} for name in ("binding", "exit_owner")]
-    if (not invocation.get("exit") or invocation["mode"] != 3 or invocation["caller_rva"] != 0x3019C5
-            or invocation["effective_source"] != address or invocation["active_source"]["state"] != "matches-prepared"
-            or any(not o.get("typed") or not o.get("current") or o.get("effective") != address
-                   or o.get("object") != record.get("bound_object") for o in owners)):
-        return "entry-or-binding", ()
-    source = active_bytes(record, invocation)
-    if source != bytes.fromhex(prepared["hex"]):
-        return "source-mismatch", ()
-    wrappers = invocation["wrappers"]
-    draws = invocation["draws"]
-    if (invocation["errors"] or invocation["dropped"] or invocation["wrapper_visits"] != len(wrappers)
-            or invocation["draw_visits"] != len(draws) or any(type(d.get("native_callers")) is not bool for d in draws)):
-        return "incomplete-observation", ()
-    native = [d for d in draws if d["native_callers"]]
-    if not native or len(wrappers) != len(native):
-        return "unaccounted-route", ()
-    if (invocation.get("entry_command_flag") != 0 or invocation.get("exit_command_flag") != 0
-            or any(event.get("command_flag") != 0 for event in invocation["dispatch"])):
-        return "command-state", ()
-
-    runs = []
-    start = 3
-    for index, (wrapper, draw) in enumerate(zip(wrappers, native, strict=True)):
-        last = index == len(native) - 1
-        end_seq = invocation["exit"]["seq"] if last else wrappers[index + 1]["seq"]
-        route = draw.get("route") or {}
-        if (not wrapper["seq"] < draw["seq"] < end_seq or wrapper["return_rva"] != route.get("wrapper_return_rva")
-                or draw["buffer"] != "body" or route.get("flush_return_rva") != (0x301FC2 if last else 0x3021DF)
-                or draw.get("command_flag") != 0):
-            return "route-or-command-state", ()
-        metrics = operands(draw)
-        if metrics["state"] != "recomputed" or metrics["font_key_matches"] != metrics["glyphs"]:
-            return "glyph-operands", ()
-        scratch = bytes.fromhex(draw["scratch"]["hex"])
-        end = start + len(scratch)
-        span = source_candidates(source, scratch, route)["anchored_span"]
-        if span != [start, end] or source[end:end + 1] != (b"\x02" if last else b"\x01"):
-            return "row-span", ()
-        x, y = metrics["origin"]
-        runs.append(dict(text=scratch.decode(), x=x, y=y, height=metrics["height"], advances=metrics["advances"]))
-        start = end + 1
-    if start != len(source):
-        return "incomplete-source", ()
-    try:
-        cells = map_page(record["capture_text"], runs, measured_advances=True)
-    except ValueError:
-        return "layout-mismatch", ()
-    return "reconstructed", cells
 
 
 def main():
@@ -103,7 +46,7 @@ def main():
         outcomes = Counter()
         layouts = set()
         for invocation in record["invocations"]:
-            outcome, cells = compare(record, invocation)
+            outcome, cells = compare(record, invocation, 3)
             outcomes[outcome] += 1
             if cells:
                 layouts.add(cells)
