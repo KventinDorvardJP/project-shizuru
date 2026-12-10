@@ -19,7 +19,9 @@ The existence of a milestone in this document does not constitute authorization 
 
 ## 2. Current development priorities
 
-The tested borderless Yomitan workflow supports normal Cold Steel III play. The current milestone is local-first official localization retrieval with TITDB fallback, starting with production script execution identity. A practical interface and statistics, then replacement of kiseki-texthooker for everyday use, follow. External browser lookup in kiseki-texthooker works for the owner. Its current in-game lookup is unusable for the owner.
+The current Cold Steel III milestone is Native Mapping Coverage. Assess existing private specimens first to choose the next bounded family for accurate native Japanese character targets during dictionary lookup. Issue #27 covers offline assessment. Any extension, new collection or live qualification requires a separate assignment. [Owner’s milestone decision](https://github.com/KventinDorvardJP/project-shizuru/issues/26#issuecomment-7585701935) · [Issue #27](https://github.com/KventinDorvardJP/project-shizuru/issues/27)
+
+The tested borderless Yomitan workflow and indexed local official English support normal play. TITDB fallback and separately optional machine translation remain later provider work. A practical interface and statistics, then replacement of kiseki-texthooker for everyday use, follow. External browser lookup in kiseki-texthooker works for the owner. Its current in-game lookup is unusable for the owner.
 
 Rewrite Reader already meets the owner's current needs. Defer Rewrite+ and multi-game validation until Cold Steel III is useful for everyday play.
 
@@ -551,7 +553,7 @@ Phase numbers describe priorities. Schedule authorized tasks according to the ev
 
 - Phase 1 starts after the owner records the Phase 0 decisions and authorizes a prototype task. Phase 2 can refine the capture infrastructure and dialogue representation as Cold Steel III needs them. Validate shared behavior across games when Rewrite+ is added.
 - Phase 3A positioning and Phase 3B script metadata are separate investigations. Each can proceed when its test inputs are available. Phase 4 dictionary integration needs captured dialogue and a viable mapping approach for the game being integrated.
-- For Cold Steel III, prioritize usable in-game dictionary lookup before production translation work. Then plan the approved local-first official provider, TITDB fallback and optional independent machine translation as separate scoped work. The #16/#17 research is not production qualification.
+- For Cold Steel III, build on usable in-game dictionary lookup and the indexed local official provider. Assess existing native mapping evidence first. TITDB fallback and optional independent machine translation each require their own scope. Early native subtitle placement remains deferred.
 - Phases 4 and 5 can use minimal interaction and configuration surfaces. Phase 6 builds the full game library, interface and persistence. Reading statistics depend on capture events that support the intended measurements.
 - Phase 7 evaluates the integrated features and lifecycle under real gameplay. Assess Cold Steel III replacement readiness independently before taking up Rewrite+.
 
