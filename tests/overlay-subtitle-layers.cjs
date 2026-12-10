@@ -1,0 +1,242 @@
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
+const { EventEmitter } = require('node:events');
+const { mkdtempSync, rmSync } = require('node:fs');
+const { createServer } = require('node:net');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
+const { PassThrough } = require('node:stream');
+
+if (!process.versions.electron) {
+  const executable = require('../overlay/node_modules/electron');
+  const profile = mkdtempSync(join(tmpdir(), 'shizuru-subtitle-test-'));
+  const env = { ...process.env, ELECTRON_NO_ATTACH_CONSOLE: '1' };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const child = spawn(executable, [__filename, profile], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  child.stdout.pipe(process.stdout);
+  child.stderr.pipe(process.stderr);
+  child.on('close', code => {
+    rmSync(profile, { recursive: true, force: true, maxRetries: 4 });
+    process.exitCode = code ?? 1;
+  });
+} else {
+  const { app } = require('electron/main');
+  const { setTimeout: delay } = require('node:timers/promises');
+  const pipe = `\\\\.\\pipe\\shizuru-subtitle-test-${randomUUID()}`;
+  const profile = process.argv[2];
+  const setPath = app.setPath.bind(app);
+  app.setPath = (key, value) => setPath(key, key === 'userData' ? profile : value);
+
+  function worker() {
+    const child = Object.assign(new EventEmitter(), {
+      pid: 123, exitCode: null, signalCode: null, stdin: new PassThrough(), stdout: new PassThrough(),
+    });
+    child.stdin.on('end', () => {
+      child.exitCode = 0;
+      child.stdout.end();
+      child.emit('exit', 0);
+    });
+    child.send = event => child.stdout.write(JSON.stringify(event) + '\n');
+    return child;
+  }
+
+  const tracker = worker();
+  const backend = worker();
+  backend.stdin.resume();
+  const events = new EventEmitter();
+  const records = [];
+  let frame;
+  tracker.stdin.on('data', bytes => {
+    if (!frame) {
+      assert.equal(bytes.length, 16);
+      const [kind, id, width, height] = [0, 4, 8, 12].map(offset => bytes.readInt32LE(offset));
+      frame = { kind, id, width, height };
+      if ([2, 4, 8, 9].includes(kind)) return;
+    } else if (frame.kind === 9 && frame.hold === undefined) {
+      assert.equal(bytes.length, 4);
+      frame.hold = bytes.readInt32LE(0);
+      return;
+    } else {
+      const { width, height } = frame;
+      assert.equal(bytes.length, width * height * 4);
+      const pixel = (x, y) => bytes.readUInt32LE(4 * (y * width + x));
+      frame.pixels = { top: pixel(960, 66), bottom: pixel(960, 960),
+        first: pixel(739, 139), second: pixel(779, 139), popup: pixel(540, 370) };
+    }
+    const complete = frame;
+    frame = null;
+    records.push(complete);
+    events.emit('command', complete);
+  });
+
+  const waitFor = (kind, after = records.length, predicate = () => true) => {
+    const match = event => event.kind === kind && predicate(event);
+    const found = records.slice(after).find(match);
+    if (found) return Promise.resolve(found);
+    return new Promise(resolve => {
+      const receive = event => {
+        if (!match(event)) return;
+        events.off('command', receive);
+        resolve(event);
+      };
+      events.on('command', receive);
+    });
+  };
+  const revision = 1;
+  let epoch = 1;
+  let page_id = 1;
+  let hold = 0;
+  const session_id = 'subtitle-fixture';
+  const view = { pid: 123, revision, State: 'fullscreen-window', subtitleLayer: true,
+    X: 0, Y: 0, Width: 1920, Height: 1080, Dpi: 96 };
+  const bounds = (left, top) => ({ left, top, right: left + 40, bottom: top + 40 });
+  const position = (position_revision, top, state = 'sampled') => backend.send({ type: 'active-page',
+    session_id, page_id, state, position_revision, dismissal_bound: state === 'sampled', lookup_text: '日本',
+    cells: state === 'sampled' ? [740, 780].map((left, char_index) => ({ char_index, ...bounds(left, top) })) : [] });
+  const open = received_ns => backend.send({ type: 'active-page', session_id, page_id, state: 'pending', received_ns });
+  const official = text => backend.send({ type: 'translation-page', session_id, page_id, output: 'official-en',
+    state: 'available', text });
+  const input = (gate, shift, keys, pointer) => tracker.send({ lookupInput: gate, epoch,
+    lookupHold: hold, shift, keys, ...(pointer ? { pointer, pointerActive: true } : {}) });
+  const hasSubtitle = event => event.pixels.top || event.pixels.bottom;
+  const subtitleCommands = from => records.slice(from).filter(event => event.kind === 7 || event.kind === 8);
+  let lookupContents;
+  const scrolls = [];
+  const yomitan = require('../overlay/yomitan.cjs');
+  yomitan.loadYomitan = async () => ({});
+  yomitan.openSettings = async () => [{ title: 'Fixture dictionary' }];
+  yomitan.attachPopup = contents => {
+    lookupContents = contents;
+    return async (id, steps) => { scrolls.push({ id, steps }); };
+  };
+
+  async function check() {
+    open('101');
+    const start = records.length;
+    position(1, 120);
+    official('The subtitle stays across targets.');
+    const [gate, english] = await Promise.all([waitFor(3, start, record => record.id > 0), waitFor(8, start)]);
+    assert.ok(english.pixels.bottom);
+    assert.equal(english.pixels.top, 0);
+    assert.equal(english.pixels.first, 0);
+    const lookupStart = records.length;
+    input(gate.id, true, []);
+    const keyboardFrame = await waitFor(9, lookupStart);
+    assert.equal(keyboardFrame.hold, hold);
+    assert.ok(keyboardFrame.pixels.first);
+    assert.equal(hasSubtitle(keyboardFrame), 0);
+
+    await lookupContents.executeJavaScript(`
+      const fixturePopup = document.createElement('iframe');
+      fixturePopup.className = 'yomitan-popup';
+      Object.assign(fixturePopup.style, { position: 'fixed', left: '520px', top: '350px',
+        width: '80px', height: '80px', background: 'rgb(250, 20, 40)' });
+      document.body.append(fixturePopup);
+      function fixtureResult(id) {
+        window.dispatchEvent(new MessageEvent('message', { source: fixturePopup.contentWindow,
+          origin: 'chrome-extension://fixture', data: { type: 'shizuru-yomitan-content', id, ready: true } }));
+      }
+      fixtureResult(request);
+    `);
+    const oldId = await lookupContents.executeJavaScript('request');
+    await waitFor(9, lookupStart, record => record.pixels.popup);
+    input(gate.id, true, ['down']);
+    await delay(100);
+    assert.deepEqual(scrolls, [{ id: oldId, steps: 1 }]);
+
+    const mouseStart = records.length;
+    input(gate.id, true, [], [800, 140]);
+    const mouseFrame = await waitFor(9, mouseStart);
+    assert.ok(records.slice(mouseStart, records.indexOf(mouseFrame)).some(record => record.kind === 0));
+    assert.ok(mouseFrame.pixels.second);
+    assert.equal(mouseFrame.pixels.popup, 0);
+    assert.equal(mouseFrame.pixels.first, 0);
+    assert.equal(hasSubtitle(mouseFrame), 0);
+    await lookupContents.executeJavaScript(`fixtureResult(${oldId})`);
+    assert.equal(await lookupContents.executeJavaScript("fixturePopup.hasAttribute('data-shizuru-popup-ready')"), false);
+    input(gate.id, true, ['down']);
+    await delay(100);
+    assert.equal(scrolls.length, 1);
+
+    const miss = records.length;
+    input(gate.id, true, [], [700, 350]);
+    await waitFor(0, miss);
+    const keyboardAgain = records.length;
+    input(gate.id, true, ['right']);
+    await waitFor(9, keyboardAgain);
+    const release = records.length;
+    hold++;
+    input(gate.id, false, []);
+    await waitFor(0, release);
+    const repressed = records.length;
+    input(gate.id, true, []);
+    await waitFor(9, repressed, record => record.hold === hold);
+    assert.deepEqual(subtitleCommands(lookupStart), [], 'lookup transitions leave the independent English layer alone');
+
+    const replacedGeometry = records.length;
+    position(2, 125);
+    const revisedGate = await waitFor(3, replacedGeometry, record => record.id > gate.id);
+    await waitFor(0, replacedGeometry);
+    input(gate.id, true, [], [800, 140]);
+    await delay(100);
+    assert.ok(!records.slice(replacedGeometry).some(record => record.kind === 9));
+    assert.deepEqual(subtitleCommands(replacedGeometry), [], 'safe equivalent Auto placement stays visible');
+
+    const relocated = records.length;
+    position(3, 960);
+    await waitFor(3, relocated, record => record.id > revisedGate.id);
+    await waitFor(7, relocated);
+    const moved = await waitFor(8, relocated);
+    assert.ok(moved.pixels.top);
+    assert.equal(moved.pixels.bottom, 0);
+    const unsafe = records.length;
+    position(4, 0, 'unavailable');
+    await waitFor(7, unsafe);
+    assert.equal(records.slice(unsafe).some(record => record.kind === 8), false);
+
+    const restored = records.length;
+    position(5, 960);
+    await waitFor(8, restored);
+    const nextPage = records.length;
+    page_id++;
+    open('102');
+    await waitFor(7, nextPage);
+    official('New occurrence');
+    position(1, 120);
+    await waitFor(8, nextPage);
+    const focus = records.length;
+    tracker.send({ ...view, State: 'background', epoch: ++epoch, epoch_ns: '200' });
+    await waitFor(7, focus);
+    tracker.send({ ...view, epoch: ++epoch, epoch_ns: '300' });
+    await delay(100);
+    assert.equal(records.slice(focus).some(record => record.kind === 8 || record.kind === 9), false);
+  }
+
+  let socket;
+  const fail = error => { console.error(error); app.exit(1); };
+  const timeout = setTimeout(() => fail(new Error(`Fixture timed out after commands ${records.map(row => row.kind)}`)), 15000);
+  const server = createServer(peer => { socket = peer; server.close(); });
+  server.listen(pipe, () => {
+    require('node:child_process').spawn = program => {
+      if (program.endsWith('Presenter.exe')) {
+        setImmediate(() => tracker.send({ mouseCapability: true }));
+        return tracker;
+      }
+      setImmediate(() => {
+        backend.send({ type: 'session-start', session_id, pid: view.pid });
+        tracker.send({ ...view, epoch, epoch_ns: '100' });
+        backend.send({ type: 'mouse-lookup', session_id, state: 'ready' });
+        void check().then(() => {
+          clearTimeout(timeout);
+          console.log('Overlay frames preserve independent English through lookup and retire it on placement, page and focus changes.');
+          socket.end();
+        }).catch(fail);
+      });
+      return backend;
+    };
+    process.argv.splice(2, Infinity, `--control-pipe=${pipe}`, '--full-client', '--indices',
+      '--yomitan', '--mouse-lookup', '--official-english');
+    require('../overlay/main.cjs');
+  });
+}

@@ -237,17 +237,18 @@ class OverlayState {
       ? this.notice : null;
     const subtitle = this.subtitle();
     if (!options.status && !cells.length && !selection && !notice && !subtitle) return null;
-    const sceneIdentity = [this.revision, view.epoch, selection?.id, notice?.expires];
+    const overlayIdentity = [this.revision, view.epoch, selection?.id, notice?.expires];
     const subtitleKey = subtitle && JSON.stringify([this.revision, view.epoch, page.page_id,
       subtitle.position, subtitle.text, options.status]);
-    if (subtitleKey) sceneIdentity.push(subtitleKey);
-    if (!options.gameplay) sceneIdentity.push(page?.page_id, this.positionRevision, outcome, binding, detail,
+    if (!options.gameplay) overlayIdentity.push(page?.page_id, this.positionRevision, outcome, binding, detail,
       page?.visits, suppression);
-    const contentKey = JSON.stringify(sceneIdentity);
+    const overlayKey = options.status || cells.length || selection || notice ? JSON.stringify(overlayIdentity) : null;
+    const contentKey = JSON.stringify([overlayKey, subtitleKey]);
     return {
       key: subtitle?.area ? JSON.stringify([contentKey, subtitle.area]) : contentKey,
       contentKey,
       subtitleKey,
+      overlayKey,
       epoch: view.epoch,
       width: view.Width,
       height: view.Height,

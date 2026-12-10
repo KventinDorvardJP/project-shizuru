@@ -40,7 +40,8 @@ function drawSubtitle(subtitle, status) {
 
 function drawScene() {
   if (!pendingScene || innerWidth !== pendingScene.width || innerHeight !== pendingScene.height) return;
-  const { token, width, height, boundaries, indices, cells, status, selection, notice, subtitle } = pendingScene;
+  const { token, width, height, boundaries, indices, cells = [], status, selection, notice,
+    subtitle, subtitleStatus = status } = pendingScene;
   pendingScene = null;
   if (canvas.width !== width) canvas.width = width;
   if (canvas.height !== height) canvas.height = height;
@@ -92,7 +93,7 @@ function drawScene() {
     context.strokeStyle = '#fff0a1';
     context.strokeRect(x, y, width, height);
   }
-  const bounds = drawSubtitle(subtitle, status);
+  const bounds = drawSubtitle(subtitle, subtitleStatus);
   if (bounds) window.shizuru.subtitleBounds(token, bounds);
   setLookupSelection(selection);
   // Tag this bitmap so paint events from older scenes cannot present stale cells.

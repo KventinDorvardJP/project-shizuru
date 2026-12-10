@@ -13,8 +13,9 @@ internal static class Program
             return 1;
         }
         using var window = new LayeredOverlay();
+        using var subtitles = new LayeredOverlay();
         Guid? mouseSession = args.Length == 1 && Guid.TryParseExact(args[0], "D", out var session) ? session : null;
-        using var tracker = new Tracker(window, mouseSession);
+        using var tracker = new Tracker(window, subtitles, mouseSession);
         _ = window.Handle;
         if (mouseSession.HasValue) Console.WriteLine("{\"mouseCapability\":true}");
         var input = new Thread(() => ReadCommands(window, tracker)) { IsBackground = true };
@@ -38,15 +39,16 @@ internal static class Program
                 switch (command)
                 {
                     case 0:
-                        window.Invoke(window.Conceal);
+                        window.Invoke(tracker.ConcealOverlay);
                         break;
                     case 1:
                         window.Invoke(() => tracker.SetTarget(checked((uint)argument), width));
                         break;
-                    case 2 or 4 when Tracker.IsSupportedSize(width, height):
+                    case 2 or 4 or 8 or 9 when Tracker.IsSupportedSize(width, height):
+                        int? hold = command == 9 ? reader.ReadInt32() : null;
                         var pixels = new byte[width * height * 4];
                         stream.ReadExactly(pixels);
-                        window.Invoke(() => tracker.Present(argument, width, height, pixels, command == 4));
+                        window.Invoke(() => tracker.Present(argument, width, height, pixels, command, hold));
                         break;
                     case 3:
                         window.Invoke(() => tracker.SetLookupGate(argument, width));
@@ -56,6 +58,9 @@ internal static class Program
                         break;
                     case 6:
                         window.Invoke(() => tracker.SetMouseLookup(argument != 0, width));
+                        break;
+                    case 7:
+                        window.Invoke(tracker.ConcealSubtitles);
                         break;
                     default:
                         throw new InvalidDataException("Invalid presenter command.");
@@ -81,6 +86,7 @@ internal static class Program
 internal sealed class Tracker : IDisposable
 {
     private readonly LayeredOverlay window;
+    private readonly LayeredOverlay subtitles;
     private readonly Guid? mouseSession;
     private MouseLookup? mouse;
     private readonly System.Windows.Forms.Timer timer = new() { Interval = 25 };
@@ -98,15 +104,17 @@ internal sealed class Tracker : IDisposable
     private static readonly string[] ArrowNames = ["left", "up", "right", "down"];
     private readonly long[] repeatAt = new long[4];
     private int lookupGate;
+    private int lookupHold;
     private bool shift;
     private bool syncInput;
     private bool lookupShowing;
     private bool ocrInput;
     public int ExitCode { get; set; }
 
-    public Tracker(LayeredOverlay window, Guid? mouseSession)
+    public Tracker(LayeredOverlay window, LayeredOverlay subtitles, Guid? mouseSession)
     {
         this.window = window;
+        this.subtitles = subtitles;
         this.mouseSession = mouseSession;
         inputTimer.Tick += (_, _) => PollLookupInput();
         eventCallback = OnWindowEvent;
@@ -180,7 +188,8 @@ internal sealed class Tracker : IDisposable
         {
             SetLookupGate(0, 0);
             shift = false;
-            window.Conceal();
+            ConcealOverlay();
+            ConcealSubtitles();
             epoch++;
             // Python's Windows perf_counter_ns uses the same system-wide performance counter.
             epochNs = ((Int128)Stopwatch.GetTimestamp() * 1_000_000_000 / Stopwatch.Frequency).ToString();
@@ -188,6 +197,7 @@ internal sealed class Tracker : IDisposable
         else if (snapshot.X != last.Value.X || snapshot.Y != last.Value.Y)
         {
             window.MoveAlong(snapshot.X, snapshot.Y);
+            subtitles.MoveAlong(snapshot.X, snapshot.Y);
         }
         if (last != snapshot || forceEpoch)
         {
@@ -198,6 +208,7 @@ internal sealed class Tracker : IDisposable
                 snapshot.State, snapshot.X, snapshot.Y,
                 snapshot.Width, snapshot.Height, snapshot.Dpi,
                 hwnd = snapshot.Target.ToInt64().ToString(),
+                subtitleLayer = true,
             }));
             last = snapshot;
         }
@@ -246,11 +257,7 @@ internal sealed class Tracker : IDisposable
         if (lookupGate != nextGate)
         {
             RevokeMouse();
-            if (lookupShowing)
-            {
-                window.Conceal();
-                lookupShowing = false;
-            }
+            if (lookupShowing) ConcealOverlay();
         }
         lookupGate = nextGate;
         syncInput = true;
@@ -322,6 +329,7 @@ internal sealed class Tracker : IDisposable
     private void PollLookupInput()
     {
         var held = target != IntPtr.Zero && target == Win32.GetForegroundWindow() && KeyDown(0x10);
+        if (!held && shift) lookupHold++;
         var now = Environment.TickCount64;
         var keys = new List<string>();
         for (var i = 0; i < repeatAt.Length; i++)
@@ -334,11 +342,7 @@ internal sealed class Tracker : IDisposable
                 repeatAt[i] = i % 2 == 0 ? long.MaxValue : now + (repeatAt[i] == 0 ? 350 : 75);
             }
         }
-        if (!held && lookupShowing)
-        {
-            window.Conceal();
-            lookupShowing = false;
-        }
+        if (!held && lookupShowing) ConcealOverlay();
         Point? pointer = null;
         if (mouse is not null)
         {
@@ -351,24 +355,36 @@ internal sealed class Tracker : IDisposable
             catch (Exception error) { MouseFailed(error); }
         }
         if (shift != held || (lookupGate != 0 && (syncInput || keys.Count > 0 || pointer.HasValue)))
-            Console.WriteLine(JsonSerializer.Serialize(new { lookupInput = lookupGate, epoch, shift = held, keys,
+            Console.WriteLine(JsonSerializer.Serialize(new { lookupInput = lookupGate, epoch, lookupHold, shift = held, keys,
                 pointerActive = mouse?.Active == true,
                 pointer = pointer is Point point ? new[] { point.X, point.Y } : null }));
         shift = held;
         syncInput = false;
     }
 
-    public void Present(int identity, int width, int height, byte[] pixels, bool lookup)
+    public void ConcealOverlay()
+    {
+        window.Conceal();
+        lookupShowing = false;
+    }
+
+    public void ConcealSubtitles() => subtitles.Conceal();
+
+    public void Present(int identity, int width, int height, byte[] pixels, int command, int? hold)
     {
         var snapshot = Refresh();
         if (snapshot.State is not ("windowed" or "fullscreen-window") ||
             width != snapshot.Width || height != snapshot.Height)
             return;
-        if (lookup ? lookupGate == 0 || identity != lookupGate || !KeyDown(0x10) : identity != epoch) return;
-        window.Present(new Point(snapshot.X, snapshot.Y), new Point(width, height), pixels);
+        bool lookup = command is 4 or 9;
+        if (lookup ? lookupGate == 0 || identity != lookupGate || (hold.HasValue && hold != lookupHold) || !KeyDown(0x10)
+            : identity != epoch) return;
+        var layer = command == 8 ? subtitles : window;
+        layer.Present(new Point(snapshot.X, snapshot.Y), new Point(width, height), pixels);
+        if (command == 8) window.Raise();
+        else lookupShowing = lookup;
         try { mouse?.Raise(); }
         catch (Exception error) { MouseFailed(error); }
-        lookupShowing = lookup;
     }
 
     public void Dispose()

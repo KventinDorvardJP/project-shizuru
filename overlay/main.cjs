@@ -36,22 +36,17 @@ mkdirSync(profile, { recursive: true });
 app.setPath('userData', profile);
 configureSurface();
 
-let surface;
-let surfaceWidth;
+const overlayLayer = { concealCommand: 0, concealed: true };
+const subtitleLayer = { concealCommand: 7, concealed: true };
+const layers = [overlayLayer, subtitleLayer];
 let backendChild;
 let tracker;
 let stopping = false;
-let scene;
-let presented;
-let sceneKey;
 let token = 0;
-let waitingForFrame = false;
 let writingFrame = false;
-let clearQueued = false;
-let missedFrame = false;
+let lookupHold;
 let scrollPopup;
 let lookupBlocked;
-let paintTimeout;
 let noticeTimeout;
 let lastViewport;
 let lastSuppression;
@@ -132,11 +127,49 @@ function enableMouseIfReady() {
   overlayMessage('CS3 mouse lookup qualified. Hold Shift on a fresh page with eligible cells in 1920×1080 borderless.');
 }
 
-function conceal() {
-  presented = null;
-  if (clearQueued) return;
-  command(0);
-  clearQueued = true;
+function conceal(layer) {
+  layer.presented = null;
+  if (layer.concealed) return;
+  command(layer.concealCommand);
+  layer.concealed = true;
+}
+
+function renderLayer(layer, next, key) {
+  conceal(layer);
+  clearTimeout(layer.timeout);
+  const { webContents } = layer.surface;
+  layer.waiting = Boolean(key);
+  if (layer === overlayLayer && !next?.selection && layer.scene?.selection) {
+    webContents.send('dismiss-lookup');
+    overlayMessage('Lookup cleared.');
+  }
+  if (!key) {
+    layer.scene = null;
+    webContents.stopPainting();
+    webContents.send('scene', null);
+    return;
+  }
+  token = token % 0xFFFFFF + 1;
+  layer.scene = { ...next, key, token, requestedAt: performance.now() };
+  if (layer.width !== next.width) {
+    layer.width = next.width;
+    layer.surface.setContentSize(next.width, next.height);
+  }
+  webContents.startPainting();
+  webContents.send('scene', layer.scene);
+  layer.timeout = setTimeout(() => suppressFrame(layer, 'no current 1× overlay bitmap arrived'), 4000);
+}
+
+function updateSubtitle(next) {
+  const key = next?.subtitleKey ? JSON.stringify([next.subtitleKey, next.subtitle.area]) : null;
+  if ((subtitleLayer.scene?.key ?? null) === key) return;
+  if (sameVisibleSubtitle(subtitleLayer.presented, next)) {
+    subtitleLayer.scene.key = key;
+    frameTiming.equivalent_updates_skipped++;
+    return;
+  }
+  renderLayer(subtitleLayer, next && { subtitle: next.subtitle, subtitleKey: next.subtitleKey,
+    subtitleStatus: Boolean(next.status), width: next.width, height: next.height, epoch: next.epoch }, key);
 }
 
 function update() {
@@ -154,59 +187,36 @@ function update() {
   }
   const selection = lookup.selection();
   const next = state.scene(selection);
-  if (sceneKey === next?.key) return;
-  sceneKey = next?.key;
-  const keep = sameVisibleSubtitle(presented, next);
-  if (keep && presented === scene && scene.contentKey === next.contentKey) {
-    frameTiming.equivalent_updates_skipped++;
-    return;
+  const key = next?.overlayKey ?? null;
+  if ((overlayLayer.scene?.key ?? null) !== key) {
+    if (selection) overlayMessage(`Lookup page ${state.page.page_id} cell ${selection.box.index}, request ${selection.id}.`);
+    renderLayer(overlayLayer, next && { ...next, subtitle: null, lookupGate: lookup.gate, lookupHold }, key);
   }
-  if (!keep) conceal();
-  clearTimeout(paintTimeout);
+  updateSubtitle(next);
   clearTimeout(noticeTimeout);
-  waitingForFrame = Boolean(next);
-  if (!selection && scene?.selection) {
-    surface.webContents.send('dismiss-lookup');
-    overlayMessage('Lookup cleared.');
-  }
-  if (!next) {
-    surface.webContents.stopPainting();
-    surface.webContents.send('scene', null);
-    scene = null;
-    return;
-  }
-  token = token % 0xFFFFFF + 1;
-  scene = { ...next, token, lookupGate: lookup.gate, requestedAt: performance.now() };
-  if (next.notice) noticeTimeout = setTimeout(update, Math.max(1, Math.ceil(next.notice.expires - performance.now()) + 1));
-  if (selection) overlayMessage(`Lookup page ${state.page.page_id} cell ${selection.box.index}, request ${selection.id}.`);
-  if (surfaceWidth !== next.width) {
-    surface.setContentSize(next.width, next.height);
-    surfaceWidth = next.width;
-  }
-  surface.webContents.startPainting();
-  surface.webContents.send('scene', scene);
-  paintTimeout = setTimeout(() => suppressFrame('no current 1× overlay bitmap arrived'), 4000);
+  if (next?.notice) noticeTimeout = setTimeout(update, Math.max(1, Math.ceil(next.notice.expires - performance.now()) + 1));
 }
 
-function suppressFrame(reason) {
+function suppressFrame(layer, reason) {
   const session = state.session.session_id;
   const page = state.page?.page_id;
   overlayMessage(`Overlay suppressed (session ${session} page ${page ?? '—'}): ${reason}.`);
   log?.suppression(session, page, reason);
-  waitingForFrame = false;
-  clearTimeout(paintTimeout);
-  surface.webContents.stopPainting();
-  conceal();
-  if (lookup.page) {
+  layer.waiting = false;
+  clearTimeout(layer.timeout);
+  layer.surface.webContents.stopPainting();
+  conceal(layer);
+  if (layer === overlayLayer && lookup.page) {
     lookupBlocked = lookup.page.key;
     update();
   }
 }
 
-function paint(_event, _dirty, image) {
-  if (stopping || !scene || (!waitingForFrame && !scene.selection) || image.isEmpty()) return;
+function paint(layer, image) {
+  const { scene } = layer;
+  if (stopping || !scene || (!layer.waiting && !scene.selection) || image.isEmpty()) return;
   if (writingFrame) {
-    missedFrame = true;
+    layer.missed = true;
     return;
   }
   const marker = image.crop({ x: 0, y: 0, width: 1, height: 1 }).toBitmap({ scaleFactor: 1 });
@@ -215,7 +225,7 @@ function paint(_event, _dirty, image) {
   const scales = image.getScaleFactors();
   const { width, height, epoch } = scene;
   if (size.width !== width || size.height !== height || !scales.includes(1)) {
-    suppressFrame(`compositor supplied ${size.width}×${size.height} at ${scales}× for ${width}×${height}`);
+    suppressFrame(layer, `compositor supplied ${size.width}×${size.height} at ${scales}× for ${width}×${height}`);
     return;
   }
   const bitmap = image.toBitmap({ scaleFactor: 1 });
@@ -225,19 +235,26 @@ function paint(_event, _dirty, image) {
   }
   bitmap.fill(0, 0, 4);
   const sentAt = performance.now();
-  if (waitingForFrame) {
+  if (layer.waiting) {
     const elapsed = sentAt - scene.requestedAt;
     frameTiming.scenes_painted++;
     frameTiming.first_bitmap_total_ms += elapsed;
     frameTiming.first_bitmap_max_ms = Math.max(frameTiming.first_bitmap_max_ms, elapsed);
   }
-  waitingForFrame = false;
+  layer.waiting = false;
   writingFrame = true;
-  clearQueued = false;
-  presented = scene;
-  clearTimeout(paintTimeout);
-  if (!scene.selection) surface.webContents.stopPainting();
-  command(scene.selection ? 4 : 2, scene.selection ? scene.lookupGate : epoch, width, height);
+  layer.concealed = false;
+  layer.presented = scene;
+  clearTimeout(layer.timeout);
+  if (!scene.selection) layer.surface.webContents.stopPainting();
+  const guardedLookup = scene.selection && scene.lookupHold !== undefined;
+  const kind = layer === subtitleLayer ? 8 : guardedLookup ? 9 : scene.selection ? 4 : 2;
+  command(kind, scene.selection ? scene.lookupGate : epoch, width, height);
+  if (guardedLookup) {
+    const hold = Buffer.alloc(4);
+    hold.writeInt32LE(scene.lookupHold);
+    tracker.stdin.write(hold);
+  }
   tracker.stdin.write(bitmap, error => {
     writingFrame = false;
     if (error) {
@@ -249,8 +266,12 @@ function paint(_event, _dirty, image) {
       frameTiming.pipe_total_ms += elapsed;
       frameTiming.pipe_max_ms = Math.max(frameTiming.pipe_max_ms, elapsed);
     }
-    if (!stopping && (waitingForFrame || (missedFrame && scene?.selection))) surface.webContents.invalidate();
-    missedFrame = false;
+    for (const candidate of layers) {
+      if (!stopping && (candidate.waiting || (candidate.missed && candidate.scene?.selection))) {
+        candidate.surface.webContents.invalidate();
+      }
+      candidate.missed = false;
+    }
   });
 }
 
@@ -258,11 +279,12 @@ async function stop(code) {
   if (stopping) return;
   stopping = true;
   log?.record('overlay-stopping', { exit_code: code });
+  const { surface } = overlayLayer;
   if (lookup.setPage(null) && surface && !surface.isDestroyed() && !surface.webContents.isDestroyed()) {
     surface.webContents.send('dismiss-lookup');
   }
   state.end();
-  clearTimeout(paintTimeout);
+  for (const layer of layers) clearTimeout(layer.timeout);
   clearTimeout(noticeTimeout);
   // Closing either child pipe is also sufficient if the Electron process is killed.
   await Promise.all([tracker, backendChild].filter(Boolean).map(child => new Promise(done => {
@@ -302,7 +324,7 @@ async function stop(code) {
   })));
   log?.record('presentation-timing', frameTiming);
   log?.finish(code);
-  surface?.destroy();
+  for (const layer of layers) layer.surface?.destroy();
   app.exit(code);
 }
 
@@ -341,13 +363,9 @@ async function start() {
     if (stopping) return;
   }
   if (!existsSync(python) || !existsSync(presenter)) throw new Error('Complete the overlay setup in README.md.');
-  surface = createSurface(runtime?.session);
+  const surface = createSurface(runtime?.session);
+  overlayLayer.surface = surface;
   const contents = surface.webContents;
-  contents.ipc.on('subtitle-bounds', (event, id, bounds) => {
-    if (!stopping && event.senderFrame === contents.mainFrame && scene?.token === id) {
-      scene.subtitleBounds = bounds;
-    }
-  });
   if (runtime) {
     scrollPopup = require('./yomitan.cjs').attachPopup(contents, runtime, overlayMessage);
     contents.ipc.on('lookup-popup', (event, popup) => {
@@ -363,9 +381,18 @@ async function start() {
       }
     });
   }
-  contents.on('paint', paint);
-  contents.on('render-process-gone', (_event, detail) => fail(new Error(`Renderer exited (${detail.reason}).`)));
-  await surface.loadFile(join(__dirname, 'surface.html'));
+  if (state.options.subtitlePosition) subtitleLayer.surface = createSurface();
+  await Promise.all(layers.filter(layer => layer.surface).map(layer => {
+    const renderer = layer.surface.webContents;
+    if (layer === subtitleLayer) renderer.ipc.on('subtitle-bounds', (event, id, bounds) => {
+      if (!stopping && event.senderFrame === renderer.mainFrame && layer.scene?.token === id) {
+        layer.scene.subtitleBounds = bounds;
+      }
+    });
+    renderer.on('paint', (_event, _dirty, image) => paint(layer, image));
+    renderer.on('render-process-gone', (_event, detail) => fail(new Error(`Renderer exited (${detail.reason}).`)));
+    return layer.surface.loadFile(join(__dirname, 'surface.html'));
+  }));
   if (stopping) return;
   mouseId = values['mouse-lookup'] && runtime ? randomUUID() : undefined;
   tracker = spawnChild(presenter, mouseId ? [mouseId] : [], 'Native presenter', 'presenter');
@@ -391,6 +418,7 @@ async function start() {
     }
     if (snapshot.lookupInput !== undefined) {
       if (snapshot.epoch !== undefined && snapshot.epoch !== state.view?.epoch) return;
+      lookupHold = snapshot.lookupHold;
       if (values.ocr && ocrHeld !== snapshot.shift) {
         ocrHeld = snapshot.shift;
         if (ocrHeld) ocrGesture++;
@@ -424,6 +452,10 @@ async function start() {
       pendingShift = undefined;
     }
     state.viewport(snapshot);
+    if (state.options.subtitlePosition && state.view === snapshot && snapshot.subtitleLayer !== true) {
+      fail(new Error('Rebuild the native presenter for official English presentation.'));
+      return;
+    }
     if (state.view === snapshot) sendViewport(snapshot);
     if (mouseId && !mouseCapability && state.view === snapshot) {
       mouseId = undefined;

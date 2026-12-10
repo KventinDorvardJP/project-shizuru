@@ -7,8 +7,7 @@ function pickSubtitlePosition(bounds, area) {
 }
 
 function sameVisibleSubtitle(presented, next) {
-  if (!presented?.subtitleKey || presented.subtitleKey !== next?.subtitleKey ||
-      presented.selection?.id !== next.selection?.id) return false;
+  if (!presented?.subtitleKey || presented.subtitleKey !== next?.subtitleKey) return false;
   if (next.subtitle.position !== 'auto') return true;
   const bounds = presented.subtitleBounds;
   const position = pickSubtitlePosition(bounds, presented.subtitle.area);

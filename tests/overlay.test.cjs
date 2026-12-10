@@ -134,7 +134,9 @@ test('equivalent auto evidence keeps the painted scene and notice redraws preser
   const withNotice = state.scene(null, 25);
   assert.notEqual(withNotice.contentKey, recovered.contentKey);
   assert.equal(sameVisibleSubtitle(painted, withNotice), true);
-  assert.equal(sameVisibleSubtitle(painted, { ...withNotice, selection: { id: 1 } }), false);
+  const withLookup = state.scene({ id: 1, box: native }, 25);
+  assert.notEqual(withLookup.overlayKey, withNotice.overlayKey);
+  assert.equal(sameVisibleSubtitle(painted, withLookup), true);
 
   event(state, 1, { state: 'sampled', position_revision: 2, dismissal_bound: true,
     cells: [{ ...native, top: 800, bottom: 842 }] });
