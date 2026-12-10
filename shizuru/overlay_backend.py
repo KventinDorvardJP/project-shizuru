@@ -15,7 +15,7 @@ from .translation import PageTranslations
 
 
 def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, specimens=None, ocr=False,
-                        hybrid_ocr=False, official_index=None, auto_subtitles=False):
+                        hybrid_ocr=False, official_index=None, auto_subtitles=False, mouse_lookup=None):
     stop = Event()
     protocol = sys.stdout
     protocol_lock = Lock()
@@ -68,7 +68,7 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
     @contextmanager
     def session(pid, image):
         def publish(event):
-            if event["type"] in ("position-ocr", "subtitle-area"):
+            if event["type"] in ("position-ocr", "subtitle-area", "mouse-lookup"):
                 emit(event)
                 return
             if event["type"] == "position-shadow":
@@ -121,17 +121,28 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
         if translations is not None:
             translations.attach(diagnostic.session_id, lambda: open_official_english(image, official_index))
         try:
+            if mouse_source_error is not None:
+                emit({"type": "mouse-lookup", **identity, "state": "unavailable", "reason": mouse_source_error})
             yield diagnostic
         finally:
             if translations is not None:
                 translations.retire(diagnostic.session_id)
             emit({"type": "session-end", **identity})
 
+    flags = dict(shadow=shadow, specimens=specimens is not None, ocr=ocr or auto_subtitles)
+    mouse_source_error = None
+    try:
+        source = positioning_source(**flags, mouse_lookup=mouse_lookup)
+    except (OSError, UnicodeError) as error:
+        if mouse_lookup is None:
+            raise
+        source = positioning_source(**flags)
+        mouse_source_error = f"could not load the optional CS3 mouse adapter ({error})"
+
     Thread(target=watch_parent, daemon=True).start()
     try:
         with redirect_stdout(DialogueOutput() if logging else sys.stderr):
-            run_capture(frida, sen3, source=positioning_source(shadow=shadow, specimens=specimens is not None,
-                                                             ocr=ocr or auto_subtitles),
+            run_capture(frida, sen3, source=source,
                         overlay=session, stop=stop, **collector_options)
     finally:
         if translations is not None:

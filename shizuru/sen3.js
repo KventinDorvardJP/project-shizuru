@@ -456,6 +456,14 @@ function installHooks() {
         throw error;
     }
     send({ type: "ready" });
+    if (typeof SHIZURU_MOUSE_EVENT !== "undefined") {
+        try {
+            installMouseRecenter(image, SHIZURU_MOUSE_EVENT);
+            send({ type: "mouse-lookup", state: "ready" });
+        } catch (error) {
+            send({ type: "mouse-lookup", state: "unavailable", reason: error.message });
+        }
+    }
 }
 
 if (typeof module !== "undefined" && module.exports) {

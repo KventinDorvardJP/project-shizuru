@@ -199,6 +199,18 @@ Focus CS3 and open a fresh supported page after capture is ready. Fully reveal i
 
 The input observer polls Shift and the arrows only when lookup can activate. These keys still reach the game and taps shorter than the polling interval may be missed. The trial uses the existing geometry admission rules and positive native visibility remains unverified. If Yomitan or its dictionary data is unavailable, the launcher prints the cause and continues with diagnostics. See [the issue #9 trial record](docs/investigations/cs3-yomitan-feasibility.md) for replay results and limitations.
 
+### Optional Shift-held mouse lookup
+
+Use the qualified Japanese Steam build 16668702 in **1920 × 1080 borderless** mode. Build the current native presenter with `npm.cmd --prefix overlay run build:native` and set up the Yomitan profile above. Add `--mouse-lookup` to the normal lookup launch. `--hybrid-ocr` and official English can be enabled in the same launch.
+
+```powershell
+npm.cmd --prefix overlay start -- --full-client --indices --yomitan --mouse-lookup --hybrid-ocr --official-english --log
+```
+
+Hold **Shift** on a fresh eligible dialogue page, move the cross over a Japanese character cell, and pause for the dictionary result. Moving off the cells dismisses the selection. Leave the mouse still to use **Left/Right** for reading order and **Up/Down** to scroll a visible popup. If eligible cells are still pending, keep holding **Shift** while dictionary OCR runs. Release **Shift** to return cursor control to CS3. A focus or viewport change requires a fresh page. The presenter checks the physical window geometry, so select borderless in CS3 before starting.
+
+CS3 still receives mouse motion, buttons and wheel input. Clicking can affect the game, and camera-active dialogue and choices are unqualified. Leave off `--mouse-lookup` for the default keyboard workflow. If the optional mouse feature fails to initialize, the terminal reports the cause and healthy keyboard lookup and capture continue. [Mouse lookup contract](docs/specifications/cs3-positioning-contract.md#opt-in-mouse-lookup)
+
 ### Optional CS3 OCR fallback
 
 Install the Japanese Windows OCR language capability and Visual Studio C++ Build Tools with a Windows SDK that includes C++/WinRT. The helper was built with SDK 10.0.26100.0. Build both Windows components and launch the opt-in fallback from the repository root.

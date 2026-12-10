@@ -47,6 +47,12 @@ internal sealed class LayeredOverlay : Form
             throw new Win32Exception();
     }
 
+    public void Raise()
+    {
+        if (showing && !SetWindowPos(Handle, Topmost, 0, 0, 0, 0, KeepPositionAndSize | 0x0010))
+            throw new Win32Exception();
+    }
+
     public void Present(Point origin, Point size, byte[] pixels)
     {
         var header = new BitmapHeader

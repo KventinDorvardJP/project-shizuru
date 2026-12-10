@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
 const { once } = require('node:events');
 const { existsSync } = require('node:fs');
 const { join } = require('node:path');
@@ -378,6 +379,31 @@ test('backend details and zero visits remain distinct from layout suppression an
 });
 
 const presenter = join(__dirname, '..', 'overlay', 'native', 'bin', 'Release', 'net10.0-windows', 'Presenter.exe');
+test('Win32 mouse permit startup is optional and presenter EOF retires it', {
+  skip: process.platform !== 'win32' || !existsSync(presenter),
+  timeout: 10000,
+}, async t => {
+  for (const mouse of [[], [randomUUID()]]) {
+    const child = spawn(presenter, mouse, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    t.after(() => { if (child.exitCode === null) child.kill(); });
+    const closed = once(child, 'close');
+    const output = createInterface({ input: child.stdout });
+    const headers = Buffer.alloc(48);
+    // Set a target revision without a real HWND, then send stale and current enable commands.
+    [1, 0, 2, 0, 6, 1, 1, 0, 6, 1, 2, 0].forEach((value, index) => headers.writeInt32LE(value, 4 * index));
+    child.stdin.end(headers);
+    const events = [];
+    for await (const line of output) events.push(JSON.parse(line));
+    const [code] = await closed;
+    assert.equal(code, 0);
+    assert.equal(events.some(event => event.mouseCapability), Boolean(mouse.length));
+    assert.equal(events.filter(event => event.mouseFailure).length, mouse.length ? 0 : 1);
+    assert.equal(events.find(event => event.mouseFailure)?.revision, mouse.length ? undefined : 2);
+    assert.deepEqual(events.filter(event => event.mouseTiming).map(({ revision, samples, moves }) =>
+      [revision, samples, moves]), mouse.length ? [[2, 0, 0]] : []);
+  }
+});
+
 test('Win32 presenter reports target changes and exits cleanly on control-pipe EOF', {
   skip: process.platform !== 'win32' || !existsSync(presenter),
   timeout: 10000,

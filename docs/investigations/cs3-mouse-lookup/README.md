@@ -43,7 +43,7 @@ The launcher exited 0 and the private log ended with both observed pages bound. 
 
 ## Reproduce
 
-From the repository root, build the private presenter and run the explicit research entry. It uses the existing local dictionary profile, OCR installation and custom official index. The two index files on the test machine had identical SHA-256 digests. The standard launcher continues to load the checked-in presenter and capture backend.
+Use revision `701e486` to reproduce the isolated prototype. From that revision's repository root, build the private presenter and run the research entry. It uses the existing local dictionary profile, OCR installation and custom official index. The two index files on the test machine had identical SHA-256 digests. Current releases use the normal launcher with `--mouse-lookup`. [Production setup](../../../README.md#optional-shift-held-mouse-lookup)
 
 ```powershell
 .\.venv\Scripts\python.exe docs/investigations/cs3-mouse-lookup/build.py

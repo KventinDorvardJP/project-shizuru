@@ -4,6 +4,7 @@ class LookupState {
   request = 0;
   position = -1;
   popup = false;
+  pointerSelected = false;
 
   setPage(page) {
     if (this.page?.key === page?.key) return false;
@@ -22,6 +23,7 @@ class LookupState {
     }).sort((left, right) => left.index - right.index);
     this.page = cells?.length ? { ...page, cells } : null;
     this.gate++;
+    this.pointerSelected = false;
     this.select(-1);
     return true;
   }
@@ -33,17 +35,34 @@ class LookupState {
     this.request++;
   }
 
-  input({ lookupInput, shift, keys }) {
+  clearPointer() {
+    if (!this.pointerSelected) return;
+    this.pointerSelected = false;
+    this.select(-1);
+  }
+
+  input({ lookupInput, shift, keys, pointer, pointerActive = false }) {
     if (!this.page || lookupInput !== this.gate) return 0;
     if (!shift) {
+      this.pointerSelected = false;
       this.select(-1);
       return 0;
     }
-    if (this.position < 0) this.select(0);
+    if (pointerActive && pointer) {
+      const [x, y] = pointer;
+      const hits = this.page.cells.filter(box => x >= box.x && x < box.x + box.width &&
+        y >= box.y && y < box.y + box.height);
+      this.pointerSelected = hits.length === 1;
+      this.select(this.pointerSelected ? this.page.cells.indexOf(hits[0]) : -1);
+    }
+    if (!pointerActive && this.position < 0) this.select(0);
     let scroll = 0;
     for (const key of keys) {
-      if (key === 'left') this.select(Math.max(0, this.position - 1));
-      if (key === 'right') this.select(Math.min(this.page.cells.length - 1, this.position + 1));
+      if (key === 'left' || key === 'right') {
+        this.pointerSelected = false;
+        const next = this.position < 0 ? 0 : this.position + (key === 'left' ? -1 : 1);
+        this.select(Math.max(0, Math.min(this.page.cells.length - 1, next)));
+      }
       if (this.popup && key === 'up') scroll--;
       if (this.popup && key === 'down') scroll++;
     }

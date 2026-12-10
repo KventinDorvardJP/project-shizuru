@@ -1,6 +1,7 @@
 import argparse
 import struct
 import sys
+from uuid import UUID
 
 from . import sen3
 from .capture import CaptureError, run_capture
@@ -15,6 +16,7 @@ def main():
     mode.add_argument("--overlay-backend", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--overlay-log", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--overlay-lookup", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--overlay-mouse-lookup", type=UUID, help=argparse.SUPPRESS)
     parser.add_argument("--overlay-ocr", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--overlay-hybrid-ocr", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--overlay-official-index", help=argparse.SUPPRESS)
@@ -28,6 +30,8 @@ def main():
         parser.error("--overlay-log requires --overlay-backend")
     if args.overlay_lookup and not args.overlay_backend:
         parser.error("--overlay-lookup requires --overlay-backend")
+    if args.overlay_mouse_lookup is not None and not (args.overlay_backend and args.overlay_lookup):
+        parser.error("--overlay-mouse-lookup requires the overlay with lookup")
     if args.overlay_official_index is not None and not args.overlay_backend:
         parser.error("--overlay-official-index requires --overlay-backend")
     if args.overlay_auto_subtitles and args.overlay_official_index is None:
@@ -66,6 +70,7 @@ def main():
         if args.overlay_backend:
             from .overlay_backend import run_overlay_backend
             run_overlay_backend(frida, logging=args.overlay_log, lookup=args.overlay_lookup, shadow=args.shadow_native,
+                                mouse_lookup=args.overlay_mouse_lookup,
                                 specimens=limits, ocr=args.overlay_ocr, hybrid_ocr=args.overlay_hybrid_ocr,
                                 official_index=args.overlay_official_index, auto_subtitles=args.overlay_auto_subtitles)
         elif args.native_positioning:

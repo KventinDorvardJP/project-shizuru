@@ -19,6 +19,7 @@ function parseOptions(args) {
       ocr: { type: 'boolean' },
       'hybrid-ocr': { type: 'boolean' },
       yomitan: { type: 'boolean' },
+      'mouse-lookup': { type: 'boolean' },
       'yomitan-settings': { type: 'boolean' },
       'import-dictionary': { type: 'string' },
       'official-english': { type: 'boolean' },
@@ -32,6 +33,9 @@ function parseOptions(args) {
   }
   if (values.yomitan && (!values['full-client'] || values['yomitan-settings'])) {
     throw new Error('Use --yomitan with --full-client, or open --yomitan-settings separately.');
+  }
+  if (values['mouse-lookup'] && !values.yomitan) {
+    throw new Error('--mouse-lookup requires --full-client --yomitan and 1920×1080 borderless CS3.');
   }
   if (values['import-dictionary'] !== undefined && !values['yomitan-settings']) {
     throw new Error('--import-dictionary requires --yomitan-settings.');

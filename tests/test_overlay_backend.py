@@ -4,11 +4,47 @@ from pathlib import Path
 from queue import Queue
 import unittest
 from unittest.mock import Mock, patch
+from uuid import UUID
 
 from shizuru import overlay_backend
 
 
 class OverlayBackendTests(unittest.TestCase):
+    def test_optional_mouse_source_failure_preserves_capture_and_keyboard_events(self):
+        protocol = io.StringIO()
+        mouse = UUID("11e78a42-e305-4189-840e-241c6b92ce5b")
+        load = overlay_backend.positioning_source
+        self.assertIn(r"Local\\ShizuruMouse-" + str(mouse), load(mouse_lookup=mouse))
+        self.assertNotIn("function installMouseRecenter", load())
+
+        def source(**flags):
+            if flags.get("mouse_lookup") is not None:
+                raise FileNotFoundError("fixture missing optional adapter")
+            return load(**flags)
+
+        def capture(frida, adapter, *, source, overlay, stop):
+            self.assertNotIn("function installMouseRecenter", source)
+            with overlay(123, None) as diagnostics:
+                diagnostics.handle({"type": "dialogue", "game": adapter.GAME_ID, "text": "試験", "pageId": 1})
+                diagnostics.publish_position("sampled", dismissal_bound=True)
+
+        with (
+            patch.object(overlay_backend.sys, "stdout", protocol),
+            patch.object(overlay_backend.sys, "stderr", io.StringIO()),
+            patch.object(overlay_backend, "Thread"),
+            patch.object(overlay_backend, "positioning_source", side_effect=source),
+            patch.object(overlay_backend, "run_capture", side_effect=capture),
+        ):
+            overlay_backend.run_overlay_backend(Mock(), lookup=True, mouse_lookup=mouse)
+
+        start, failure, opened, sampled, end = map(json.loads, protocol.getvalue().splitlines())
+        self.assertEqual(failure["type"], "mouse-lookup")
+        self.assertEqual(failure["state"], "unavailable")
+        self.assertEqual(failure["session_id"], start["session_id"])
+        self.assertEqual(opened["state"], "pending")
+        self.assertEqual(sampled["lookup_text"], "試験")
+        self.assertEqual(end["type"], "session-end")
+
     def test_translation_uses_current_and_late_identity_without_waiting_for_cells(self):
         protocol = io.StringIO()
         translated = Queue()

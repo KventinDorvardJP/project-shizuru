@@ -11,14 +11,17 @@ from .capture import status
 from .sen3_positioning import map_page, map_ruby_page, map_trailing_empty_page
 
 
-def positioning_source(*, shadow=False, specimens=False, ocr=False):
+def positioning_source(*, shadow=False, specimens=False, ocr=False, mouse_lookup=None):
     names = ("sen3_sample.js", "sen3_active.js")
     if shadow:
         names += ("sen3_shadow.js",)
     if specimens:
         names += ("sen3_specimens.js",)
-    source = sen3.capture_source(*names)
     flags = ('const SHIZURU_NATIVE_SHADOW = true;\n' if shadow else '') + ('const SHIZURU_OCR = true;\n' if ocr else '')
+    if mouse_lookup is not None:
+        names += ("sen3_mouse.js",)
+        flags += f'const SHIZURU_MOUSE_EVENT = {json.dumps(f"Local\\ShizuruMouse-{mouse_lookup}")};\n'
+    source = sen3.capture_source(*names)
     return '"use strict";\n' + flags + source if flags else source
 
 
@@ -127,6 +130,10 @@ class ActivePageDiagnostics:
 
     def handle(self, payload):
         kind = payload.get("type")
+        if kind == "mouse-lookup" and payload.get("state") in ("ready", "unavailable"):
+            self.emit({"type": kind, "session_id": self.session_id, "state": payload["state"],
+                       "reason": str(payload.get("reason", ""))})
+            return
         page_id = payload.get("pageId")
         if type(page_id) is not int:
             return

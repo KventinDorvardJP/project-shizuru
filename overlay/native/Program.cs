@@ -5,7 +5,7 @@ using System.Text.Json;
 internal static class Program
 {
     [STAThread]
-    private static int Main()
+    private static int Main(string[] args)
     {
         if (!Console.IsInputRedirected || !Win32.SetProcessDpiAwarenessContext(new(-4)))
         {
@@ -13,8 +13,10 @@ internal static class Program
             return 1;
         }
         using var window = new LayeredOverlay();
-        using var tracker = new Tracker(window);
+        Guid? mouseSession = args.Length == 1 && Guid.TryParseExact(args[0], "D", out var session) ? session : null;
+        using var tracker = new Tracker(window, mouseSession);
         _ = window.Handle;
+        if (mouseSession.HasValue) Console.WriteLine("{\"mouseCapability\":true}");
         var input = new Thread(() => ReadCommands(window, tracker)) { IsBackground = true };
         input.Start();
         Application.Run();
@@ -52,6 +54,9 @@ internal static class Program
                     case 5:
                         window.Invoke(() => tracker.EnableOcrInput());
                         break;
+                    case 6:
+                        window.Invoke(() => tracker.SetMouseLookup(argument != 0, width));
+                        break;
                     default:
                         throw new InvalidDataException("Invalid presenter command.");
                 }
@@ -76,6 +81,8 @@ internal static class Program
 internal sealed class Tracker : IDisposable
 {
     private readonly LayeredOverlay window;
+    private readonly Guid? mouseSession;
+    private MouseLookup? mouse;
     private readonly System.Windows.Forms.Timer timer = new() { Interval = 25 };
     private readonly Win32.EventCallback eventCallback;
     private readonly IntPtr foregroundHook;
@@ -92,13 +99,15 @@ internal sealed class Tracker : IDisposable
     private readonly long[] repeatAt = new long[4];
     private int lookupGate;
     private bool shift;
+    private bool syncInput;
     private bool lookupShowing;
     private bool ocrInput;
     public int ExitCode { get; set; }
 
-    public Tracker(LayeredOverlay window)
+    public Tracker(LayeredOverlay window, Guid? mouseSession)
     {
         this.window = window;
+        this.mouseSession = mouseSession;
         inputTimer.Tick += (_, _) => PollLookupInput();
         eventCallback = OnWindowEvent;
         foregroundHook = Win32.SetWinEventHook(3, 3, IntPtr.Zero, eventCallback, 0, 0, 0);
@@ -114,6 +123,7 @@ internal sealed class Tracker : IDisposable
 
     public void SetTarget(uint nextPid, int nextRevision)
     {
+        CloseMouse();
         SetLookupGate(0, 0);
         if (locationHook != IntPtr.Zero) Win32.UnhookWinEvent(locationHook);
         locationHook = IntPtr.Zero;
@@ -169,6 +179,7 @@ internal sealed class Tracker : IDisposable
         if (last is null || forceEpoch || last.Value.Layout != snapshot.Layout)
         {
             SetLookupGate(0, 0);
+            shift = false;
             window.Conceal();
             epoch++;
             // Python's Windows perf_counter_ns uses the same system-wide performance counter.
@@ -232,19 +243,72 @@ internal sealed class Tracker : IDisposable
     public void SetLookupGate(int gate, int gateEpoch)
     {
         var nextGate = gateEpoch == epoch ? gate : 0;
-        if (lookupGate != nextGate && lookupShowing)
+        if (lookupGate != nextGate)
         {
-            window.Conceal();
-            lookupShowing = false;
+            RevokeMouse();
+            if (lookupShowing)
+            {
+                window.Conceal();
+                lookupShowing = false;
+            }
         }
         lookupGate = nextGate;
-        shift = false;
-        if (lookupGate == 0 && !ocrInput) inputTimer.Stop();
+        syncInput = true;
+        if (lookupGate == 0 && !ocrInput)
+        {
+            inputTimer.Stop();
+            shift = false;
+        }
         else
         {
             Array.Clear(repeatAt);
             inputTimer.Start();
         }
+    }
+
+    public void SetMouseLookup(bool enabled, int targetRevision)
+    {
+        if (targetRevision != revision) return;
+        if (!enabled) CloseMouse();
+        else if (mouse is null)
+        {
+            try
+            {
+                mouse = new MouseLookup(mouseSession ?? throw new InvalidOperationException("Missing mouse session ID."));
+            }
+            catch (Exception error)
+            {
+                MouseFailed(error);
+            }
+        }
+    }
+
+    private void RevokeMouse()
+    {
+        try { mouse?.Revoke(); }
+        catch (Exception error) { MouseFailed(error); }
+    }
+
+    private void CloseMouse()
+    {
+        var previous = mouse;
+        mouse = null;
+        if (previous is null) return;
+        try { previous.Dispose(); }
+        finally
+        {
+            Console.WriteLine(JsonSerializer.Serialize(new { mouseTiming = true, revision,
+                samples = previous.Samples, moves = previous.Moves,
+                sample_ms = previous.SampleTicks * 1000.0 / Stopwatch.Frequency }));
+        }
+    }
+
+    private void MouseFailed(Exception error)
+    {
+        string reason = error.GetBaseException().Message;
+        try { CloseMouse(); }
+        catch (Exception cleanup) { reason += $" Cleanup: {cleanup.GetBaseException().Message}"; }
+        Console.WriteLine(JsonSerializer.Serialize(new { mouseFailure = reason, revision }));
     }
 
     public void EnableOcrInput()
@@ -263,7 +327,7 @@ internal sealed class Tracker : IDisposable
         for (var i = 0; i < repeatAt.Length; i++)
         {
             if (!KeyDown(0x25 + i)) repeatAt[i] = 0;
-            else if (!held || !shift) repeatAt[i] = long.MaxValue;
+            else if (!held || !shift || syncInput) repeatAt[i] = long.MaxValue;
             else if (repeatAt[i] <= now)
             {
                 keys.Add(ArrowNames[i]);
@@ -275,9 +339,23 @@ internal sealed class Tracker : IDisposable
             window.Conceal();
             lookupShowing = false;
         }
-        if (shift != held || (lookupGate != 0 && keys.Count > 0))
-            Console.WriteLine(JsonSerializer.Serialize(new { lookupInput = lookupGate, shift = held, keys }));
+        Point? pointer = null;
+        if (mouse is not null)
+        {
+            try
+            {
+                if (held && lookupGate != 0 && last is { State: "fullscreen-window", Width: 1920, Height: 1080 } view)
+                    pointer = mouse.Sample(new Point(view.X, view.Y), view.Width, view.Height);
+                else mouse.Revoke();
+            }
+            catch (Exception error) { MouseFailed(error); }
+        }
+        if (shift != held || (lookupGate != 0 && (syncInput || keys.Count > 0 || pointer.HasValue)))
+            Console.WriteLine(JsonSerializer.Serialize(new { lookupInput = lookupGate, epoch, shift = held, keys,
+                pointerActive = mouse?.Active == true,
+                pointer = pointer is Point point ? new[] { point.X, point.Y } : null }));
         shift = held;
+        syncInput = false;
     }
 
     public void Present(int identity, int width, int height, byte[] pixels, bool lookup)
@@ -288,6 +366,8 @@ internal sealed class Tracker : IDisposable
             return;
         if (lookup ? lookupGate == 0 || identity != lookupGate || !KeyDown(0x10) : identity != epoch) return;
         window.Present(new Point(snapshot.X, snapshot.Y), new Point(width, height), pixels);
+        try { mouse?.Raise(); }
+        catch (Exception error) { MouseFailed(error); }
         lookupShowing = lookup;
     }
 
@@ -295,6 +375,8 @@ internal sealed class Tracker : IDisposable
     {
         timer.Dispose();
         inputTimer.Dispose();
+        try { CloseMouse(); }
+        catch (Exception error) { Console.Error.WriteLine($"Mouse lookup cleanup: {error.GetBaseException().Message}"); }
         if (foregroundHook != IntPtr.Zero) Win32.UnhookWinEvent(foregroundHook);
         if (minimizeHook != IntPtr.Zero) Win32.UnhookWinEvent(minimizeHook);
         if (locationHook != IntPtr.Zero) Win32.UnhookWinEvent(locationHook);

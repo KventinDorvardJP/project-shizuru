@@ -2,6 +2,7 @@
 // and Rewrite Reader src/main.cjs.
 const { app } = require('electron/main');
 const { spawn, spawnSync } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
 const { existsSync, mkdirSync } = require('node:fs');
 const { createConnection } = require('node:net');
 const { join, resolve } = require('node:path');
@@ -60,6 +61,9 @@ let viewportPending;
 let ocrHeld = false;
 let ocrGesture = 0;
 let pendingShift;
+let mouseId;
+let mouseCapability = false;
+let mouseReady = false;
 const frameTiming = { scenes_painted: 0, bitmaps_sent: 0, bytes_sent: 0,
   first_bitmap_total_ms: 0, first_bitmap_max_ms: 0, pipe_total_ms: 0, pipe_max_ms: 0,
   equivalent_updates_skipped: 0 };
@@ -120,6 +124,12 @@ function command(kind, argument = 0, width = 0, height = 0) {
   const header = Buffer.alloc(16);
   for (const [index, value] of [kind, argument, width, height].entries()) header.writeInt32LE(value, index * 4);
   tracker.stdin.write(header);
+}
+
+function enableMouseIfReady() {
+  if (!mouseCapability || !mouseReady) return;
+  command(6, 1, state.revision);
+  overlayMessage('CS3 mouse lookup qualified. Hold Shift on a fresh page with eligible cells in 1920×1080 borderless.');
 }
 
 function conceal() {
@@ -320,6 +330,7 @@ async function start() {
     } catch (error) {
       if (show) throw error;
       overlayMessage(`Lookup unavailable. ${error.message} Continuing with dialogue capture.`);
+      if (values['mouse-lookup']) overlayMessage('Mouse lookup requires an active Yomitan profile.');
       state.options.lookup = false;
       runtime = undefined;
     }
@@ -356,19 +367,48 @@ async function start() {
   contents.on('render-process-gone', (_event, detail) => fail(new Error(`Renderer exited (${detail.reason}).`)));
   await surface.loadFile(join(__dirname, 'surface.html'));
   if (stopping) return;
-  tracker = spawnChild(presenter, [], 'Native presenter', 'presenter');
+  mouseId = values['mouse-lookup'] && runtime ? randomUUID() : undefined;
+  tracker = spawnChild(presenter, mouseId ? [mouseId] : [], 'Native presenter', 'presenter');
   if (values.ocr && runtime) command(5);
   readEvents(tracker, snapshot => {
+    if (snapshot.mouseTiming) {
+      log?.record('mouse-lookup-timing', snapshot);
+      return;
+    }
     if (stopping) return;
+    if (snapshot.mouseCapability !== undefined) {
+      mouseCapability = snapshot.mouseCapability === true;
+      enableMouseIfReady();
+      return;
+    }
+    if (snapshot.mouseFailure !== undefined) {
+      if (snapshot.revision !== state.revision) return;
+      mouseReady = false;
+      lookup.clearPointer();
+      update();
+      overlayMessage(`Mouse lookup unavailable (${snapshot.mouseFailure}). Keyboard lookup remains available.`);
+      return;
+    }
     if (snapshot.lookupInput !== undefined) {
+      if (snapshot.epoch !== undefined && snapshot.epoch !== state.view?.epoch) return;
       if (values.ocr && ocrHeld !== snapshot.shift) {
         ocrHeld = snapshot.shift;
         if (ocrHeld) ocrGesture++;
         pendingShift = ocrHeld ? { time: performance.now(), page: state.page?.page_id } : undefined;
         sendViewport(state.view);
       }
+      if (snapshot.pointerActive && !mouseReady) return;
+      const previous = lookup.request;
       const steps = lookup.input(snapshot);
-      update();
+      if (lookup.request !== previous) {
+        if (logMode === 'full' && snapshot.pointerActive && lookup.pointerSelected) {
+          const selection = lookup.selection();
+          log?.record('mouse-lookup-selection', { session_id: state.session.session_id, page_id: state.page.page_id,
+            viewport_epoch: snapshot.epoch, position_revision: state.positionRevision,
+            source: state.page.position_source, captured_index: selection.box.index, request: selection.id });
+        }
+        update();
+      }
       if (steps) {
         const { id } = lookup.selection();
         void scrollPopup(id, steps).then(result => {
@@ -385,9 +425,17 @@ async function start() {
     }
     state.viewport(snapshot);
     if (state.view === snapshot) sendViewport(snapshot);
+    if (mouseId && !mouseCapability && state.view === snapshot) {
+      mouseId = undefined;
+      mouseReady = false;
+      overlayMessage('Mouse lookup unavailable. Rebuild the native presenter. Keyboard lookup remains available.');
+    }
     const viewport = viewportStatus(state.view, state.options.fullClient);
     if (viewport !== lastViewport) {
       overlayMessage(`Overlay viewport: ${viewport}.`);
+      if (mouseId && viewport === 'full-client windowed') {
+        overlayMessage('Mouse lookup requires 1920×1080 borderless CS3. Keyboard lookup remains available.');
+      }
       lastViewport = viewport;
     }
     update();
@@ -401,6 +449,7 @@ async function start() {
   }
   if (log) parameters.push('--overlay-log');
   if (runtime) parameters.push('--overlay-lookup');
+  if (mouseId) parameters.push('--overlay-mouse-lookup', mouseId);
   if (state.options.subtitlePosition) {
     parameters.push('--overlay-official-index',
       resolve(root, values['official-index'] ?? '.local/cs3-localization.json.gz'));
@@ -412,6 +461,19 @@ async function start() {
     if (event.type === 'overlay-capture-stopped') {
       backendChild.captureStopped = true;
       backendChild.emit('overlay-capture-stopped');
+      return;
+    }
+    if (event.type === 'mouse-lookup') {
+      if (stopping || !mouseId || event.session_id !== state.session?.session_id) return;
+      const { type, ...detail } = event;
+      log?.record('mouse-lookup-adapter', detail);
+      mouseReady = event.state === 'ready';
+      if (!mouseReady) {
+        if (mouseCapability) command(6, 0, state.revision);
+        lookup.clearPointer();
+        update();
+        overlayMessage(`Mouse lookup unavailable (${event.reason}). Keyboard lookup remains available.`);
+      } else enableMouseIfReady();
       return;
     }
     if (event.type === 'translation-provider' || event.type === 'translation-page') {
@@ -469,7 +531,10 @@ async function start() {
     if (stopping) return;
     const previous = state.revision;
     state.backend(event);
-    if (state.revision !== previous) command(1, state.session?.pid ?? 0, state.revision);
+    if (state.revision !== previous) {
+      mouseReady = false;
+      command(1, state.session?.pid ?? 0, state.revision);
+    }
     update();
   });
 }
@@ -491,6 +556,7 @@ if (!controlPipe) {
       shadow_native: Boolean(values['shadow-native']),
       ocr: Boolean(values.ocr),
       hybrid_ocr: Boolean(values['hybrid-ocr']),
+      mouse_lookup: Boolean(values['mouse-lookup']),
       ...state.options,
     }, message => console.error(message));
   }

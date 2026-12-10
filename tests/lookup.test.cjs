@@ -16,6 +16,46 @@ test('lookup is opt-in and its settings are a separate mode', () => {
   assert.throws(() => parseOptions(['--import-dictionary', 'local.zip']), /yomitan-settings/);
 });
 
+test('mouse lookup is explicit and requires the in-game lookup profile', () => {
+  const base = ['--full-client', '--yomitan'];
+  assert.equal(parseOptions(base)['mouse-lookup'], undefined);
+  assert.equal(parseOptions([...base, '--mouse-lookup'])['mouse-lookup'], true);
+  assert.throws(() => parseOptions(['--full-client', '--mouse-lookup']), /requires.*yomitan/);
+  assert.throws(() => parseOptions(['--mouse-lookup', '--yomitan-settings']), /requires.*yomitan/);
+});
+
+test('mouse targets unique half-open projected cells and yields stationary control to the keyboard', () => {
+  const lookup = new LookupState();
+  lookup.setPage({ key: 'ocr', text: '𠮷\n東京', indices: [0, 1, 7, 8], cells: [
+    { index: 0, x: 10, y: 20, width: 10, height: 10 },
+    { index: 7, x: 10, y: 30, width: 10, height: 10 },
+    { index: 8, x: 19, y: 30, width: 10, height: 10 },
+    { index: 9, x: 30, y: 30, width: 10, height: 10 }, // Absent from authoritative projection.
+  ] });
+  const point = (pointer, keys = []) => lookup.input({ lookupInput: lookup.gate,
+    shift: true, keys, pointerActive: true, pointer });
+  point([10, 30]);
+  const first = lookup.selection();
+  assert.equal(first.box.index, 7);
+  assert.equal(first.box.lookupIndex, 2);
+  assert.equal(first.text, '𠮷\n東京');
+  assert.equal(lookup.setPopup(first.id, true), true);
+  assert.equal(point(null, ['down']), 1);
+  point(null, ['right']);
+  assert.equal(lookup.selection().box.index, 8);
+  assert.equal(lookup.setPopup(first.id, true), false);
+  point([19, 31]); // Overlap has no unique target.
+  assert.equal(lookup.selection(), null);
+  point([20, 31]); // The left edge is inclusive, the right edge is exclusive.
+  assert.equal(lookup.selection().box.index, 8);
+  point([30, 30]);
+  assert.equal(lookup.selection(), null);
+  point(null, ['right']);
+  assert.equal(lookup.selection().box.index, 0);
+  lookup.clearPointer();
+  assert.equal(lookup.selection().box.index, 0);
+});
+
 test('Shift selects the first native cell and arrows traverse code points across a line break', () => {
   const lookup = new LookupState();
   input(lookup, ['right']);
@@ -156,11 +196,17 @@ test('geometry revision recovery, replacement and retirement invalidate input an
   assert.equal(old.box.index, 4);
   assert.equal(old.box.lookupIndex, 1);
   assert.equal(lookup.setPopup(old.id, true), true);
+  lookup.input({ lookupInput: gate, shift: true, keys: [], pointerActive: true, pointer: [41, 8] });
+  const oldPointer = lookup.selection();
+  assert.equal(oldPointer.box.index, 0);
   sampled(3, 90);
   assert.notEqual(state.scene().key, sceneKey);
   assert.equal(lookup.setPage(state.lookupPage()), true);
   assert.equal(lookup.selection(), null);
   assert.equal(lookup.setPopup(old.id, true), false);
+  assert.equal(lookup.setPopup(oldPointer.id, true), false);
+  lookup.input({ lookupInput: gate, shift: true, keys: [], pointerActive: true, pointer: [61, 8] });
+  assert.equal(lookup.selection(), null);
   assert.equal(input(lookup, ['down'], true, gate), 0);
   input(lookup);
   assert.equal(lookup.selection().box.x, 60);
@@ -175,6 +221,13 @@ test('geometry revision recovery, replacement and retirement invalidate input an
   assert.equal(lookup.selection(), null);
   sampled(5, 60);
   assert.ok(state.lookupPage());
+  lookup.setPage(state.lookupPage());
+  lookup.input({ lookupInput: lookup.gate, shift: true, keys: [], pointerActive: true, pointer: [41, 8] });
+  const held = lookup.selection();
+  assert.equal(held.box.index, 0);
+  input(lookup, [], false);
+  assert.equal(lookup.selection(), null);
+  assert.equal(lookup.setPopup(held.id, true), false);
   state.viewport({ ...view, epoch: 11, epoch_ns: '110', State: 'background' });
   state.viewport({ ...view, epoch: 12, epoch_ns: '120' });
   sampled(6, 80, { position_source: 'ocr', viewport_epoch: 10 });
