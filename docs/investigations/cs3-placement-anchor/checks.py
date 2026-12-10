@@ -5,6 +5,7 @@ import struct
 import unittest
 
 from replay import snapshot_candidates, summarize
+from variant10_replay import measured_extent, study_window, trial_area
 
 
 def bits(f):
@@ -74,6 +75,32 @@ class EvidenceBoundary(unittest.TestCase):
                 else:
                     s["native"][retirement] = dict(qpc_ns="102")
                 self.assertEqual(snapshot_candidates(s), ((101, 75), None, []))
+
+
+class Variant10Window(unittest.TestCase):
+    def setUp(self):
+        self.start = dict(type="research-variant10", phase="start", session_id="session",
+                          pageId=2, epoch=3, captured_ns="42", observedNs="43", variant=10,
+                          panelY=816, parserY=867, sizeY=240, font=42, inset=51, bottomInset=51,
+                          heightOverride=-1, yOverride=-1, label=True)
+        self.stop = {**self.start, "phase": "stop", "observedNs": "99",
+                     "extents": {"body": {"top": 213, "bottom": 302}, "speaker": {"top": 159, "bottom": 203}}}
+
+    def test_future_escape_cannot_change_bind_band(self):
+        start, stop = study_window([self.start, self.stop])
+        self.assertEqual(trial_area(start), dict(left=0, right=1920, top=727, bottom=1080))
+        self.assertLess(measured_extent(stop)[0], trial_area(start)["top"])
+        self.assertIsNone(trial_area(stop))
+        for change in (dict(parserY=877), dict(variant=11), dict(heightOverride=24), dict(font=48),
+                       dict(sizeY=float("nan")), dict(label=False)):
+            self.assertIsNone(trial_area({**start, **change}))
+
+    def test_stale_summary_cannot_extend_observed_lifetime(self):
+        for change in (dict(pageId=3), dict(epoch=4), dict(session_id="other"),
+                       dict(captured_ns="10"), dict(observedNs="41")):
+            self.assertIsNone(study_window([self.start, {**self.stop, **change}])[1])
+        self.assertIsNone(study_window([self.start, {"state": "invalidated"}, self.stop])[1])
+        self.assertIsNone(study_window([self.start, self.start, self.stop])[1])
 
 
 if __name__ == "__main__":

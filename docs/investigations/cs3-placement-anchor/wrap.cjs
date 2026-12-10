@@ -27,7 +27,7 @@ if (!process.versions.electron) {
     await window.loadFile(join(overlay, 'surface.html'));
     const observations = await window.webContents.executeJavaScript(`(() => {
       if (innerWidth !== 1920 || innerHeight !== 1080) throw new Error("unexpected client");
-      return ${JSON.stringify(pages)}.flatMap(({page, group, text, areas, control}) =>
+      return ${JSON.stringify(pages)}.flatMap(({page, group, text, areas, control, measured}) =>
         Object.entries(areas).map(([model, area]) => {
           const bounds = drawSubtitle({text, position: 'auto', area}, ${!args.includes('--live-log')});
           const edge = officialSubtitle.hidden ? 'hidden' : officialSubtitle.dataset.position;
@@ -35,7 +35,10 @@ if (!process.versions.electron) {
           const box = single && bounds[single];
           const crossed = box && control.runs.find(([top, bottom, left, right]) =>
             box.left < right && box.right > left && box.top < bottom && box.bottom > top);
-          return {page, group, model, edge, bounds, ...(crossed && {unsafeSingle: {single, crossed, first: control.first}})};
+          const chosen = bounds?.[edge];
+          const clearance = chosen && measured && Math.max(measured[0] - chosen.bottom, chosen.top - measured[1]);
+          return {page, group, model, edge, bounds, ...(Number.isFinite(clearance) && {drawClearance: clearance}),
+            ...(crossed && {unsafeSingle: {single, crossed, first: control.first}})};
         }));
     })()`);
     const counts = {};

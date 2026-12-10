@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 from shizuru.sen3_specimen_replay import active_bytes, operands, read_specimen, renderer_cells, source_candidates
 from shizuru.sen3_localization import OfficialEnglishReader, OfficialPage
+from variant10_replay import measured_extent, study_window, trial_area
 
 DEFAULT = ROOT / ".local/i21-chapter2-evidence"
 GAME = Path("C:/Program Files (x86)/Steam/steamapps/common/The Legend of Heroes Trails of Cold Steel III")
@@ -261,6 +262,7 @@ def main():
                        (e["type"] == "active-page" and e.get("position_source") == "native-qualified"
                         and e["state"] == "sampled" and e["dismissal_bound"] and e["cell_count"]) for e in history)
         row["group"] = "covered" if en and had_area else "gap" if en else "no-english"
+        study, stop = study_window(history) if live else (None, None)
         if live:
             bind = next((e for e in history if e["type"] == "research-origin" and e["phase"] == "bind"), None)
             if bind:
@@ -274,9 +276,15 @@ def main():
                 areas["panel" if live else "origin"] = row["area"]
             if "draw_area" in row:
                 areas["draw"] = row["draw_area"]
+            if (band := trial_area(study)) is not None:
+                areas["variant10"] = band
             if areas:
                 wrapped.append(dict(page=page, group=row["group"], text=official(reader, history, en),
-                                    areas=areas, control=row.get("control")))
+                                    areas=areas, control=row.get("control"), measured=measured_extent(stop)))
+        if study and not reader:
+            print("variant10", page, "bind band", trial_area(study), "observed draw extent", measured_extent(stop),
+                  "end", stop and stop["reason"], "complete passes", stop and stop["complete"],
+                  "layout changes", stop and stop["changed"], "unclassified", stop and stop["unknown"])
     if args.renderer_input:
         print(json.dumps(wrapped))
         return
