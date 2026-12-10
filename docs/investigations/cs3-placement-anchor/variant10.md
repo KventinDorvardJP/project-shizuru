@@ -47,6 +47,8 @@ The presenter conceals an outdated bitmap after receiving a new scene over the h
 
 ## Cost and reproduction
 
+The owner accepted #23 at `798f3e8`. The [#24 static follow-up](tracking-clear.md) traces forced layout on a descriptor-backed textbox with tracking clear and records the decision to defer early publication for that mode.
+
 The extra three interceptors attach only inside the research launcher, for at most five variant-10 binds, six seconds, 300 complete passes or 20,000 draw-site visits per page. The first limit reached ends observation. Retirement detaches the listeners. The probe aggregates per-role extents and sends at most 24 growth details per page. In the five windows it saw 10,058 global draw-site visits. Of those, 9,959 entered the timed same-pass/caller path, all classified. The QPC brackets totaled 94.51 ms, or 9.49 µs per measured submission. They exclude hook entry, rejected visits, owner checks, layout comparisons, host processing and most logging costs. The live session recorded 20 ordinary bitmap sends, clean exit and a running game after detach. No experimental area entered a scene. Neither integrated frame pacing nor visible anchor-driven onset was measured.
 
 Run from the repository root. The fresh log and chapter 2 snapshot are private. The Python checks cover stale session/page/epoch, post-retirement evidence, rejected field combinations and future-data leakage. The JavaScript fixtures exercise change ordering, collector limits and edge selection. A synthetic ruby draw succeeds only with the correct owner and annotation caller in the tested cases. The six focused Python checks, the JavaScript fixtures, seven backend tests and sixteen overlay tests passed. The wrapped replay prints numeric results only.

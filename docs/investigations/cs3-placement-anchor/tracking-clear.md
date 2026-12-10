@@ -1,0 +1,48 @@
+# Descriptor-backed placement with tracking clear
+
+**Inconclusive for a useful lifetime-safe envelope. Defer early native placement for this mode.** Variant 10 can skip its regular layout update while the textbox still has a descriptor. A separate controller can find that same textbox, enable tracking, force a layout calculation and disable tracking again. Neither the current source nor the observed tracking bit identifies which coordinates that controller can supply during the page. The screen-wide vertical range supported by the available evidence leaves no subtitle edge. [Assignment #24](https://github.com/KventinDorvardJP/project-shizuru/issues/24) · [Accepted #23 measurements](variant10.md)
+
+## Candidate at first bind
+
+The candidate requires the #22 mode-3 body call, current attachment and occurrence, typed active textbox, matching effective source and prepared bytes, and admitted viewport epoch. The additional native fields are a non-null descriptor at owner `+0x820`, bit `0x40` clear at `+0xb0`, and displayed variant 10 at `+0xf0`. Consider even the favorable case with secondary coordinate input `+0x8b0` null, both overrides at −1, and the #23 labeled layout with 51-unit insets, 42-unit font, height 194 or 240, and parser y equal to panel y plus 51. All are readable at bind. Restricting the current prepared bytes to ordinary printable text, authored breaks and the page boundary could exclude inline layout controls and ruby. Even that restriction cannot exclude an external update. **There is no production admission rule from these fields.**
+
+## Static trace
+
+RVAs below refer to the fingerprinted Japanese Steam build 16668702. The textbox vtable is at `0x814de8`.
+
+| Path | Result for the candidate |
+| --- | --- |
+| Setup and regular update | One dialogue setup path resolves a descriptor and textbox, installs the descriptor and label via `0x3dffc6 → 0x48f100`, installs the source via `0x3dfff7 → 0x493090`, measures, then forces layout at `0x3e0032`. Bit 1 of its input flags feeds `0x40` in the owner flags at `0x3e000f…1a`. During regular update, vtable slot `+0x10` calls `0x487ba0` with DL zero at `0x49429f`. At `0x487bc7…be9` a null descriptor exits immediately. With a descriptor, either tracking set or nonzero DL suffices to enter. Clear tracking skips this regular call. |
+| Independent transition on an existing owner | The controller can arm its own byte at `0x1e138c`. At `0x1e1635…167d` it requires a descriptor, its own pending byte, a successful ID lookup, and a null secondary input on the returned textbox. The lookup at `0x2bde20` compares the ID at descriptor `+0x7d8` across four textbox slots. The ID-match branch returns that slot without checking its active flags. At `0x1e16b5…16d5` the controller can install a secondary coordinate input via `0x48f0f0`. At `0x1e16da/e6/eb` it sets tracking, calls forced layout, then clears tracking. The caller neither replaces the source nor calls close/reset in this sequence. Two reads of the same owner can therefore both return tracking clear around a real recalculation. |
+| Coordinates independent of the page | A second controller loop at `0x3b2b90…2c66` matches an existing textbox by descriptor ID under record/flag guards and projects a point from the controller record. It installs temporary coordinate input, forces the same owner at `0x3b2d49`, and removes that input at `0x3b2d76`. One consuming branch at `0x4880de…8110` reads signed y from the input's position and half-height. Later branches apply overrides or clamps. Checking for a null secondary input at bind cannot exclude this later input. |
+| Descriptor, style and size | The forced calls above work with the original primary descriptor. Its replacement is unnecessary to defeat the stationary assumption. The setter at `0x48f106` can replace it, but the traced dialogue setup also writes a new source, and reset clears the descriptor at `0x48a275` before its flag store. Those paths do not demonstrate a live same-page descriptor swap. In the command-enabled parser, `0x3033df…342b` can select style 10, 11, 12 or 100, remeasure and force layout under its owner/control guards. A second command calls `0x4931d0` to change placement settings and reset insets before remeasurement at `0x304417`. At `0x488b46…b96` layout writes the displayed style from the owner selection or the global override. An unchanged descriptor does not lock the effective style or measured height. |
+| Centering | Typed slot `+0x98` at `0x489100` writes vertical center only when R8B is nonzero, using `540 − trunc(height/2)` for the tested positive heights. A call with R8B zero only permits horizontal centering. The candidate fields establish no lifetime exclusion for vertical requests. The external forced-update blocker already applies without any centering request. |
+
+These are conditional, reachable machine-code paths. Executing one requires the relevant controller state and slot association. The trace establishes no instance of a specific coordinate jump, style change or descriptor swap on a captured page. It also explains why another set of apparently stationary pages cannot settle the question.
+
+## Envelope and actual wrapped English
+
+Give the candidate the benefit of constant size and style. On the final clamp branch at `0x488af1…b40`, the lower margin register is 24 and the reference height is 1080. With no y override and the branch active, the outer inequality for the panel origin is `24 ≤ y ≤ 1080 − H − 24` for the tested heights. The intermediate calculation can narrow that range for particular inputs. The bind does not establish that those inputs stay on the same side. Global modes 5/6 or a y override bypass this clamp, so its inequality is conditional.
+
+For H=194 the resulting outer interval is 24–862. With the tested insets and label, #23 measured speaker outline at y−3 and body beginning at y+51. Its trial reading band extends from y−5−84 to y+H+1+84, clipped to the client. Sweeping the conditional interval yields **0–1080**. The same result holds at H=240. This is an outer envelope for the favorable case, with neither endpoint asserted reachable from a particular captured page. Any further unbounded changes can be handled conservatively only by continuing to withhold placement. Ruby and unsupported controls receive no qualification.
+
+Chapter 2 page 19 supplies an actual wrapped test. The existing renderer reproduced its current official English at y=59.39–124.84 for top and 914.55–980.00 for bottom. Using the real picker, the upper endpoint permits bottom, the lower endpoint permits top, and the swept full-width envelope permits neither. The endpoint assignments in this fixture are synthetic. Page 19 was an ordinary Auto gap in the retained log, and this result supplies no recovery. [Picker fixture](variant10-checks.cjs) · [Renderer replay](wrap.cjs)
+
+## Retained evidence and stopping point
+
+The body draw loads the descriptor at `0x48c890` (reload at `0x48c8d4`) and forwards it at `0x48c95d`. The wrapper carries the argument at `0x30191d/25`. The parser reads it from RBP+0x520 at `0x301b81` and saves it at RBP−0x18 at `0x301c5e`. The saved 128-byte parser-local snapshot starts at RBP−0x80, making byte offset 0x68 the descriptor pointer. The replay reads only presence and the independently recorded typed-owner flags. It uses the earliest **retained qualified dispatch** for each page. Missing locals remain unknown even if a later invocation recorded them. This reconstruction measures prevalence of two fields, without inferring variant, viewport eligibility, or an actual first-bind publication. [Archive helper](tracking.py)
+
+Of 329 chapter 2 specimens, 198 had tracking clear and a present descriptor, 107 had tracking clear with descriptor unknown, five had tracking set with descriptor unknown, and 19 lacked a qualified dispatch. Page 19 belonged to the first group. The five fresh #23 pages establish clearance on observed variant-10 draws, but their probe did not record the tracking bit or descriptor. Counts from those sessions cannot be combined into a supported subset.
+
+The missing fact is an occurrence-scoped constraint on the **external controller's eligibility and coordinate range**, including whether another controller can select the same slot before retirement. Establishing that would extend into controller scheduling and ownership beyond the selected layout mode. An asynchronous revision after movement cannot make a previously visible subtitle safe. **Defer this route and retain #21 native-cell/OCR Auto.** No additional live collection, synchronization mechanism or production geometry is proposed. [Positioning lifecycle](../../specifications/cs3-positioning-contract.md) · [Auto contract](../../specifications/cs3-local-official-english.md#automatic-placement)
+
+**Reproduction.** Start at `798f3e85492b671645d6c5a94d345479df27d23c`. Verify the installed image SHA-256 against `d9016f20dc5b7edee40c1e8128d8badc0103491296b343984d687e2317411f53`. In Developer PowerShell, `dumpbin /disasm:nobytes /range:0x1401e1635,0x1401e1701 $exe` shows the transient tracking transition. Inspect the other listed RVAs at image base `0x140000000`. From the repository root, run the following against the preserved private snapshot and installed reader. Seven Python checks and the JavaScript fixtures passed. All new work is offline.
+
+```powershell
+$study = 'docs/investigations/cs3-placement-anchor'
+.\.venv\Scripts\python.exe "$study/replay.py" --verify
+.\.venv\Scripts\python.exe "$study/tracking.py"
+.\.venv\Scripts\python.exe "$study/checks.py"
+node "$study/wrap.cjs"
+node "$study/variant10-checks.cjs"
+```

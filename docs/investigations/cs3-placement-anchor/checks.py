@@ -5,6 +5,7 @@ import struct
 import unittest
 
 from replay import snapshot_candidates, summarize
+from tracking import first_mode
 from variant10_replay import measured_extent, study_window, trial_area
 
 
@@ -36,6 +37,22 @@ def fixture():
 
 
 class EvidenceBoundary(unittest.TestCase):
+    def test_first_tracking_evidence(self):
+        native = fixture()["native"]
+        first = native["invocations"][0]
+        first["binding"]["flags"] = 1
+        self.assertEqual(first_mode(native), ("off", "null"))
+        later = deepcopy(first)
+        later["binding"]["flags"] |= 0x40
+        loc = bytearray(128)
+        struct.pack_into("<Q", loc, 0x68, 0x123400000000)
+        later["dispatch"][0].update(qpc_ns="105", parser_locals_hex=loc.hex())
+        native["invocations"].insert(0, later)
+        del first["dispatch"][0]["parser_locals_hex"]
+        self.assertEqual(first_mode(native), ("off", "unknown"))
+        first["binding"]["current"] = False
+        self.assertEqual(first_mode(native), ("on", "present"))
+
     def test_prefix_and_later_conflict(self):
         s = fixture()
         v = s["native"]["invocations"][0]

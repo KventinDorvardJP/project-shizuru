@@ -115,3 +115,19 @@ function fixture() {
   assert.equal(pickSubtitlePosition(bounds, band(73, 1080)), null);
 }
 console.log('Passed revision, source loss, lifetime, ruby ownership/caller and wrapped-edge relocation checks.');
+
+{
+  // #24. Conditional clamp branch and #23 reading clearance. The endpoints
+  // stress the range allowed by the inequality, independently of reachability.
+  const h = 194;
+  const band = y => ({left: 0, right: 1920, top: Math.max(0, y - 5 - 84),
+    bottom: Math.min(1080, y + h + 1 + 84)});
+  const upper = band(24), lower = band(1080 - 24 - h);
+  // Chapter 2 page 19, measured by wrap.cjs with the retained session CSS.
+  const bounds = {top: {left: 714.65625, right: 1205.34375, top: 59.390625, bottom: 124.84375},
+    bottom: {left: 714.65625, right: 1205.34375, top: 914.546875, bottom: 980}};
+  assert.equal(pickSubtitlePosition(bounds, upper), 'bottom');
+  assert.equal(pickSubtitlePosition(bounds, lower), 'top');
+  assert.equal(pickSubtitlePosition(bounds, {...upper, bottom: lower.bottom}), null);
+}
+console.log('The clamp envelope with reading clearance withholds both measured edges.');
