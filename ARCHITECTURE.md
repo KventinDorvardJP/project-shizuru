@@ -283,6 +283,8 @@ Cold Steel III has a verified native layout for Jessica’s ordinary authored mu
 
 For the qualified Japanese CS3 build, the normal measured sampler reuses the same body checks for sole exact-start `#4K`, bare `#K`, `#1K`, `#2K` and a qualified leading voice instruction followed by bare `#K`. The additions verify the initial parser cursor transitions before the first wrapper. A complete mode-3 invocation must pair every authored row with its measured draw under the current typed textbox and prepared bytes. Publication and retirement use the existing occurrence and viewport contracts. [CS3 positioning contract](docs/specifications/cs3-positioning-contract.md) · [Issue #30](https://github.com/KventinDorvardJP/project-shizuru/issues/30)
 
+The normal sampler also uses those body checks for the approved voice-sensitive separator-entry expression, motion and balloon combinations. The display cursor follows the same-preparation separator and the later parser and textbox enter at it. Each consumed prefix step and measured body row belongs to the same invocation. Captured indices and the existing occurrence and viewport contracts apply. [Separator-entry scope and qualification](docs/investigations/cs3-separator-entry-qualification.md) · [Issue #32](https://github.com/KventinDorvardJP/project-shizuru/issues/32)
+
 ### 7.3. Alternative positioning methods
 
 Status: Established

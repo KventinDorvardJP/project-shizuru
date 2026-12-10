@@ -55,14 +55,40 @@ function presentationPolicy(tokens, boundary, voiced) {
         if (value !== "") return null;
         const voiceEnd = 1 + VOICE_OPERAND_SIZE;
         const start = voiceEnd + end;
-        return { ...policy, value, kBody: { start, dispatchOffsets: [voiceEnd, start] } };
+        return { ...policy, value, measuredBody: { start, dispatchOffsets: [voiceEnd, start] } };
     }
     if (value === "3") return policy;
-    if (value === "4") return { ...policy, value, kBody: { start: end, dispatchOffsets: [] } };
+    if (value === "4") return { ...policy, value, measuredBody: { start: end, dispatchOffsets: [] } };
     if (value === "" || value === "1" || value === "2") {
-        return { ...policy, value, kBody: { start: end, dispatchOffsets: [end] } };
+        return { ...policy, value, measuredBody: { start: end, dispatchOffsets: [end] } };
     }
     return null;
+}
+
+// Motion digits for each expression, in unvoiced and voiced order.
+const SEPARATOR_MOTIONS = {
+    "#E_0": ["2", "0"],
+    "#E_2": ["24", ""],
+    "#E_4": ["0", "04"],
+    "#E_8": ["04", "024"],
+    "#E[1]": ["0", "024"],
+    "#E[3]": ["02", "4"],
+    "#E[5]": ["04", ""],
+    "#E[9]": ["04", "02"],
+};
+
+function separatorPresentationPolicy(text, tokens, boundary, voiced) {
+    if (boundary !== 0x02 || tokens.length !== 3) return null;
+    const [expression, motion, balloon] = tokens;
+    if (motion.family !== "M" || balloon.family !== "B" || balloon.value !== "0") return null;
+    const spelling = text.slice(0, expression.end);
+    if (!SEPARATOR_MOTIONS[spelling]?.[Number(voiced)].includes(motion.value)) return null;
+    const prefixStart = 1 + (voiced ? 1 + VOICE_OPERAND_SIZE : 0);
+    const start = prefixStart + balloon.end;
+    const dispatchOffsets = voiced ? [1, prefixStart] : [prefixStart];
+    dispatchOffsets.push(prefixStart + motion.start, prefixStart + balloon.start, start);
+    return { family: "E/M/B", entry: "separator", expression: spelling, motion: motion.value,
+        measuredAdvances: true, measuredBody: { start, dispatchOffsets, displayOffset: 1 } };
 }
 
 function rubySourcePlan(tokens, text, body, separator) {
@@ -167,11 +193,18 @@ function decodePages(address, shadow = false, trace = null) {
             const ruby = ordinary && tokens.length && boundary === 0x02
                 ? rubySourcePlan(tokens, sourceBody, body, separator) : null;
             const entry = separator === null ? "exact-start" : "separator";
-            const policy = sourceBody === body && !body.includes("#") ? presentationPolicy(tokens, boundary, voiced) : null;
-            const presentation = policy?.entry === entry &&
-                (!policy.kBody || body.split("\n").every(row => row.trim())) ? policy : null;
+            let presentation = null;
+            if (sourceBody === body && !body.includes("#")) {
+                const policy = presentationPolicy(tokens, boundary, voiced) ??
+                    (separator && separatorPresentationPolicy(text, tokens, boundary, voiced));
+                if (policy?.entry === entry) {
+                    const rows = body.split("\n");
+                    if ((!policy.measuredBody || rows.every(row => row.trim())) &&
+                        (!policy.expression || new Set(rows).size === rows.length)) presentation = policy;
+                }
+            }
             const leadingVoice = voiced && boundary === 0x02 && text === body && !body.includes("#");
-            const voiceEntry = leadingVoice || (voiced && Boolean(presentation?.kBody));
+            const voiceEntry = leadingVoice || (voiced && Boolean(presentation?.measuredBody));
             const trailingEmptyLine = page.ordinary && tokens.length === 1 && tokens[0].family === "k" &&
                 entry === "exact-start" && boundary === 0x02 && sourceBody === body && !body.includes("#") &&
                 body.endsWith("\n") && body.indexOf("\n") === body.length - 1;
@@ -192,10 +225,10 @@ function decodePages(address, shadow = false, trace = null) {
                         if (trailingEmptyLine) page.preparedEntry.trailingEmptyLine = true;
                         if (voiceEntry) page.preparedEntry.voiceEntry = entry;
                         if (presentation) page.preparedEntry.presentation = { family: presentation.family, entry };
-                        if (presentation?.kBody) {
-                            page.preparedEntry.kBody = presentation.kBody;
-                            page.preparedEntry.presentation.value = presentation.value;
-                        }
+                        if (presentation?.measuredBody) page.preparedEntry.measuredBody = presentation.measuredBody;
+                        if (presentation?.value !== undefined) page.preparedEntry.presentation.value = presentation.value;
+                        if (presentation?.expression) Object.assign(page.preparedEntry.presentation,
+                            { expression: presentation.expression, motion: presentation.motion });
                         if (ruby) page.rubyPlan = ruby.slots;
                         delete page.geometryDetail;
                     }

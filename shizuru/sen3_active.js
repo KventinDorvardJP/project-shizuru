@@ -82,7 +82,7 @@ function rubyDrawRoles(image) {
     };
 }
 
-function kParserEntry({ rsp, rcx, rbx }, sample, frame) {
+function measuredParserEntry({ rsp, rcx, rbx }, sample, frame) {
     frame.parserFrame = rsp.sub(0x488);
     try {
         const source = rsp.add(0x28).readPointer();
@@ -103,7 +103,7 @@ function kParserEntry({ rsp, rcx, rbx }, sample, frame) {
     }
 }
 
-function readKRun(context, text, frame, sample, sites) {
+function readMeasuredBodyRun(context, text, frame, sample, sites) {
     const entry = sample.page.preparedEntry;
     const flush = nativeFlush(context, frame.parserFrame, entry, sites);
     const end = frame.rowStart + flush.bytes.length;
@@ -119,13 +119,15 @@ function readKRun(context, text, frame, sample, sites) {
     return run;
 }
 
-function samplePageWindow(image, sites, sample, bind, currentK, observe, finish) {
+function samplePageWindow(image, sites, sample, bind, currentMeasured, observe, finish) {
     // The observed body caller enters this parser synchronously. At its first
     // display callback RSI is the source cursor after applying the page offset.
     const frames = new Map();
     const listeners = [];
-    const k = sample.kSites;
-    const kBody = sample.page.preparedEntry?.kBody;
+    const flushSites = sample.measuredSites;
+    const measuredBody = sample.page.preparedEntry?.measuredBody;
+    const separatorEntry = measuredBody?.displayOffset === 1;
+    const family = separatorEntry ? "separator-entry presentation" : "exact-start K";
     const pending = new Set();
     let entries = 0;
     let wrappers = 0;
@@ -145,7 +147,7 @@ function samplePageWindow(image, sites, sample, bind, currentK, observe, finish)
         listeners.push(Interceptor.attach(image.base.add(0x301b20), {
             onEnter() {
                 if (closed) return;
-                if (k && ++entries > 128) {
+                if (flushSites && ++entries > 128) {
                     candidate = null;
                     return stop(null);
                 }
@@ -153,15 +155,15 @@ function samplePageWindow(image, sites, sample, bind, currentK, observe, finish)
                 if (this.returnAddress.equals(sites.parserCaller)) {
                     this.frame = { seenCursor: false, matches: false, runs: [] };
                     frames.set(this.threadId, this.frame);
-                    if (k) {
+                    if (flushSites) {
                         const frame = this.frame;
-                        frame.rowStart = kBody.start;
+                        frame.rowStart = measuredBody.start;
                         frame.prefixStep = 0;
-                        kParserEntry(this.context, sample, frame);
+                        measuredParserEntry(this.context, sample, frame);
                         if (frame.relevant) {
                             pending.add(frame);
                             latestRelevant = frame;
-                            frame.valid = frame.valid && currentK(sample);
+                            frame.valid = frame.valid && currentMeasured(sample);
                         }
                     }
                 } else {
@@ -173,23 +175,24 @@ function samplePageWindow(image, sites, sample, bind, currentK, observe, finish)
                 if (this.previous) frames.set(this.threadId, this.previous);
                 else frames.delete(this.threadId);
                 const frame = this.frame;
-                if (k) {
+                if (flushSites) {
                     if (!pending.delete(frame)) return;
-                    if (!currentK(sample)) return;
+                    if (!currentMeasured(sample)) return;
                     if (frame !== latestRelevant || !frame.matches || frame.wrapperStack ||
-                        frame.prefixStep !== kBody.dispatchOffsets.length ||
+                        frame.prefixStep !== measuredBody.dispatchOffsets.length ||
                         frame.runs.length !== sample.lines.length ||
                         frame.rowStart !== sample.page.preparedEntry.bytes.length || !commandEnabled(frame)) {
                         candidate = null;
-                        sample.kFailure = frame.error ?? "incomplete or unqualified exact-start K parser invocation";
+                        sample.measuredFailure = frame.error ?? `incomplete or unqualified ${family} parser invocation`;
                         return;
                     }
                     const signature = JSON.stringify(frame.runs);
-                    if (sample.kSignature && signature !== sample.kSignature) {
+                    if (sample.measuredSignature && signature !== sample.measuredSignature) {
                         return stop("matching page drawn with conflicting geometry");
                     }
-                    sample.kSignature = signature;
-                    candidate = { runs: frame.runs, bound: true, measuredAdvances: true };
+                    sample.measuredSignature = signature;
+                    candidate = { runs: frame.runs, bound: true, measuredAdvances: true,
+                        command: separatorEntry ? frame.command : null };
                     // Close at a completed parser boundary before the hard
                     // draw limit can cut a busy frame in half.
                     if (!pending.size && frame.lastVisit >= 64) stop(null);
@@ -209,7 +212,7 @@ function samplePageWindow(image, sites, sample, bind, currentK, observe, finish)
                 }
             },
         }));
-        if (k) listeners.push(Interceptor.attach(k.wrapper, function () {
+        if (flushSites) listeners.push(Interceptor.attach(flushSites.wrapper, function () {
             if (closed) return;
             if (++wrappers > 128) {
                 candidate = null;
@@ -219,13 +222,13 @@ function samplePageWindow(image, sites, sample, bind, currentK, observe, finish)
             if (!frame?.relevant) return;
             try {
                 const stack = this.context.rsp;
-                if (frame.prefixStep !== kBody.dispatchOffsets.length) {
-                    throw new Error("exact-start K prefix dispatch incomplete");
+                if (frame.prefixStep !== measuredBody.dispatchOffsets.length) {
+                    throw new Error(`${family} prefix dispatch incomplete`);
                 }
                 if (!frame.matches || frame.wrapperStack || frame.runs.length >= sample.lines.length ||
-                    !stack.readPointer().equals(k.wrapperCaller) || !commandEnabled(frame, true) ||
-                    !currentK(sample, frame)) {
-                    throw new Error("unqualified exact-start K wrapper or command state");
+                    !stack.readPointer().equals(flushSites.wrapperCaller) || !commandEnabled(frame, true) ||
+                    !currentMeasured(sample, frame)) {
+                    throw new Error(`unqualified ${family} wrapper or command state`);
                 }
                 frame.wrapperStack = stack;
             } catch (error) {
@@ -236,12 +239,12 @@ function samplePageWindow(image, sites, sample, bind, currentK, observe, finish)
         stop = watchNativeRuns(sites, threadId => frames.get(threadId)?.matches,
             (threadId, context, text, visits) => {
                 const frame = frames.get(threadId);
-                if (k) {
+                if (flushSites) {
                     try {
-                        if (!commandEnabled(frame, true) || !currentK(sample, frame)) {
-                            throw new Error("unqualified exact-start K draw owner, source or command state");
+                        if (!commandEnabled(frame, true) || !currentMeasured(sample, frame)) {
+                            throw new Error(`unqualified ${family} draw owner, source or command state`);
                         }
-                        frame.runs.push(readKRun(context, text, frame, sample, k));
+                        frame.runs.push(readMeasuredBodyRun(context, text, frame, sample, flushSites));
                         frame.lastVisit = visits;
                     } catch (error) {
                         frame.error = error.message;
@@ -272,7 +275,7 @@ function samplePageWindow(image, sites, sample, bind, currentK, observe, finish)
             }, (error, visits) => {
                 if (pending.size) {
                     candidate = null;
-                    sample.kFailure = "in-flight exact-start K parser invocation at sampling cutoff";
+                    sample.measuredFailure = `in-flight ${family} parser invocation at sampling cutoff`;
                 }
                 cleanup();
                 if (sample.page.preparedEntry?.trailingEmptyLine && completeFrames < 2) candidate = null;
@@ -281,18 +284,24 @@ function samplePageWindow(image, sites, sample, bind, currentK, observe, finish)
         observe((threadId, context) => {
             const frame = frames.get(threadId);
             if (!frame) return;
-            if (k && frame.prefixStep < kBody.dispatchOffsets.length &&
-                !context.rbp.equals(frame.parserFrame)) return;
+            if (flushSites && frame.prefixStep < measuredBody.dispatchOffsets.length &&
+                !context.rbp.equals(frame.parserFrame)) {
+                if (separatorEntry && frame.relevant) {
+                    frame.error = "unqualified separator-entry presentation prefix frame";
+                    frame.valid = frame.matches = false;
+                }
+                return;
+            }
             if (!frame.seenCursor) {
                 frame.seenCursor = true;
-                if (k) {
+                if (flushSites) {
                     if (!frame.relevant && !context.rsi.equals(sample.page.preparedEntry.cursor)) return;
                     if (!pending.has(frame)) {
                         pending.add(frame);
                         latestRelevant = frame;
                     }
                     frame.matches = Boolean(frame.valid && context.rbp.equals(frame.parserFrame) &&
-                        commandEnabled(frame, true) && bind(sample, context, true) && currentK(sample, frame));
+                        commandEnabled(frame, true) && bind(sample, context, true) && currentMeasured(sample, frame));
                     return;
                 }
                 frame.parserFrame = context.rbp;
@@ -300,12 +309,12 @@ function samplePageWindow(image, sites, sample, bind, currentK, observe, finish)
                 frame.matches = sample.geometry && (sample.page.preparedEntry
                     ? frame.bound
                     : context.rsi.equals(sample.page.start) && (frame.bound || !sample.textbox));
-            } else if (k && frame.matches && frame.prefixStep < kBody.dispatchOffsets.length) {
+            } else if (flushSites && frame.matches && frame.prefixStep < measuredBody.dispatchOffsets.length) {
                 // Observe only the first dispatch after each admitted command.
                 // Later glyph dispatches use the existing wrapper/draw checks.
-                const next = sample.page.preparedEntry.cursor.add(kBody.dispatchOffsets[frame.prefixStep]);
-                if (!context.rsi.equals(next) || !commandEnabled(frame, true) || !currentK(sample, frame)) {
-                    frame.error = "unqualified exact-start K prefix dispatch";
+                const next = sample.page.preparedEntry.cursor.add(measuredBody.dispatchOffsets[frame.prefixStep]);
+                if (!context.rsi.equals(next) || !commandEnabled(frame, true) || !currentMeasured(sample, frame)) {
+                    frame.error = `unqualified ${family} prefix dispatch`;
                     frame.matches = false;
                     return;
                 }
@@ -362,7 +371,7 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
     const retryDelays = [0, 300, 700, 1400, 2300];
     let observeCursor = null;
     let classifyRuby;
-    let kSites;
+    let measuredSites;
 
     function retire() {
         const previous = active;
@@ -370,7 +379,7 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
         if (previous) {
             clearTimeout(previous.timer);
             if (previous.lookupTimer !== undefined) clearInterval(previous.lookupTimer);
-            if (previous.kTimer !== undefined) clearInterval(previous.kTimer);
+            if (previous.bindingTimer !== undefined) clearInterval(previous.bindingTimer);
             previous.stop?.(null);
         }
         return previous;
@@ -411,7 +420,7 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
         }
     }
 
-    function currentK(sample, frame) {
+    function currentMeasured(sample, frame) {
         if (active !== sample) return false;
         if (!stillPrepared(sample.page.preparedEntry) || (sample.textbox && !stillBound(sample))) {
             clear("textbox-binding-lost");
@@ -425,8 +434,8 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
                 clear("textbox-binding-changed");
                 return false;
             }
-            if (sample.lookupTimer === undefined && sample.kTimer === undefined) {
-                sample.kTimer = setInterval(() => currentK(sample), 75);
+            if (sample.lookupTimer === undefined && sample.bindingTimer === undefined) {
+                sample.bindingTimer = setInterval(() => currentMeasured(sample), 75);
             }
             return true;
         } catch (_) {
@@ -446,7 +455,7 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
             const object = dismissal.textbox(context, sample.page, parserQualified);
             if (!object) return false;
             sample.textbox ??= object;
-            if (sample.kSites && !sample.textbox.equals(object)) clear("textbox-binding-changed");
+            if (sample.measuredSites && !sample.textbox.equals(object)) clear("textbox-binding-changed");
             return sample.textbox.equals(object);
         } catch (_) {
             // Unqualified frames cannot establish a lifecycle binding.
@@ -462,7 +471,13 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
             const owner = dismissal?.textboxObject(rbp, parserQualified);
             if (!owner || !dismissal.matchesTextbox(owner, sample.page, rsi) || !stillPrepared(entry)) return;
             if (sample.lookupOwner) {
-                if (!sample.lookupOwner.equals(owner) || !sample.lookupCursor.equals(rsi)) clear("textbox-binding-changed");
+                if (sample.lookupOwner.equals(owner) && sample.lookupCursor.equals(rsi)) return;
+                // The same typed owner can move from display to parser entry.
+                if (sample.measuredSites && sample.page.preparedEntry.measuredBody.displayOffset === 1 &&
+                    parserQualified && sample.lookupOwner.equals(owner) &&
+                    sample.lookupCursor.equals(sample.page.start) && rsi.equals(entry.cursor)) {
+                    sample.lookupCursor = rsi;
+                } else clear("textbox-binding-changed");
                 return;
             }
             sample.lookupOwner = owner;
@@ -471,7 +486,7 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
             sample.lookupTimer = setInterval(() => {
                 if (active !== sample) return;
                 try {
-                    if (dismissal.matchesTextbox(owner, sample.page, rsi) && stillPrepared(entry)) return;
+                    if (dismissal.matchesTextbox(owner, sample.page, sample.lookupCursor) && stillPrepared(entry)) return;
                 } catch (_) {
                     // The textbox no longer supplies readable ownership evidence.
                 }
@@ -485,13 +500,17 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
     function schedule(sample, attempt) {
         sample.timer = setTimeout(() => {
             if (active !== sample) return;
-            sample.stop = samplePageWindow(image, sites, sample, bind, currentK, handler => { observeCursor = handler; },
+            sample.stop = samplePageWindow(image, sites, sample, bind, currentMeasured, handler => { observeCursor = handler; },
                 (error, candidate, visits) => {
                     if (active !== sample) return;
                     sample.stop = null;
                     sample.visits += visits;
                     if (!sample.geometry && ((ocr ? sample.lookupOwner : sample.textbox) || error)) return;
-                    if (candidate && sample.kSites && !currentK(sample)) return;
+                    if (candidate && sample.measuredSites && !currentMeasured(sample)) return;
+                    if (candidate?.command && !commandEnabled(candidate)) {
+                        candidate = null;
+                        sample.measuredFailure = "separator-entry presentation command state changed before publication";
+                    }
                     if (candidate && sample.page.preparedEntry && !stillPrepared(sample.page.preparedEntry)) {
                         report(sample, "prepared page changed during sampling", [], sample.visits,
                             Boolean(sample.textbox));
@@ -509,7 +528,7 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
                     } else if (attempt + 1 < retryDelays.length) {
                         schedule(sample, attempt + 1);
                     } else if (sample.geometry) {
-                        report(sample, sample.kFailure ?? "no complete corresponding body draw within sampling limits",
+                        report(sample, sample.measuredFailure ?? "no complete corresponding body draw within sampling limits",
                             [], sample.visits, Boolean(sample.textbox));
                     }
                 });
@@ -558,28 +577,35 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
                     return;
                 }
             }
-            const exactK = Boolean(page.preparedEntry?.kBody);
-            let kError;
-            if (exactK) {
+            const measuredBody = page.preparedEntry?.measuredBody;
+            let entryError;
+            if (measuredBody) {
                 try {
-                    if (!context.rsi.equals(page.preparedEntry.cursor)) throw new Error("exact-start K display missed exact start");
-                    kSites ??= nativeFlushSites(image, sites);
+                    const { cursor } = page.preparedEntry;
+                    if (measuredBody.displayOffset === 1) {
+                        const displayCursor = cursor.add(1);
+                        if (!displayCursor.equals(page.start) || !context.rsi.equals(displayCursor) ||
+                            !stillPrepared(page.preparedEntry)) {
+                            throw new Error("separator-entry presentation display missed verified page start");
+                        }
+                    } else if (!context.rsi.equals(cursor)) throw new Error("exact-start K display missed exact start");
+                    measuredSites ??= nativeFlushSites(image, sites);
                 } catch (error) {
-                    kError = error.message;
+                    entryError = error.message;
                 }
             }
-            const detail = kError ?? page.geometryDetail
+            const detail = entryError ?? page.geometryDetail
                 ?? (!page.ordinary && !page.preparedEntry ? "page uses controls outside the ordinary geometry path"
                     : lines.length > 128 ? "decoded page exceeds 128 lines"
                     : lines.includes("") ? "decoded page contains an empty line"
                     : new Set(lines).size !== lines.length ? "decoded page contains repeated lines" : null);
             const geometry = detail === null;
             active = { id, page, lines, visits: 0, geometry, classifyRuby,
-                kSites: exactK && geometry ? kSites : null };
+                measuredSites: measuredBody && geometry ? measuredSites : null };
             bind(active, context);
             if (!geometry) {
                 report(active, detail, [], 0, Boolean(active.textbox));
-                if ((exactK && !ocr) || (ocr ? active.lookupOwner : active.textbox)) return;
+                if ((measuredBody && !ocr) || (ocr ? active.lookupOwner : active.textbox)) return;
             }
             schedule(active, 0);
         },

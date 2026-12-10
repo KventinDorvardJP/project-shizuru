@@ -4,6 +4,8 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 const { gunzipSync } = require("node:zlib");
+const { decodePages } = require("../shizuru/sen3.js");
+const { pointer } = require("../docs/investigations/cs3-renderer-research/offline-decoder.cjs");
 
 const source = ["sen3_sample", "sen3_active", "sen3"].map(name =>
     fs.readFileSync(require.resolve("../shizuru/" + name + ".js"), "utf8")).join("\n");
@@ -165,7 +167,7 @@ function harness(ocr = false) {
         int(c.r10.address + d.glyphs.length * 4, d.glyph_state === "terminated" ? -1 : 0, 4);
         return c;
     }
-    function invoke(record, invocation, beforeExit, { modelFirstCursor = false } = {}) {
+    function invoke(record, invocation, beforeExit, { modelFirstCursor = false, recordedPrefixOwner = false } = {}) {
         const frame = number(invocation.parser_base);
         const command = number(invocation.command_owner);
         const rsp = number(invocation.stack);
@@ -192,6 +194,12 @@ function harness(ocr = false) {
                 // The recorder retains no wrapper-time command byte. The VM
                 // leaves the last observed byte in place until another observation.
                 int(commandFlag, event.command_flag ?? 0xff, 1);
+                if (recordedPrefixOwner) {
+                    const locals = Buffer.from(event.parser_locals_hex ?? "", "hex");
+                    // Missing owner bytes must not inherit the previous callback's value.
+                    int(frame - 0x30, 0);
+                    write(frame - 0x30, locals.subarray(0x50, 0x58));
+                }
                 display(invocation, event.cursor, event.frame, event.threadId);
             } })),
             ...invocation.wrappers.map(w => ({ seq: w.seq, run() {
@@ -236,12 +244,13 @@ function example(tag = "#4K", prefixOffsets = [0]) {
         exit_owner: { ...owner }, entry_command_flag: 0, exit_command_flag: 0, exit: {}, wrappers: [], draws: [],
         dispatch: prefixOffsets.map((offset, index) => ({ seq: index, cursor: cursor + offset, command_flag: 0 })) };
     let rowEnd = tag.length;
+    const firstWrapper = Math.max(3, prefixOffsets.length);
     for (const [index, row] of text.split("\n").entries()) {
         const bytes = Buffer.from(row);
         rowEnd += bytes.length + 1;
         const stack = frame - 0x900;
-        pass.wrappers.push({ seq: 3 + index * 2, return_rva: 0x304fc5, registers: { rsp: stack + 0x720 } });
-        pass.draws.push({ seq: 4 + index * 2, native_callers: true, command_flag: 0,
+        pass.wrappers.push({ seq: firstWrapper + index * 2, return_rva: 0x304fc5, registers: { rsp: stack + 0x720 } });
+        pass.draws.push({ seq: firstWrapper + 1 + index * 2, native_callers: true, command_flag: 0,
             registers: { r11: stack, rbp: frame - 0xa00, rdi: frame + 0x190, rbx: bytes.length,
                 r10: 0x370000, r15: 0x390000 },
             route: { shared_return_rva: 0x305a94, wrapper_return_rva: 0x304fc5, saved_frame: stack + 0x828,
@@ -516,6 +525,201 @@ test("an added form withholds interrupted work, recovers on a consistent pass an
     assert.match(cutoff.result().error, /in-flight/);
 });
 
+function separatorExample(expression = "#E_0", motion = "0", voiced = true) {
+    const voicePrefix = voiced ? voice : "";
+    const motionOffset = 1 + voicePrefix.length + expression.length;
+    const offsets = voiced ? [0, 1, 1 + voice.length] : [0, 1];
+    offsets.push(motionOffset, motionOffset + 4, motionOffset + 8);
+    const { record, pass } = example(`\x03${voicePrefix}${expression}#M_${motion}#B_0`, offsets);
+    record.display.cursor++;
+    return { record, pass };
+}
+
+test("the source gate admits exactly the new voice-sensitive separator pairings and preserves legacy policies", () => {
+    const body = "𠮷字\x01次\x02";
+    const entry = source => decodePages(pointer(Buffer.from(source + "\0"))).at(-1).preparedEntry;
+    const allowed = [
+        ["#E_0", ["2"], ["0"]],
+        ["#E_2", ["2", "4"], []],
+        ["#E_4", ["0"], ["0", "4"]],
+        ["#E_8", ["0", "4"], ["0", "2", "4"]],
+        ["#E[1]", ["0"], ["0", "2", "4"]],
+        ["#E[3]", ["0", "2"], ["4"]],
+        ["#E[5]", ["0", "4"], []],
+        ["#E[9]", ["0", "4"], ["0", "2"]],
+        ["#E_6", [], []],
+        ["#E[01]", [], []],
+    ];
+    for (const [expression, unvoiced, voiced] of allowed) {
+        for (const [leadingVoice, motions] of [["", unvoiced], [voice, voiced]]) {
+            for (const motion of ["0", "1", "2", "3", "4", "9", "A"]) {
+                const prefix = `${expression}#M_${motion}#B_0`;
+                const decoded = entry("\x03" + leadingVoice + prefix + body);
+                if (motions.includes(motion)) {
+                    assert.deepEqual(decoded.presentation, { family: "E/M/B", entry: "separator", expression, motion });
+                    assert.equal(decoded.measuredBody.start, 1 + leadingVoice.length + prefix.length);
+                    assert.equal(decoded.voiceEntry, leadingVoice ? "separator" : undefined);
+                } else if (!leadingVoice && (prefix === "#E_0#M_0#B_0" ||
+                    prefix === "#E_2#M_0#B_0" || prefix === "#E_2#M_A#B_0")) {
+                    assert.deepEqual(decoded.presentation, { family: "E/M/B", entry: "separator" });
+                    assert.equal(decoded.measuredBody, undefined);
+                } else assert.equal(decoded, undefined, prefix);
+            }
+        }
+    }
+    assert.equal(entry("\x03#E[5]" + body).presentation.family, "E[]");
+    const prefix = "#E_0#M_0#B_0";
+    for (const source of [
+        voice + prefix + body, "\x02" + voice + prefix + body,
+        "\x03\x11\0\0\0\0" + prefix + body, "\x03\x11\x01\0\x01\0" + prefix + body,
+        "\x03\x11\x01\0\0\x01" + prefix + body,
+        "\x03" + voice + "#M_0#E_0#B_0" + body, "\x03" + voice + "#E_0#B_0#M_0" + body,
+        "\x03" + voice + "#E_0#M_0#B_1" + body, "\x03" + voice + prefix + "#K" + body,
+        "\x03" + voice + prefix + "字#k次\x02", "\x03" + voice + prefix + "字\x0b次\x02",
+        "\x03" + voice + prefix + "字\x01字\x02", "\x03" + voice + prefix + "字\x01 \x02",
+        "\x03" + voice + prefix + "字\\n次\x02", "\x03" + voice + prefix + "字\x03",
+    ]) assert.equal(entry(source), undefined, JSON.stringify(source));
+});
+
+test("separator display and parser entry checks permit a fresh typed binding with independent OCR", () => {
+    const { record, pass } = separatorExample();
+    for (const ocr of [false, true]) {
+        const h = harness(ocr);
+        h.begin(record, null);
+        assert.equal(h.events.some(event => event.type === "page-lookup-bound"), false);
+        h.invoke(record, pass);
+        h.finish();
+        assert.equal(h.result().error, null);
+        assert.deepEqual(h.result().presentation, { family: "E/M/B", entry: "separator", expression: "#E_0", motion: "0" });
+        assert.equal(h.result().voiceEntry, "separator");
+        assert.equal(h.result().dismissalBound, true);
+        assert.equal(h.result().measuredAdvances, true);
+        assert.deepEqual(h.result().runs.map(run => run.text), ["𠮷字", "次"]);
+        assert.equal(h.events.filter(event => event.type === "page-lookup-bound").length, Number(ocr));
+        assert.ok(!h.events.some(event => event.type === "page-shadow"));
+        h.dismiss(pass);
+        assert.equal(h.events.at(-1).reason, "native-close");
+    }
+    const ocr = harness(true);
+    ocr.begin(record, { ...pass, binding: { ...pass.binding, input_offset: 1 } });
+    assert.equal(ocr.events.filter(event => event.type === "page-lookup-bound").length, 1);
+    ocr.invoke(record, pass);
+    ocr.finish();
+    assert.equal(ocr.result().error, null);
+    for (const poll of ocr.intervals.values()) poll();
+    assert.equal(ocr.events.filter(event => event.type === "page-lookup-bound").length, 1);
+    assert.ok(!ocr.events.some(event => event.type === "page-invalidated"));
+
+    const lateDisplay = harness();
+    lateDisplay.begin(record, null, record.display.cursor + 1);
+    assert.match(lateDisplay.result().error, /display missed verified page start/);
+    const earlyDisplay = harness();
+    earlyDisplay.begin(record, null, record.display.cursor - 1);
+    assert.ok(!earlyDisplay.events.some(event => event.type === "dialogue"));
+
+    // The old separator remains readable, but the new preparation starts
+    // after it and cannot reuse its entry or recover through the delayed pass.
+    const reused = harness();
+    reused.begin(record, null);
+    reused.begin({ ...record, prepared: { address: record.display.cursor, hex: record.prepared.hex.slice(2) } }, null);
+    assert.equal(reused.result().error, "page uses controls outside the ordinary geometry path");
+    reused.invoke(record, pass);
+    reused.finish();
+    assert.ok(!reused.events.some(event => event.type === "page-runs" && !event.error));
+});
+
+test("separator geometry requires one complete, enabled and current parser pass", () => {
+    for (const mutate of [
+        pass => { pass.input_offset = 1; },
+        pass => { pass.binding.input_offset = 1; },
+        pass => { pass.mode = 2; },
+        pass => { delete pass.entry_command_flag; },
+        pass => { pass.dispatch.shift(); },
+        pass => { pass.dispatch.splice(1, 1); },
+        pass => { pass.dispatch.pop(); },
+        pass => { [pass.dispatch[2].seq, pass.dispatch[3].seq] = [3, 2]; },
+        pass => { pass.dispatch[3].cursor++; },
+        pass => { pass.dispatch[3].command_flag = 1; },
+        pass => { delete pass.dispatch[3].command_flag; },
+        pass => { pass.dispatch[3].frame = pass.parser_base + 0x1000; },
+        pass => { pass.dispatch[3].threadId = 2; },
+        pass => { pass.wrappers.pop(); },
+        pass => { pass.draws.pop(); },
+        pass => { pass.draws.at(-1).route.saved_cursor--; },
+        pass => { pass.draws.at(-1).route.flush_return_rva = 0x3021df; },
+        pass => { pass.draws.at(-1).scratch.hex = Buffer.from("外").toString("hex"); },
+        pass => { pass.draws.at(-1).glyphs[0].key++; },
+        pass => { pass.draws.at(-1).glyph_state = "truncated"; },
+        pass => { pass.draws.at(-1).metrics.transform = 1; },
+        pass => { pass.draws.at(-1).metrics.x_bits = 0x7f800000; },
+        pass => { pass.exit = null; },
+        pass => { pass.exit_command_flag = 1; },
+        pass => { pass.exit_owner.input_offset = 1; },
+    ]) {
+        const { record, pass } = separatorExample();
+        const h = harness();
+        h.begin(record, null);
+        h.invoke(record, pass);
+        const bad = structuredClone(pass);
+        mutate(bad);
+        const late = h.invoke(record, bad);
+        h.finish();
+        late?.();
+        assert.ok(!h.events.some(event => event.type === "page-runs" && !event.error), mutate.toString());
+        assert.ok(h.result()?.error || h.events.at(-1).type === "page-invalidated", mutate.toString());
+    }
+});
+
+test("separator sampling withholds at cutoff and publishes only a fresh consistent pass", () => {
+    const { record, pass } = separatorExample("#E[5]", "4", false);
+    for (const conflict of [false, true]) {
+        const h = harness();
+        h.begin(record, null);
+        h.invoke(record, pass);
+        h.invoke(record, { ...pass, dispatch: pass.dispatch.slice(0, 1) });
+        const next = structuredClone(pass);
+        if (conflict) next.draws[0].metrics.x_bits++;
+        h.invoke(record, next);
+        h.finish();
+        if (conflict) assert.match(h.result().error, /conflicting geometry/);
+        else assert.equal(h.result().error, null);
+    }
+    const cutoff = harness();
+    cutoff.begin(record, null);
+    cutoff.invoke(record, pass);
+    cutoff.noise(125);
+    cutoff.invoke(record, pass);
+    cutoff.finish();
+    assert.match(cutoff.result().error, /in-flight/);
+    assert.equal(cutoff.result().visits, 128);
+
+    const disabled = harness();
+    disabled.begin(record, null);
+    disabled.invoke(record, pass);
+    disabled.int(pass.command_owner + 0x2452, 1, 1);
+    disabled.finish();
+    assert.match(disabled.result().error, /command state changed before publication/);
+
+    for (const retire of [
+        h => h.dismiss(pass, true),
+        h => h.begin(record, null),
+        h => h.int(record.prepared.address, 2, 1),
+        h => h.int(pass.binding.object + 0x7c8, 1),
+        h => h.invoke(record, { ...pass, binding: { ...pass.binding, object: 0x361000 } }),
+    ]) {
+        const h = harness();
+        h.begin(record, null);
+        h.invoke(record, pass);
+        const late = h.invoke(record, { ...pass, exit: null });
+        retire(h);
+        for (const poll of h.intervals.values()) poll();
+        h.finish();
+        late();
+        assert.ok(h.events.some(event => event.type === "page-invalidated" && event.pageId === 1), retire.toString());
+        assert.ok(!h.events.some(event => event.type === "page-runs" && event.pageId === 1 && !event.error));
+    }
+});
+
 const store = process.env.SHIZURU_K4_SPECIMENS;
 test("retained exact-start #4K and #3K operands through the production sampler", { skip: !store }, t => {
     const counts = {};
@@ -562,41 +766,56 @@ test("retained exact-start #4K and #3K operands through the production sampler",
 });
 
 const chapter2 = process.env.SHIZURU_K_PREFIX_SPECIMENS;
-test("retained separator displays and later parser entries against current admission", { skip: !chapter2 }, t => {
+test("retained separator entries through the production sampler with recorded prefix callbacks", { skip: !chapter2 }, t => {
     const names = fs.readdirSync(chapter2);
-    for (const page of [42, 59, 185, 343, 368]) {
+    const expected = new Map([[42, [27533]], [59, []], [185, [128393]], [343, [236240, 236552, 236564]], [368, []]]);
+    let emittedPasses = 0, totalPasses = 0, emittedOccurrences = 0;
+    for (const [page, expectedPasses] of expected) {
         const key = `-b9b6c97688e34a6fb841ff68dae63f2f-${String(page).padStart(6, "0")}-`;
         const matches = names.filter(name => name.includes(key) && name.endsWith(".json.gz"));
         assert.equal(matches.length, 1);
         const { native: record } = JSON.parse(gunzipSync(fs.readFileSync(path.join(chapter2, matches[0]))));
         assert.equal(record.display.invocation_seq, null);
         assert.equal(number(record.display.cursor), number(record.prepared.address) + 1);
-        if (page !== 343) {
-            const h = harness();
-            h.begin(record, null);
-            assert.equal(h.events.find(event => event.type === "dialogue").text, record.capture_text);
-            assert.equal(h.result()?.error, "page uses controls outside the ordinary geometry path");
-            t.diagnostic(`p${page}: rejected at source admission`);
-            continue;
-        }
+        const bytes = Buffer.concat([Buffer.from(record.prepared.hex, "hex"), Buffer.from([0])]);
+        const entry = decodePages(pointer(bytes)).at(-1).preparedEntry;
+        assert.equal(entry.presentation.family, "E/M/B");
+        assert.equal(entry.presentation.entry, "separator");
+        assert.equal(entry.measuredBody?.displayOffset, page === 343 ? undefined : 1);
         const passes = record.invocations.filter(pass => record.display.seq < pass.entry.seq && pass.nested_under === null);
-        let published = 0;
+        const published = [];
         for (const pass of passes) {
             const h = harness();
             h.begin(record, null);
             assert.equal(h.events.find(event => event.type === "dialogue").text, record.capture_text);
-            h.invoke(record, pass);
+            h.invoke(record, pass, undefined, { recordedPrefixOwner: page !== 343 });
             h.finish();
             const result = h.result();
             if (result?.error === null) {
+                assert.equal(pass.dropped, 0);
+                assert.equal(pass.errors, 0);
+                assert.equal(pass.draw_visits, pass.draws.length);
+                assert.equal(pass.wrapper_visits, pass.wrappers.length);
                 assert.equal(result.dismissalBound, true);
+                assert.equal(result.measuredAdvances, true);
                 assert.equal(result.runs.map(run => run.text).join("\n"), record.capture_text);
-                published++;
+                published.push(pass.entry.seq);
             }
         }
-        assert.equal(published, 3);
-        t.diagnostic(`p${page}: ${published} bound run sets`);
+        assert.deepEqual(published, expectedPasses);
+        if (page === 59) {
+            const h = harness();
+            h.begin(record, null);
+            for (const pass of passes) h.invoke(record, pass, undefined, { recordedPrefixOwner: true });
+            h.finish();
+            assert.ok(!h.events.some(event => event.type === "page-runs" && !event.error));
+        }
+        totalPasses += passes.length;
+        emittedPasses += published.length;
+        emittedOccurrences += Number(published.length > 0);
+        t.diagnostic(`p${page}: source admitted, ${published.length}/${passes.length} isolated passes emitted bound runs`);
     }
+    t.diagnostic(`${expected.size} admitted occurrences, ${emittedOccurrences} with runs, ${emittedPasses}/${totalPasses} passes emitted runs`);
 });
 
 test("retained Chapter 2 dispatches and body operands through the production sampler", { skip: !chapter2 }, t => {

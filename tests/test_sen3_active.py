@@ -31,15 +31,22 @@ def reports(stream):
 
 
 class ActivePageTests(unittest.TestCase):
-    def test_k_runs_publish_native_capture_indices_and_retire_on_replacement(self):
-        for value, voiced in (("4", False), ("", False), ("", True), ("1", False), ("2", False)):
-            with self.subTest(value=value, voiced=voiced):
+    def test_measured_prefix_runs_publish_native_capture_indices_and_retire_on_replacement(self):
+        cases = [
+            ({"family": "K", "entry": "exact-start", "value": value}, voiced)
+            for value, voiced in (("4", False), ("", False), ("", True), ("1", False), ("2", False))
+        ] + [
+            ({"family": "E/M/B", "entry": "separator", "expression": "#E_0", "motion": "0"}, True),
+            ({"family": "E/M/B", "entry": "separator", "expression": "#E[5]", "motion": "4"}, False),
+        ]
+        for presentation, voiced in cases:
+            with self.subTest(presentation=presentation, voiced=voiced):
                 updates = []
                 active = ActivePageDiagnostics(emit=updates.append)
-                result = {**sample(1), "presentation": {"family": "K", "entry": "exact-start", "value": value},
+                result = {**sample(1), "presentation": presentation,
                           "dismissalBound": True, "measuredAdvances": True}
                 if voiced:
-                    result["voiceEntry"] = "exact-start"
+                    result["voiceEntry"] = presentation["entry"]
                 result["runs"][0]["advances"] = [31, 34]
                 active.handle(dialogue(1))
                 active.handle(result)
@@ -48,6 +55,8 @@ class ActivePageTests(unittest.TestCase):
                 self.assertEqual(position["presentation"], result["presentation"])
                 self.assertEqual(position.get("voice_entry"), result.get("voiceEntry"))
                 self.assertEqual(position["text"], TEXT)
+                self.assertNotIn("lookup_text", position)
+                self.assertNotIn("lookup_indices", position)
                 self.assertEqual([cell["char_index"] for cell in position["cells"]], [0, 1, 3])
                 self.assertEqual([cell["left"] for cell in position["cells"]], [40, 71, 40])
                 active.handle(dialogue(2))

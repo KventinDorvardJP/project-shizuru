@@ -194,6 +194,10 @@ class ActivePageDiagnostics:
                     value = presentation.get("value")
                     if family == "K" and entry == "exact-start" and value in ("", "1", "2", "4"):
                         metadata["presentation"]["value"] = value
+                    expression, motion = presentation.get("expression"), presentation.get("motion")
+                    if (family == "E/M/B" and entry == "separator" and motion in ("0", "2", "4")
+                            and expression in ("#E_0", "#E_2", "#E_4", "#E_8", "#E[1]", "#E[3]", "#E[5]", "#E[9]")):
+                        metadata["presentation"].update(expression=expression, motion=motion)
             trailing_empty_line = payload.get("trailingEmptyLine") is True
             if trailing_empty_line:
                 metadata["trailing_empty_line"] = True
