@@ -34,6 +34,8 @@ Cloud ChatGPT supports planning and review. Local Codex handles repository work,
 
 ## Evidence and reporting
 
+For agent-requested CS3 live tests, replace `--gameplay` with `--indices` and keep character boundaries and the persistent status panel enabled. Retain the assignment's feature flags and custom index path. Enable specimen collection only when assigned. Hold Shift when testing dictionary OCR. Report mapping failures by the displayed session and page IDs, and correlate them with the private log. Character indices identify positions in the captured text. Use the terminal ready acknowledgement to confirm attachment, since the overlay session starts before the hooks are ready.
+
 Record detailed findings in `docs/investigations/`, substantial approved decisions in `docs/decisions/`, and subsystem specifications in `docs/specifications/` as needed. Keep issue summaries and links with the corresponding task.
 
 Distinguish observations, interpretations and open questions. Include the revisions, environment, method and results needed to reproduce material findings. State whether an investigated approach is feasible, infeasible or inconclusive within the tested scope.

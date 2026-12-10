@@ -267,6 +267,18 @@ Hold **Shift** as usual when you want to use Yomitan. Use `--official-index <pat
 
 The subtitle clears on advance or observed native textbox close/reset. Start a fresh page after returning focus or changing display mode. When identity, correspondence, the index or installed resources are unavailable, the subtitle area stays clear and Japanese capture and lookup continue. Conservative and inferred correspondence and the English source span are available with `--log`. Printable markup outside the recognized display rules can appear literally. [Source, lifecycle and presentation limits](docs/specifications/cs3-local-official-english.md#live-overlay)
 
+### Agent-assisted live validation
+
+For agent-requested tests, replace `--gameplay` with `--indices`. The options are mutually exclusive. Keep the default character borders and persistent status panel enabled. Retain the assignment's feature flags and any custom index selection. Enable `--specimens` only for assigned collection. For combined official English and hybrid Yomitan validation, run:
+
+```powershell
+npm.cmd --prefix overlay start -- --full-client --indices --yomitan --hybrid-ocr --official-english --log
+```
+
+The native and OCR paths share the border and index renderer. Only currently accepted cells are drawn. Hold **Shift** to request dictionary OCR when testing fallback. `--indices` enables labels for positions in the captured text. Report a mapping failure using the session and page IDs from the status panel, and correlate them with the matching private log. The panel marks active OCR results, and the terminal and log record per-provider attempts and failures.
+
+Wait for the terminal's capture-ready acknowledgement before opening fresh dialogue. The status panel can appear before attachment, and border visibility reflects accepted character geometry. Use the terminal message to confirm hook readiness.
+
 ### Automatic overlay diagnostic logs
 
 ```powershell
