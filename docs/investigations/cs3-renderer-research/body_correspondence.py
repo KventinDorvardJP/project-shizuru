@@ -17,7 +17,7 @@ from shizuru.sen3_script import Script
 from shizuru.sen3_specimen_replay import active_bytes, operands, read_specimen, source_candidates
 
 
-def compare(record, invocation, body_start=3):
+def compare(record, invocation, body_start=3, *, projected_body=None):
     """Test one recorded invocation. Keep incomplete passes independent."""
     if invocation["result"] != "terminal-body-draw":
         return invocation["result"], ()
@@ -68,7 +68,8 @@ def compare(record, invocation, body_start=3):
     if start != len(source):
         return "incomplete-source", ()
     try:
-        cells = map_page(record["capture_text"], runs, measured_advances=True)
+        text = record["capture_text"] if projected_body is None else projected_body
+        cells = map_page(text, runs, measured_advances=True)
     except ValueError:
         return "layout-mismatch", ()
     return "reconstructed", cells
@@ -119,8 +120,8 @@ def prefix_offsets(record):
     return offsets
 
 
-def compare_prefix(record, invocation, offsets):
-    outcome, cells = compare(record, invocation, offsets[-1])
+def compare_prefix(record, invocation, offsets, *, projected_body=None):
+    outcome, cells = compare(record, invocation, offsets[-1], projected_body=projected_body)
     if not cells:
         return outcome, ()
     base = int(record["prepared"]["address"], 16)

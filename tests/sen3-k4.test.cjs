@@ -113,8 +113,14 @@ function harness(ocr = false) {
     function begin(record, initial, cursor = record.display.cursor) {
         write(record.prepared.address, Buffer.concat([Buffer.from(record.prepared.hex, "hex"), Buffer.from([0])]));
         callbacks.get("prepare").call({ context: { r8: ptr(record.prepared.address) } });
-        parserMemory(initial);
-        display(initial, cursor);
+        if (initial) {
+            parserMemory(initial);
+            display(initial, cursor);
+        } else {
+            // Separator packets can retain the display cursor without its frame.
+            // Model an unreadable display stack. Only a later recorded pass can bind.
+            display({ parser_base: 0x380800, thread_id: -1 }, cursor);
+        }
         if (timers.size) tick();
     }
     function drawContext(d, invocation) {
@@ -556,6 +562,43 @@ test("retained exact-start #4K and #3K operands through the production sampler",
 });
 
 const chapter2 = process.env.SHIZURU_K_PREFIX_SPECIMENS;
+test("retained separator displays and later parser entries against current admission", { skip: !chapter2 }, t => {
+    const names = fs.readdirSync(chapter2);
+    for (const page of [42, 59, 185, 343, 368]) {
+        const key = `-b9b6c97688e34a6fb841ff68dae63f2f-${String(page).padStart(6, "0")}-`;
+        const matches = names.filter(name => name.includes(key) && name.endsWith(".json.gz"));
+        assert.equal(matches.length, 1);
+        const { native: record } = JSON.parse(gunzipSync(fs.readFileSync(path.join(chapter2, matches[0]))));
+        assert.equal(record.display.invocation_seq, null);
+        assert.equal(number(record.display.cursor), number(record.prepared.address) + 1);
+        if (page !== 343) {
+            const h = harness();
+            h.begin(record, null);
+            assert.equal(h.events.find(event => event.type === "dialogue").text, record.capture_text);
+            assert.equal(h.result()?.error, "page uses controls outside the ordinary geometry path");
+            t.diagnostic(`p${page}: rejected at source admission`);
+            continue;
+        }
+        const passes = record.invocations.filter(pass => record.display.seq < pass.entry.seq && pass.nested_under === null);
+        let published = 0;
+        for (const pass of passes) {
+            const h = harness();
+            h.begin(record, null);
+            assert.equal(h.events.find(event => event.type === "dialogue").text, record.capture_text);
+            h.invoke(record, pass);
+            h.finish();
+            const result = h.result();
+            if (result?.error === null) {
+                assert.equal(result.dismissalBound, true);
+                assert.equal(result.runs.map(run => run.text).join("\n"), record.capture_text);
+                published++;
+            }
+        }
+        assert.equal(published, 3);
+        t.diagnostic(`p${page}: ${published} bound run sets`);
+    }
+});
+
 test("retained Chapter 2 dispatches and body operands through the production sampler", { skip: !chapter2 }, t => {
     const session = "b9b6c97688e34a6fb841ff68dae63f2f";
     const names = fs.readdirSync(chapter2);
