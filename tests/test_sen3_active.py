@@ -31,6 +31,25 @@ def reports(stream):
 
 
 class ActivePageTests(unittest.TestCase):
+    def test_k4_runs_publish_native_capture_indices_and_retire_on_replacement(self):
+        updates = []
+        active = ActivePageDiagnostics(emit=updates.append)
+        result = {**sample(1), "presentation": {"family": "K", "entry": "exact-start", "value": "4"},
+                  "dismissalBound": True, "measuredAdvances": True}
+        result["runs"][0]["advances"] = [31, 34]
+        active.handle(dialogue(1))
+        active.handle(result)
+        position = updates[-1]
+        self.assertEqual(position["position_source"], "native-qualified")
+        self.assertEqual(position["presentation"], result["presentation"])
+        self.assertEqual(position["text"], TEXT)
+        self.assertEqual([cell["char_index"] for cell in position["cells"]], [0, 1, 3])
+        self.assertEqual([cell["left"] for cell in position["cells"]], [40, 71, 40])
+        active.handle(dialogue(2))
+        active.handle(result)
+        self.assertEqual([(event["page_id"], event["state"]) for event in updates],
+                         [(1, "pending"), (1, "sampled"), (1, "invalidated"), (2, "pending")])
+
     def test_confirmed_shadow_projection_keeps_capture_and_qualified_revisions_independent(self):
         updates = []
         active = ActivePageDiagnostics(emit=updates.append, shadow=True)

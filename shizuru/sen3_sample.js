@@ -1,5 +1,7 @@
 "use strict";
 
+const NATIVE_MAX_RUN_BYTES = 96;
+
 // Both hosts verify the exact executable hash before loading this code.
 function nativeRunSites(image) {
     if (Process.arch !== "x64" || image.name.toLowerCase() !== "ed8_3_pc_jp.exe") {
@@ -22,6 +24,43 @@ function hasNativeRunCallers(c, sites) {
         c.r11.add(0x4c0).readPointer().equals(sites.outerCaller);
 }
 
+function nativeFlushSites(image, sites) {
+    const at = rva => image.base.add(rva);
+    for (const [ret, callee] of [
+        [0x3019c5, 0x301b20], [0x29e9e3, 0x29d830], [0x305ddd, 0x29e890],
+        [0x305a94, 0x305aa0], [0x304fc5, 0x305970], [0x3021df, 0x304ef0], [0x301fc2, 0x304ef0],
+    ]) {
+        if (at(ret - 5).readU8() !== 0xe8 || ret + at(ret - 4).readS32() !== callee) {
+            throw new Error("native-flush-callsite-mismatch");
+        }
+    }
+    return { ...sites, parser: at(0x301b20), wrapper: at(0x305970), wrapperCaller: at(0x304fc5),
+        sharedReturn: at(0x305a94), newline: at(0x3021df), terminal: at(0x301fc2) };
+}
+
+function nativeFlush(c, base, entry, sites) {
+    const stack = c.r11;
+    const range = Process.findRangeByAddress(stack);
+    if (!range?.protection.startsWith("r") || stack.add(0x880).compare(range.base.add(range.size)) > 0 ||
+        stack.add(0x880).compare(base) > 0 ||
+        !stack.add(0x6a0).readPointer().equals(sites.sharedReturn) ||
+        !stack.add(0x720).readPointer().equals(sites.wrapperCaller) ||
+        !stack.add(0x698).readPointer().equals(stack.add(0x828)) ||
+        !stack.add(0x858).readPointer().equals(base)) throw new Error("unqualified-draw-stack");
+    const caller = stack.add(0x860).readPointer();
+    const terminal = caller.equals(sites.terminal);
+    if (!terminal && !caller.equals(sites.newline)) throw new Error("unqualified-flush-route");
+    const saved = stack.add(0x878).readPointer();
+    if (saved.compare(entry.cursor) <= 0 || saved.compare(entry.cursor.add(entry.bytes.length)) > 0) {
+        throw new Error("unqualified-source-cursor");
+    }
+    const end = saved.sub(entry.cursor).toInt32() - 1;
+    const length = c.rbx.toInt32();
+    if (!c.rdi.equals(base.add(0x190)) || length < 1 || length > NATIVE_MAX_RUN_BYTES ||
+        c.rdi.add(length).readU8() !== 0) throw new Error("unqualified-body-buffer");
+    return { end, terminal, bytes: new Uint8Array(c.rdi.readByteArray(length)), wrapperStack: stack.add(0x720) };
+}
+
 function watchNativeRuns(sites, accepts, onRun, onStop) {
     let visits = 0;
     let done = false;
@@ -41,8 +80,8 @@ function watchNativeRuns(sites, accepts, onRun, onStop) {
             const c = this.context;
             if (!accepts(this.threadId) || !hasNativeRunCallers(c, sites)) return;
             const length = c.rbx.toInt32();
-            const text = length >= 1 && length <= 96 ? c.rdi.readUtf8String(length) : null;
-            onRun(this.threadId, c, text);
+            const text = length >= 1 && length <= NATIVE_MAX_RUN_BYTES ? c.rdi.readUtf8String(length) : null;
+            onRun(this.threadId, c, text, visits);
         } catch (error) {
             stop(error.message);
         } finally {

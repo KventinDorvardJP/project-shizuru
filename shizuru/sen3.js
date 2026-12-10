@@ -50,6 +50,7 @@ function presentationPolicy(tokens, boundary) {
     const [{ family, value }] = tokens;
     if (family === "E[]" && value === "5") return { family, entry: "separator", measuredAdvances: true };
     if (family === "K" && value === "3") return { family, entry: "exact-start", measuredAdvances: true };
+    if (family === "K" && value === "4") return { family, entry: "exact-start", measuredAdvances: true, value };
     return null;
 }
 
@@ -154,7 +155,9 @@ function decodePages(address, shadow = false, trace = null) {
             const ruby = tokens.length && boundary === 0x02 ? rubySourcePlan(tokens, sourceBody, body, separator) : null;
             const entry = separator === null ? "exact-start" : "separator";
             const policy = sourceBody === body && !body.includes("#") ? presentationPolicy(tokens, boundary) : null;
-            const presentation = policy?.entry === entry ? policy : null;
+            const exactK4 = policy?.value === "4";
+            const presentation = policy?.entry === entry &&
+                (!exactK4 || body.split("\n").every(row => row.trim())) ? policy : null;
             const leadingVoice = !captureOnly && sourceControl === "leading-voice" && boundary === 0x02 &&
                 text === body && !body.includes("#");
             const trailingEmptyLine = page.ordinary && tokens.length === 1 && tokens[0].family === "k" &&
@@ -177,6 +180,7 @@ function decodePages(address, shadow = false, trace = null) {
                         if (trailingEmptyLine) page.preparedEntry.trailingEmptyLine = true;
                         if (leadingVoice) page.preparedEntry.voiceEntry = entry;
                         if (presentation) page.preparedEntry.presentation = { family: presentation.family, entry };
+                        if (presentation?.value === "4") page.preparedEntry.presentation.value = "4";
                         if (ruby) page.rubyPlan = ruby.slots;
                         delete page.geometryDetail;
                     }

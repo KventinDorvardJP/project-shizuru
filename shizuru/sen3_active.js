@@ -82,34 +82,116 @@ function rubyDrawRoles(image) {
     };
 }
 
-function samplePageWindow(image, sites, sample, bind, observe, finish) {
+function k4ParserEntry({ rsp, rcx, rbx }, sample, frame) {
+    try {
+        const source = rsp.add(0x28).readPointer();
+        const offset = rsp.add(0x88).readPointer();
+        const index = offset.isNull() ? 0 : offset.readU64().toNumber();
+        if (source.isNull() || !Number.isSafeInteger(index) || index < 0 || index >= 4096) {
+            throw new Error("unreadable parser source");
+        }
+        const exact = source.add(index).equals(sample.page.preparedEntry.cursor);
+        frame.relevant = exact || Boolean(sample.textbox?.equals(rbx));
+        if (!frame.relevant) return;
+        frame.parserFrame = rsp.sub(0x488);
+        frame.entryOwner = rbx;
+        frame.command = rcx.add(0x2452);
+        frame.valid = exact && rsp.add(0xd0).readS32() === 3 && frame.command.readU8() === 0;
+    } catch (_) {
+        // Unknown entry evidence cannot allow a previously complete pass through.
+        frame.relevant = true;
+    }
+}
+
+function readK4Run(context, text, frame, sample, sites) {
+    const entry = sample.page.preparedEntry;
+    const flush = nativeFlush(context, frame.parserFrame, entry, sites);
+    const end = frame.rowStart + flush.bytes.length;
+    const terminal = frame.runs.length === sample.lines.length - 1;
+    if (!frame.wrapperStack?.equals(flush.wrapperStack) || text !== sample.lines[frame.runs.length] ||
+        flush.end !== end || flush.terminal !== terminal || entry.bytes[end] !== (terminal ? 2 : 1) ||
+        !flush.bytes.every((byte, i) => byte === entry.bytes[frame.rowStart + i])) {
+        throw new Error("unaccounted or incomplete authored body draw");
+    }
+    const run = readNativeRun(context, text, true, 0, true);
+    frame.wrapperStack = null;
+    frame.rowStart = end + 1;
+    return run;
+}
+
+function samplePageWindow(image, sites, sample, bind, currentK4, observe, finish) {
     // The observed body caller enters this parser synchronously. At its first
     // display callback RSI is the source cursor after applying the page offset.
     const frames = new Map();
     const listeners = [];
+    const k4 = sample.k4Sites;
+    const pending = new Set();
+    let entries = 0;
+    let wrappers = 0;
+    let latestRelevant;
+    let closed = false;
     let candidate = null;
     let completeFrames = 0;
     let stop;
     function cleanup() {
+        closed = true;
         observe(null);
         frames.clear();
+        pending.clear();
         for (const listener of listeners) listener.detach();
     }
     try {
         listeners.push(Interceptor.attach(image.base.add(0x301b20), {
             onEnter() {
+                if (closed) return;
+                if (k4 && ++entries > 128) {
+                    candidate = null;
+                    return stop(null);
+                }
                 this.previous = frames.get(this.threadId);
                 if (this.returnAddress.equals(sites.parserCaller)) {
                     this.frame = { seenCursor: false, matches: false, runs: [] };
                     frames.set(this.threadId, this.frame);
+                    if (k4) {
+                        const frame = this.frame;
+                        frame.rowStart = 3;
+                        k4ParserEntry(this.context, sample, frame);
+                        if (frame.relevant) {
+                            pending.add(frame);
+                            latestRelevant = frame;
+                            frame.valid = frame.valid && currentK4(sample);
+                        }
+                    }
                 } else {
                     frames.delete(this.threadId);
                 }
             },
             onLeave() {
+                if (closed) return;
                 if (this.previous) frames.set(this.threadId, this.previous);
                 else frames.delete(this.threadId);
                 const frame = this.frame;
+                if (k4) {
+                    if (!pending.delete(frame)) return;
+                    if (!currentK4(sample)) return;
+                    if (frame !== latestRelevant || !frame.matches || frame.wrapperStack ||
+                        frame.runs.length !== sample.lines.length ||
+                        frame.rowStart !== sample.page.preparedEntry.bytes.length || !commandEnabled(frame)) {
+                        candidate = null;
+                        sample.k4Failure = frame.error ?? "incomplete or unqualified #4K parser invocation";
+                        return;
+                    }
+                    const signature = JSON.stringify(frame.runs);
+                    if (sample.k4Signature && signature !== sample.k4Signature) {
+                        return stop("matching page drawn with conflicting geometry");
+                    }
+                    sample.k4Signature = signature;
+                    candidate = { runs: frame.runs, bound: true, measuredAdvances: true };
+                    // Close at a completed parser boundary before the hard
+                    // draw limit can cut a busy frame in half.
+                    if (!pending.size && frame.lastVisit >= 64) stop(null);
+                    return;
+                }
                 if (!frame?.matches || frame.runs.length !== (sample.page.rubyPlan ?? sample.lines).length) return;
                 completeFrames++;
                 if (candidate && JSON.stringify(candidate.runs) !== JSON.stringify(frame.runs)) {
@@ -124,9 +206,43 @@ function samplePageWindow(image, sites, sample, bind, observe, finish) {
                 }
             },
         }));
+        if (k4) listeners.push(Interceptor.attach(k4.wrapper, function () {
+            if (closed) return;
+            if (++wrappers > 128) {
+                candidate = null;
+                return stop(null);
+            }
+            const frame = frames.get(this.threadId);
+            if (!frame?.relevant) return;
+            try {
+                const stack = this.context.rsp;
+                if (!frame.matches || frame.wrapperStack || frame.runs.length >= sample.lines.length ||
+                    !stack.readPointer().equals(k4.wrapperCaller) || !commandEnabled(frame, true) ||
+                    !currentK4(sample, frame)) {
+                    throw new Error("unqualified #4K wrapper or command state");
+                }
+                frame.wrapperStack = stack;
+            } catch (error) {
+                frame.error ??= error.message;
+                frame.valid = frame.matches = false;
+            }
+        }));
         stop = watchNativeRuns(sites, threadId => frames.get(threadId)?.matches,
-            (threadId, context, text) => {
+            (threadId, context, text, visits) => {
                 const frame = frames.get(threadId);
+                if (k4) {
+                    try {
+                        if (!commandEnabled(frame, true) || !currentK4(sample, frame)) {
+                            throw new Error("unqualified #4K draw owner, source or command state");
+                        }
+                        frame.runs.push(readK4Run(context, text, frame, sample, k4));
+                        frame.lastVisit = visits;
+                    } catch (error) {
+                        frame.error = error.message;
+                        frame.matches = false;
+                    }
+                    return;
+                }
                 const slot = sample.page.rubyPlan?.[frame.runs.length];
                 if (sample.page.rubyPlan) {
                     const role = sample.classifyRuby(context.r11, frame.parserFrame);
@@ -148,6 +264,10 @@ function samplePageWindow(image, sites, sample, bind, observe, finish) {
                 }
                 frame.runs.push(readNativeRun(context, text, frame.bound));
             }, (error, visits) => {
+                if (pending.size) {
+                    candidate = null;
+                    sample.k4Failure = "in-flight #4K parser invocation at sampling cutoff";
+                }
                 cleanup();
                 if (sample.page.preparedEntry?.trailingEmptyLine && completeFrames < 2) candidate = null;
                 finish(error, candidate, visits);
@@ -156,6 +276,16 @@ function samplePageWindow(image, sites, sample, bind, observe, finish) {
             const frame = frames.get(threadId);
             if (frame && !frame.seenCursor) {
                 frame.seenCursor = true;
+                if (k4) {
+                    if (!frame.relevant && !context.rsi.equals(sample.page.preparedEntry.cursor)) return;
+                    if (!pending.has(frame)) {
+                        pending.add(frame);
+                        latestRelevant = frame;
+                    }
+                    frame.matches = Boolean(frame.valid && context.rbp.equals(frame.parserFrame) &&
+                        commandEnabled(frame, true) && bind(sample, context, true) && currentK4(sample, frame));
+                    return;
+                }
                 frame.parserFrame = context.rbp;
                 frame.bound = bind(sample, context, true);
                 frame.matches = sample.geometry && (sample.page.preparedEntry
@@ -171,6 +301,15 @@ function samplePageWindow(image, sites, sample, bind, observe, finish) {
             finish(error.message, null, 0);
         }
         return null;
+    }
+}
+
+function commandEnabled(frame, verifyOwner = false) {
+    try {
+        return (!verifyOwner || frame.parserFrame.sub(0x30).readPointer().add(0x2452).equals(frame.command)) &&
+            frame.command.readU8() === 0;
+    } catch (_) {
+        return false;
     }
 }
 
@@ -204,6 +343,7 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
     const retryDelays = [0, 300, 700, 1400, 2300];
     let observeCursor = null;
     let classifyRuby;
+    let k4Sites;
 
     function retire() {
         const previous = active;
@@ -211,6 +351,7 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
         if (previous) {
             clearTimeout(previous.timer);
             if (previous.lookupTimer !== undefined) clearInterval(previous.lookupTimer);
+            if (previous.k4Timer !== undefined) clearInterval(previous.k4Timer);
             previous.stop?.(null);
         }
         return previous;
@@ -251,8 +392,32 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
         }
     }
 
+    function currentK4(sample, frame) {
+        if (active !== sample) return false;
+        if (!stillPrepared(sample.page.preparedEntry) || (sample.textbox && !stillBound(sample))) {
+            clear("textbox-binding-lost");
+            return false;
+        }
+        if (!frame) return true;
+        try {
+            const object = dismissal.textbox({ rbp: frame.parserFrame }, sample.page, true);
+            if (!object || !frame.entryOwner.equals(object)) return false;
+            if (!sample.textbox.equals(object) || (sample.lookupOwner && !sample.lookupOwner.equals(object))) {
+                clear("textbox-binding-changed");
+                return false;
+            }
+            if (sample.lookupTimer === undefined && sample.k4Timer === undefined) {
+                sample.k4Timer = setInterval(() => currentK4(sample), 75);
+            }
+            return true;
+        } catch (_) {
+            return false;
+        }
+    }
+
     function bind(sample, context, parserQualified = false) {
         if (ocr) bindLookup(sample, context, parserQualified);
+        if (active !== sample) return false;
         const { rsi } = context;
         const { start, end, preparedEntry } = sample.page;
         if (preparedEntry) {
@@ -262,6 +427,7 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
             const object = dismissal.textbox(context, sample.page, parserQualified);
             if (!object) return false;
             sample.textbox ??= object;
+            if (sample.k4Sites && !sample.textbox.equals(object)) clear("textbox-binding-changed");
             return sample.textbox.equals(object);
         } catch (_) {
             // Unqualified frames cannot establish a lifecycle binding.
@@ -284,6 +450,7 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
             sample.lookupCursor = rsi;
             send({ type: "page-lookup-bound", pageId: sample.id, boundNs: captureTime() });
             sample.lookupTimer = setInterval(() => {
+                if (active !== sample) return;
                 try {
                     if (dismissal.matchesTextbox(owner, sample.page, rsi) && stillPrepared(entry)) return;
                 } catch (_) {
@@ -299,12 +466,13 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
     function schedule(sample, attempt) {
         sample.timer = setTimeout(() => {
             if (active !== sample) return;
-            sample.stop = samplePageWindow(image, sites, sample, bind, handler => { observeCursor = handler; },
+            sample.stop = samplePageWindow(image, sites, sample, bind, currentK4, handler => { observeCursor = handler; },
                 (error, candidate, visits) => {
                     if (active !== sample) return;
                     sample.stop = null;
                     sample.visits += visits;
                     if (!sample.geometry && ((ocr ? sample.lookupOwner : sample.textbox) || error)) return;
+                    if (candidate && sample.k4Sites && !currentK4(sample)) return;
                     if (candidate && sample.page.preparedEntry && !stillPrepared(sample.page.preparedEntry)) {
                         report(sample, "prepared page changed during sampling", [], sample.visits,
                             Boolean(sample.textbox));
@@ -322,7 +490,7 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
                     } else if (attempt + 1 < retryDelays.length) {
                         schedule(sample, attempt + 1);
                     } else if (sample.geometry) {
-                        report(sample, "no complete corresponding body draw within sampling limits",
+                        report(sample, sample.k4Failure ?? "no complete corresponding body draw within sampling limits",
                             [], sample.visits, Boolean(sample.textbox));
                     }
                 });
@@ -371,17 +539,28 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
                     return;
                 }
             }
-            const detail = page.geometryDetail
+            const exactK4 = page.preparedEntry?.presentation?.value === "4";
+            let k4Error;
+            if (exactK4) {
+                try {
+                    if (!context.rsi.equals(page.preparedEntry.cursor)) throw new Error("#4K display missed exact start");
+                    k4Sites ??= nativeFlushSites(image, sites);
+                } catch (error) {
+                    k4Error = error.message;
+                }
+            }
+            const detail = k4Error ?? page.geometryDetail
                 ?? (!page.ordinary && !page.preparedEntry ? "page uses controls outside the ordinary geometry path"
                     : lines.length > 128 ? "decoded page exceeds 128 lines"
                     : lines.includes("") ? "decoded page contains an empty line"
                     : new Set(lines).size !== lines.length ? "decoded page contains repeated lines" : null);
             const geometry = detail === null;
-            active = { id, page, lines, visits: 0, geometry, classifyRuby };
+            active = { id, page, lines, visits: 0, geometry, classifyRuby,
+                k4Sites: exactK4 && geometry ? k4Sites : null };
             bind(active, context);
             if (!geometry) {
                 report(active, detail, [], 0, Boolean(active.textbox));
-                if (ocr ? active.lookupOwner : active.textbox) return;
+                if ((exactK4 && !ocr) || (ocr ? active.lookupOwner : active.textbox)) return;
             }
             schedule(active, 0);
         },

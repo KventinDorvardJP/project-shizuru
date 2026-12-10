@@ -12,6 +12,10 @@ Issue #11 introduces a position result that can change while the captured dialog
 
 Qualified cells use native 1920 × 1080 coordinates and captured scalar indices. The presenter projects them into the supported client viewport. Dismissal binding and the existing viewport gates still govern presentation eligibility. Positive visibility remains unverified.
 
+The exact-start `#4K` policy requires a sole leading `#4K`, no voice or preceding separator, supported nonempty authored rows and a binary `02` terminator. The normal native sampler verifies the current prepared bytes and typed textbox, enabled parser command handling, and the complete ordered body draws in one mode-3 invocation. Each ordinary row accounts for one wrapper and one guarded, source-anchored draw with matching glyph keys and measured metrics. The measured mapper retains the captured indices and skips authored newline positions. The native diagnostic identifies this form with presentation family `K`, value `4` and entry `exact-start`.
+
+During a `#4K` sampling window, a later relevant failed pass or a relevant invocation still in flight at cutoff suppresses a buffered result. A fresh complete pass can recover consistent geometry. Conflicting complete layouts end sampling for the occurrence. The sampler rechecks preparation and ownership at publication and monitors the bound textbox for source and binding loss. [Implementation and qualification](../investigations/cs3-exact-start-k4-qualification.md)
+
 Supported physical clients are framed 1280 × 720 and 1920 × 1080 inside one monitor, plus an unframed 1920 × 1080 client exactly covering a monitor in CS3's native borderless mode. `fullscreen-window` describes measured geometry. The game setting and live desktop presentation establish whether the mode is borderless. An HWND, size and style alone cannot establish a swap chain's mode. The monitor, physical size, DPI, foreground state, HWND and framed/fullscreen classification participate in viewport retirement.
 
 ## Lookup projection

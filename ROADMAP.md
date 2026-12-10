@@ -19,7 +19,7 @@ The existence of a milestone in this document does not constitute authorization 
 
 ## 2. Current development priorities
 
-The current Cold Steel III milestone is Native Mapping Coverage. Assess existing private specimens first to choose the next bounded family for accurate native Japanese character targets during dictionary lookup. Issue #27 covers offline assessment. Any extension, new collection or live qualification requires a separate assignment. [Owner’s milestone decision](https://github.com/KventinDorvardJP/project-shizuru/issues/26#issuecomment-7585701935) · [Issue #27](https://github.com/KventinDorvardJP/project-shizuru/issues/27)
+The current Cold Steel III milestone is Native Mapping Coverage. The owner accepted the retained-specimen assessment in #27. Issue #28 implements and qualifies the bounded exact-start `#4K` family for native dictionary targeting, with a short check on naturally available dialogue. Further mapping families and new specimen collection require separate assignments. [Owner’s milestone decision](https://github.com/KventinDorvardJP/project-shizuru/issues/26#issuecomment-7585701935) · [#27 acceptance](https://github.com/KventinDorvardJP/project-shizuru/issues/27#issuecomment-7586734520) · [Issue #28](https://github.com/KventinDorvardJP/project-shizuru/issues/28)
 
 The tested borderless Yomitan workflow and indexed local official English support normal play. TITDB fallback and separately optional machine translation remain later provider work. A practical interface and statistics, then replacement of kiseki-texthooker for everyday use, follow. External browser lookup in kiseki-texthooker works for the owner. Its current in-game lookup is unusable for the owner.
 

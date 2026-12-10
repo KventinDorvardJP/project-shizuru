@@ -129,41 +129,12 @@ function snapshotShadowEntry(page, separator, boundary) {
         : [{ cursor, bytes }];
 }
 
-function shadowSites(image, sites) {
-    const at = rva => image.base.add(rva);
-    for (const [ret, callee] of [
-        [0x3019c5, 0x301b20], [0x29e9e3, 0x29d830], [0x305ddd, 0x29e890],
-        [0x305a94, 0x305aa0], [0x304fc5, 0x305970], [0x3021df, 0x304ef0], [0x301fc2, 0x304ef0],
-    ]) {
-        if (at(ret - 5).readU8() !== 0xe8 || ret + at(ret - 4).readS32() !== callee) {
-            throw new Error("shadow-callsite-mismatch");
-        }
-    }
-    return { ...sites, parser: at(0x301b20), wrapper: at(0x305970), wrapperCaller: at(0x304fc5),
-        sharedReturn: at(0x305a94), newline: at(0x3021df), terminal: at(0x301fc2) };
-}
-
 function readShadowDraw(c, frame, sites) {
-    const stack = c.r11;
-    const range = Process.findRangeByAddress(stack);
-    if (!range?.protection.startsWith("r") || stack.add(0x880).compare(range.base.add(range.size)) > 0 ||
-        stack.add(0x880).compare(frame.base) > 0 ||
-        !stack.add(0x6a0).readPointer().equals(sites.sharedReturn) ||
-        !stack.add(0x720).readPointer().equals(sites.wrapperCaller) ||
-        !stack.add(0x698).readPointer().equals(stack.add(0x828)) ||
-        !stack.add(0x858).readPointer().equals(frame.base)) throw new Error("unqualified-draw-stack");
-    const caller = stack.add(0x860).readPointer();
-    const terminal = caller.equals(sites.terminal);
-    if (!terminal && !caller.equals(sites.newline)) throw new Error("unqualified-flush-route");
-    const saved = stack.add(0x878).readPointer();
-    const end = saved.sub(frame.entry.cursor).toInt32() - 1;
-    if (saved.compare(frame.entry.cursor) <= 0 || saved.compare(frame.entry.cursor.add(frame.entry.bytes.length)) > 0 ||
-        (terminal ? end !== frame.plan.end : frame.entry.bytes[end] !== 1)) throw new Error("unqualified-source-cursor");
-    const length = c.rbx.toInt32();
-    if (!c.rdi.equals(frame.base.add(0x190)) || length < 1 || length > SHADOW_MAX_RUN_BYTES ||
-        c.rdi.add(length).readU8() !== 0) throw new Error("unqualified-body-buffer");
-    const bytes = new Uint8Array(c.rdi.readByteArray(length));
-    const text = c.rdi.readUtf8String(length);
+    const { end, terminal, bytes } = nativeFlush(c, frame.base, frame.entry, sites);
+    if (terminal ? end !== frame.plan.end : frame.entry.bytes[end] !== 1) {
+        throw new Error("unqualified-source-cursor");
+    }
+    const text = c.rdi.readUtf8String(bytes.length);
     if (frame.plan.commands && !frame.base.sub(0x30).readPointer().add(0x2452).equals(frame.commandAddress)) {
         throw new Error("command-state-unverified");
     }
@@ -312,7 +283,7 @@ function createShadowSampler(image, nativeSites, dismissal, stillPrepared, recor
     let sites;
     let active;
     try {
-        if (dismissal) sites = shadowSites(image, nativeSites);
+        if (dismissal) sites = nativeFlushSites(image, nativeSites);
     } catch (_) {
         // An optional observer must not interrupt the qualified sampler.
     }
