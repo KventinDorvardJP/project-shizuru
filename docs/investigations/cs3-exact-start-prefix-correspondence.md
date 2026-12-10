@@ -49,4 +49,4 @@ node --test tests/*.test.cjs
 
 For individual draw receipts, run `.venv/Scripts/python.exe -m shizuru.sen3_specimen_replay --replay` with one of the private packet paths in `$cases`. Six independent in-memory changes to p90 invocation 59577 withheld the full prefix-and-row result. Keeping just its first dispatch yielded row evidence only. Moving the second dispatch offset, removing the entry command flag, clearing the exit owner’s current flag, removing a wrapper, or changing the first guarded draw’s saved cursor each rejected the pass.
 
-The original comparison reproduced 52 complete passes across 18 sole `#4K` pages and 15 across five `#3K` pages. All 103 Node tests and 98 Python tests passed. The proposed extension awaits Kagari review and owner acceptance.
+The original comparison reproduced 52 complete passes across 18 sole `#4K` pages and 15 across five `#3K` pages. All 103 Node tests and 98 Python tests passed. The owner accepted the research and authorized #30. [Acceptance](https://github.com/KventinDorvardJP/project-shizuru/issues/29#issuecomment-7589016560) · [Production validation](cs3-exact-start-k-prefix-qualification.md)

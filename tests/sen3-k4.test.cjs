@@ -97,7 +97,7 @@ function harness(ocr = false) {
         int(object + 0x7b8, owner.source ?? 0);
         int(object + 0x7c8, owner.input_offset ?? 0);
     }
-    function display(invocation, cursor) {
+    function parserMemory(invocation) {
         const frame = number(invocation.parser_base);
         textbox(invocation.binding);
         // Body/draw return chain for typed recorded bindings. The collector
@@ -106,11 +106,14 @@ function harness(ocr = false) {
         int(frame + 0x588, invocation.binding?.typed ? at(0x48ca09) : 0);
         int(frame + 0x6b8, at(0x48a7ac));
         int(frame + 0x478, invocation.binding?.object ?? 0);
-        callbacks.get("display").call({ threadId: invocation.thread_id, context: { rsi: ptr(cursor), rbp: ptr(frame) } });
+    }
+    function display(invocation, cursor, frame = invocation.parser_base, threadId = invocation.thread_id) {
+        callbacks.get("display").call({ threadId, context: { rsi: ptr(cursor), rbp: ptr(frame) } });
     }
     function begin(record, initial, cursor = record.display.cursor) {
         write(record.prepared.address, Buffer.concat([Buffer.from(record.prepared.hex, "hex"), Buffer.from([0])]));
         callbacks.get("prepare").call({ context: { r8: ptr(record.prepared.address) } });
+        parserMemory(initial);
         display(initial, cursor);
         if (timers.size) tick();
     }
@@ -128,7 +131,7 @@ function harness(ocr = false) {
         if (route.flush_return_rva !== undefined) int(stack + 0x860, at(route.flush_return_rva));
         int(stack + 0x878, route.saved_cursor);
         if (d.parser_locals_hex) write(number(invocation.parser_base) - 0x80, Buffer.from(d.parser_locals_hex, "hex"));
-        int(number(invocation.command_owner) + 0x2452, d.command_flag, 1);
+        if (d.native_callers) int(number(invocation.command_owner) + 0x2452, d.command_flag ?? 0xff, 1);
         if (d.scratch?.state !== "observed") return c;
         const scratch = Buffer.from(d.scratch.hex, "hex");
         write(c.rdi.address, scratch);
@@ -156,7 +159,7 @@ function harness(ocr = false) {
         int(c.r10.address + d.glyphs.length * 4, d.glyph_state === "terminated" ? -1 : 0, 4);
         return c;
     }
-    function invoke(record, invocation, beforeExit) {
+    function invoke(record, invocation, beforeExit, { modelFirstCursor = false } = {}) {
         const frame = number(invocation.parser_base);
         const command = number(invocation.command_owner);
         const rsp = number(invocation.stack);
@@ -166,17 +169,25 @@ function harness(ocr = false) {
         int(rsp + 0x88, offsetPointer);
         int(offsetPointer, invocation.input_offset);
         int(rsp + 0xd0, invocation.mode, 4);
-        int(command + 0x2452, invocation.entry_command_flag ?? 0xff, 1);
+        const commandFlag = command + 0x2452;
+        int(commandFlag, invocation.entry_command_flag ?? 0xff, 1);
         int(frame - 0x30, command); // Before first draw, reconstruct the saved RCX.
+        parserMemory(invocation);
         const observed = invocation.active_source;
         if (observed?.state === "observed") write(invocation.effective_source, Buffer.from(observed.hex, "hex"));
         const handler = callbacks.get(at(parser));
         const state = { returnAddress: ptr(at(invocation.caller_rva)), threadId,
             context: { rsp: ptr(rsp), rcx: ptr(command), rbx: ptr(invocation.binding?.object ?? 0) } };
         handler?.onEnter.call(state);
-        // The later pass's first cursor is modeled from its effective source.
-        display(invocation, invocation.cursor ?? invocation.effective_source);
+        const dispatch = invocation.dispatch ?? [];
+        if (!dispatch.length && modelFirstCursor) display(invocation, invocation.effective_source);
         const actions = [
+            ...dispatch.map(event => ({ seq: event.seq, run() {
+                // The recorder retains no wrapper-time command byte. The VM
+                // leaves the last observed byte in place until another observation.
+                int(commandFlag, event.command_flag ?? 0xff, 1);
+                display(invocation, event.cursor, event.frame, event.threadId);
+            } })),
             ...invocation.wrappers.map(w => ({ seq: w.seq, run() {
                 const rsp = ptr(w.registers.rsp);
                 int(rsp.address, at(w.return_rva));
@@ -208,7 +219,7 @@ function harness(ocr = false) {
     };
 }
 
-function example(tag = "#4K") {
+function example(tag = "#4K", prefixOffsets = [0]) {
     const text = "𠮷字\n次";
     const cursor = 0x300000, frame = 0x200000, command = 0x350000;
     const owner = { object: 0x360000, typed: true, vtable: at(0x814de8), flags: 1, source: cursor, input_offset: 0 };
@@ -216,14 +227,15 @@ function example(tag = "#4K") {
         hex: Buffer.from(tag + text.replace("\n", "\x01") + "\x02").toString("hex") }, display: { cursor } };
     const pass = { thread_id: 1, caller_rva: 0x3019c5, mode: 3, stack: frame + 0x488, parser_base: frame,
         source: cursor, input_offset: 0, effective_source: cursor, command_owner: command, binding: owner,
-        exit_owner: { ...owner }, entry_command_flag: 0, exit_command_flag: 0, exit: {}, wrappers: [], draws: [] };
+        exit_owner: { ...owner }, entry_command_flag: 0, exit_command_flag: 0, exit: {}, wrappers: [], draws: [],
+        dispatch: prefixOffsets.map((offset, index) => ({ seq: index, cursor: cursor + offset, command_flag: 0 })) };
     let rowEnd = tag.length;
     for (const [index, row] of text.split("\n").entries()) {
         const bytes = Buffer.from(row);
         rowEnd += bytes.length + 1;
         const stack = frame - 0x900;
-        pass.wrappers.push({ seq: index * 2, return_rva: 0x304fc5, registers: { rsp: stack + 0x720 } });
-        pass.draws.push({ seq: index * 2 + 1, native_callers: true, command_flag: 0,
+        pass.wrappers.push({ seq: 3 + index * 2, return_rva: 0x304fc5, registers: { rsp: stack + 0x720 } });
+        pass.draws.push({ seq: 4 + index * 2, native_callers: true, command_flag: 0,
             registers: { r11: stack, rbp: frame - 0xa00, rdi: frame + 0x190, rbx: bytes.length,
                 r10: 0x370000, r15: 0x390000 },
             route: { shared_return_rva: 0x305a94, wrapper_return_rva: 0x304fc5, saved_frame: stack + 0x828,
@@ -289,8 +301,8 @@ test("a later #4K failure or in-flight pass withholds an earlier complete candid
         pass => { pass.exit = null; },
         pass => { pass.draws.pop(); },
         pass => { pass.wrappers.pop(); },
-        pass => { pass.wrappers.push({ ...pass.wrappers[0], seq: 4 }); },
-        pass => { pass.draws.push({ ...pass.draws[0], seq: 4 }); },
+        pass => { pass.wrappers.push({ ...pass.wrappers[0], seq: 7 }); },
+        pass => { pass.draws.push({ ...pass.draws[0], seq: 7 }); },
         pass => { pass.draws[0].command_flag = 1; },
         pass => { pass.draws[0].route.saved_cursor--; },
         pass => { pass.draws[0].metrics.transform = 1; },
@@ -381,6 +393,123 @@ test("#4K retires on binding, byte or generation changes and rejects delayed cal
     assert.equal(h.events.at(-1).reason, "textbox-binding-lost");
 });
 
+const voice = "\x11\x20\x21\0\0";
+const newForms = [
+    ["#K", [0, 2]], ["#1K", [0, 3]], ["#2K", [0, 3]], [voice + "#K", [0, 5, 7]],
+];
+
+test("the four new forms publish measured body runs through the native-only route and retire", () => {
+    for (const [prefix, offsets] of newForms) {
+        const { record, pass } = example(prefix, offsets);
+        const h = harness();
+        h.begin(record, pass);
+        h.invoke(record, pass);
+        h.finish();
+        const result = h.result();
+        assert.equal(h.events.find(event => event.type === "dialogue").text, "𠮷字\n次");
+        assert.equal(result.error, null, prefix);
+        assert.equal(result.dismissalBound, true);
+        assert.equal(result.measuredAdvances, true);
+        assert.deepEqual(result.runs.map(run => [run.text, run.advances]), [["𠮷字", [31, 34]], ["次", [31]]]);
+        assert.equal(result.voiceEntry, prefix.startsWith(voice) ? "exact-start" : undefined);
+        assert.equal(result.presentation.value, prefix.endsWith("#K") ? "" : prefix[1]);
+        h.dismiss(pass);
+        assert.equal(h.events.at(-1).reason, "native-close");
+        assert.equal(h.intervals.size, 0);
+    }
+});
+
+test("added K forms require exact prepared framing and qualified voice operands", () => {
+    const { record, pass } = example("#K");
+    for (const source of [
+        "\x03#K字\x02", "\x03" + voice + "#K字\x02", "\x11\0\0\0\0#K字\x02",
+        "\x11\x20\x21\x01\0#K字\x02", "\x11\x20\x21\0\x01#K字\x02", voice + "#2K字\x02",
+        "#01K字\x02", "#0K字\x02", "#K_name字\x02", "#2K#4S字\x02", "字#K\x02", "#K字\x03",
+        "#K字\x01\x01次\x02", "#K字\x01字\x02", "#2K字\x01 \x02", "#K字\\n次\x02",
+        "#K字\x0b次\x02", "#K字#18W次\x02", voice + "#K字#1P\x02",
+    ]) {
+        const h = harness();
+        h.begin({ ...record, prepared: { ...record.prepared, hex: Buffer.from(source).toString("hex") } }, pass,
+            record.display.cursor + Number(source.startsWith("\x03")));
+        h.finish();
+        assert.ok(h.result().error, JSON.stringify(source));
+        assert.equal(h.result().visits, 0);
+    }
+    const late = harness();
+    late.begin(record, pass, record.display.cursor + 2);
+    assert.match(late.result().error, /missed exact start/);
+});
+
+test("only ordered enabled prefix dispatches on the current frame can qualify before the first wrapper", () => {
+    for (const mutate of [
+        pass => { pass.source = 0; },
+        pass => { pass.dispatch.pop(); },
+        pass => { pass.dispatch[0].cursor += 5; },
+        pass => { pass.dispatch[1].cursor++; },
+        pass => { [pass.dispatch[1].seq, pass.dispatch[2].seq] = [2, 1]; },
+        pass => { pass.dispatch[2].seq = 3.5; },
+        pass => { pass.dispatch[1].command_flag = 1; },
+        pass => { delete pass.dispatch[1].command_flag; },
+        pass => { pass.dispatch[2].frame = pass.parser_base + 0x1000; },
+        pass => { pass.dispatch[2].threadId = 2; },
+    ]) {
+        const { record, pass } = example(voice + "#K", [0, 5, 7]);
+        const h = harness();
+        h.begin(record, pass);
+        h.invoke(record, pass);
+        const bad = structuredClone(pass);
+        mutate(bad);
+        h.invoke(record, bad);
+        h.finish();
+        assert.match(h.result().error, /prefix dispatch/, mutate.toString());
+        assert.deepEqual(h.result().runs, []);
+    }
+});
+
+test("an added form withholds interrupted work, recovers on a consistent pass and rejects conflicts", () => {
+    const { record, pass } = example("#2K", [0, 3]);
+    const h = harness();
+    h.begin(record, pass);
+    h.invoke(record, pass);
+    h.invoke(record, { ...pass, dispatch: pass.dispatch.slice(0, 1) });
+    h.invoke(record, pass);
+    h.finish();
+    assert.equal(h.result().error, null);
+
+    const conflict = harness();
+    conflict.begin(record, pass);
+    conflict.invoke(record, pass);
+    const shifted = structuredClone(pass);
+    shifted.draws[0].metrics.x_bits++;
+    conflict.invoke(record, shifted);
+    assert.match(conflict.result().error, /conflicting geometry/);
+
+    for (const retire of [
+        h => h.dismiss(pass, true),
+        h => h.begin(record, pass),
+        h => h.int(record.prepared.address + 1, 0x31, 1),
+        h => h.int(pass.binding.object + 0x7c8, 3),
+        h => h.invoke(record, { ...pass, binding: { ...pass.binding, object: 0x361000 } }),
+    ]) {
+        const pending = harness();
+        pending.begin(record, pass);
+        pending.invoke(record, pass);
+        const late = pending.invoke(record, { ...pass, exit: null });
+        retire(pending);
+        for (const poll of pending.intervals.values()) poll();
+        pending.finish();
+        late();
+        assert.ok(pending.events.some(event => event.type === "page-invalidated" && event.pageId === 1));
+        assert.ok(!pending.events.some(event => event.type === "page-runs" && event.pageId === 1 && !event.error));
+    }
+    const cutoff = harness();
+    cutoff.begin(record, pass);
+    cutoff.invoke(record, pass);
+    cutoff.invoke(record, { ...pass, exit: null });
+    cutoff.finish();
+    assert.match(cutoff.result().error, /in-flight/);
+});
+
 const store = process.env.SHIZURU_K4_SPECIMENS;
 test("retained exact-start #4K and #3K operands through the production sampler", { skip: !store }, t => {
     const counts = {};
@@ -408,7 +537,7 @@ test("retained exact-start #4K and #3K operands through the production sampler",
             const h = harness();
             h.begin(record, pass);
             if (h.callbacks.has(at(parser))) outcomes.admitted++;
-            h.invoke(record, pass);
+            h.invoke(record, pass, undefined, { modelFirstCursor: true });
             h.finish();
             const result = h.result();
             if (result && !result.error) {
@@ -423,5 +552,76 @@ test("retained exact-start #4K and #3K operands through the production sampler",
     t.diagnostic(JSON.stringify(counts));
     for (const tag of ["#4K", "#3K"]) {
         assert.ok(counts[tag]?.observed["terminal-body-draw"].published > 0, JSON.stringify(counts));
+    }
+});
+
+const chapter2 = process.env.SHIZURU_K_PREFIX_SPECIMENS;
+test("retained Chapter 2 dispatches and body operands through the production sampler", { skip: !chapter2 }, t => {
+    const session = "b9b6c97688e34a6fb841ff68dae63f2f";
+    const names = fs.readdirSync(chapter2);
+    const expected = new Map([
+        [26, 3], [90, 1], [93, 0], [97, 1], [151, 0], [153, 0], [198, 0], [200, 1],
+        [201, 1], [205, 1], [227, 0], [346, 3], [351, 3], [369, 1], [370, 1],
+    ]);
+    for (const [page, count] of expected) {
+        const key = `-${session}-${String(page).padStart(6, "0")}-`;
+        const matches = names.filter(name => name.includes(key) && name.endsWith(".json.gz"));
+        assert.equal(matches.length, 1, `page ${page}`);
+        const { native: record } = JSON.parse(gunzipSync(fs.readFileSync(path.join(chapter2, matches[0]))));
+        const initial = record.invocations.find(pass => pass.entry.seq === record.display.invocation_seq);
+        assert.ok(initial, `page ${page} initial display`);
+        function replay(pass) {
+            const h = harness();
+            h.begin(record, initial);
+            h.invoke(record, pass);
+            h.finish();
+            assert.equal(h.events.find(event => event.type === "dialogue").text, record.capture_text);
+            return h.result();
+        }
+        if (page === 227) assert.ok(record.capture_text.startsWith("#1P"));
+        const passes = record.invocations.filter(pass =>
+            record.display.seq < pass.entry.seq && pass.nested_under === null);
+        let published = 0;
+        let capped = 0;
+        let prefixMissing = 0;
+        for (const pass of passes) {
+            // Feed only retained callbacks, including the available prefix of
+            // capped packets. A production result needs full recorded operands.
+            const result = replay(pass);
+            if (pass.dropped) {
+                capped++;
+                assert.ok(pass.draw_visits > pass.draws.length);
+                assert.ok(result?.error);
+            }
+            if (result?.error === "exact-start K prefix dispatch incomplete") prefixMissing++;
+            if (result?.error === null) {
+                assert.equal(pass.dropped, 0);
+                assert.equal(pass.errors, 0);
+                assert.equal(pass.draw_visits, pass.draws.length);
+                assert.equal(pass.wrapper_visits, pass.wrappers.length);
+                assert.equal(result.dismissalBound, true);
+                assert.equal(result.measuredAdvances, true);
+                assert.equal(result.runs.map(run => run.text).join("\n"), record.capture_text);
+                published++;
+            }
+        }
+        assert.equal(published, count, `page ${page}`);
+        if (page === 93) assert.equal(capped, 2);
+        if (page === 198) {
+            const terminal = passes.filter(pass => pass.result === "terminal-body-draw");
+            assert.equal(terminal.length, 3);
+            assert.ok(prefixMissing >= terminal.length);
+            for (const pass of terminal) {
+                assert.equal(pass.dispatch.length, 1);
+                assert.equal(pass.dispatch[0].offset, 0);
+                assert.equal(replay(pass).error, "exact-start K prefix dispatch incomplete");
+                const modeled = { ...pass, dispatch: [...pass.dispatch, {
+                    seq: pass.dispatch[0].seq + 0.5, cursor: number(pass.effective_source) + 3, command_flag: 0,
+                }] };
+                assert.equal(replay(modeled).error, null);
+            }
+            t.diagnostic("p198 separately modeled extra dispatch: 3/3 terminal passes emitted runs");
+        }
+        t.diagnostic(`p${page}: ${published}/${passes.length} emitted runs, ${capped} capped, ${prefixMissing} missing prefix`);
     }
 });

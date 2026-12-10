@@ -281,6 +281,8 @@ Potential sources include:
 
 Cold Steel III has a verified native layout for Jessica’s ordinary authored multiline textbox. The automatic diagnostic ties a bounded sample to the effective source cursor of the captured page within one parser invocation, then checks the ordered body runs and fixed metrics. Character cells use decoded Unicode code-point indices. Visibility, other layout cases and interactive readiness remain open. See [the positioning evidence](docs/investigations/cs3-native-character-positioning.md).
 
+For the qualified Japanese CS3 build, the normal measured sampler reuses the same body checks for sole exact-start `#4K`, bare `#K`, `#1K`, `#2K` and a qualified leading voice instruction followed by bare `#K`. The additions verify the initial parser cursor transitions before the first wrapper. A complete mode-3 invocation must pair every authored row with its measured draw under the current typed textbox and prepared bytes. Publication and retirement use the existing occurrence and viewport contracts. [CS3 positioning contract](docs/specifications/cs3-positioning-contract.md) · [Issue #30](https://github.com/KventinDorvardJP/project-shizuru/issues/30)
+
 ### 7.3. Alternative positioning methods
 
 Status: Established
