@@ -201,11 +201,15 @@ class OverlayBackendTests(unittest.TestCase):
         def capture(frida, adapter, *, source, overlay, stop):
             with overlay(123, None) as diagnostics:
                 diagnostics.handle({"type": "dialogue", "game": adapter.GAME_ID,
-                                    "text": "𠮷#1P文", "pageId": 1, "capturedNs": "100"})
+                                    "text": "#1P𠮷文\n次", "pageId": 1, "capturedNs": "100"})
                 diagnostics.publish_position("unavailable", detail="fixture")
-                diagnostics.publish_position("sampled", invisible_spans=[(1, 4)], dismissal_bound=True)
+                diagnostics.handle({"type": "page-runs", "pageId": 1, "measuredAdvances": True,
+                                    "dismissalBound": True, "invisibleSpans": [[0, 3]],
+                                    "presentation": {"family": "P", "entry": "exact-start", "value": "1"},
+                                    "runs": [{"text": "𠮷文", "x": 10, "y": 500, "height": 30, "advances": [20, 30]},
+                                             {"text": "次", "x": 10, "y": 540, "height": 30, "advances": [25]}]})
                 diagnostics.handle({"type": "page-shadow", "pageId": 1, "outcome": "sampled",
-                                    "invisible": [[1, 4]], "cells": [{"char_index": 0}, {"char_index": 4}]})
+                                    "invisible": [[0, 3]], "cells": [{"char_index": i} for i in (3, 4, 6)]})
 
         with (
             patch.object(overlay_backend.sys, "stdout", protocol),
@@ -217,8 +221,10 @@ class OverlayBackendTests(unittest.TestCase):
         _, pending, unavailable, sampled, shadow, _ = [json.loads(line) for line in protocol.getvalue().splitlines()]
         self.assertEqual(pending["captured_ns"], "100")
         self.assertEqual((unavailable["position_revision"], sampled["position_revision"]), (1, 2))
-        self.assertEqual((sampled["lookup_text"], sampled["lookup_indices"]), ("𠮷文", [0, 4]))
-        self.assertEqual((shadow["type"], shadow["cell_count"]), ("position-shadow", 2))
+        self.assertEqual((sampled["lookup_text"], sampled["lookup_indices"]), ("𠮷文\n次", [3, 4, 5, 6]))
+        self.assertEqual([cell["char_index"] for cell in sampled["cells"]], [3, 4, 6])
+        self.assertNotIn("text", sampled)
+        self.assertEqual((shadow["type"], shadow["cell_count"]), ("position-shadow", 3))
         self.assertNotIn("lookup_text", shadow)
         self.assertNotIn("𠮷", terminal.getvalue())
 

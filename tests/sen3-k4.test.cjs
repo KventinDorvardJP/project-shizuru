@@ -4,8 +4,11 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 const { gunzipSync } = require("node:zlib");
+const { spawnSync } = require("node:child_process");
 const { decodePages } = require("../shizuru/sen3.js");
 const { pointer } = require("../docs/investigations/cs3-renderer-research/offline-decoder.cjs");
+const { OverlayState } = require("../overlay/state.cjs");
+const { LookupState } = require("../overlay/lookup-state.cjs");
 
 const source = ["sen3_sample", "sen3_active", "sen3"].map(name =>
     fs.readFileSync(require.resolve("../shizuru/" + name + ".js"), "utf8")).join("\n");
@@ -112,9 +115,10 @@ function harness(ocr = false) {
     function display(invocation, cursor, frame = invocation.parser_base, threadId = invocation.thread_id) {
         callbacks.get("display").call({ threadId, context: { rsi: ptr(cursor), rbp: ptr(frame) } });
     }
-    function begin(record, initial, cursor = record.display.cursor) {
+    function begin(record, initial, cursor = record.display.cursor, afterPrepare) {
         write(record.prepared.address, Buffer.concat([Buffer.from(record.prepared.hex, "hex"), Buffer.from([0])]));
         callbacks.get("prepare").call({ context: { r8: ptr(record.prepared.address) } });
+        afterPrepare?.();
         if (initial) {
             parserMemory(initial);
             display(initial, cursor);
@@ -185,7 +189,7 @@ function harness(ocr = false) {
         if (observed?.state === "observed") write(invocation.effective_source, Buffer.from(observed.hex, "hex"));
         const handler = callbacks.get(at(parser));
         const state = { returnAddress: ptr(at(invocation.caller_rva)), threadId,
-            context: { rsp: ptr(rsp), rcx: ptr(command), rbx: ptr(invocation.binding?.object ?? 0) } };
+            context: { rsp: ptr(rsp), rcx: ptr(command), rbx: ptr(invocation.entry_object ?? invocation.binding?.object ?? 0) } };
         handler?.onEnter.call(state);
         const dispatch = invocation.dispatch ?? [];
         if (!dispatch.length && modelFirstCursor) display(invocation, invocation.effective_source);
@@ -720,6 +724,163 @@ test("separator sampling withholds at cutoff and publishes only a fresh consiste
     }
 });
 
+function pExample(value = "1", voiced = false) {
+    return example(`${voiced ? voice : ""}#${value}P`, voiced ? [0, 5, 8] : [0, 3]);
+}
+
+test("P plans qualify only the retained exact-start spellings and ordinary rows", () => {
+    const body = "𠮷字\x01次\x02";
+    const decode = source => decodePages(pointer(Buffer.from(source + "\0"))).at(-1);
+    for (const leading of ["", voice]) {
+        for (const value of ["", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "01", "12"]) {
+            const tag = `#${value}P`;
+            const page = decode(leading + tag + body);
+            assert.equal(page.text, tag + "𠮷字\n次");
+            if ((leading ? ["1", "2", "4", "7"] : ["1", "2"]).includes(value)) {
+                assert.deepEqual(page.preparedEntry.presentation, { family: "P", entry: "exact-start", value });
+                assert.equal(page.preparedEntry.voiceEntry, leading ? "exact-start" : undefined);
+                assert.deepEqual(page.preparedEntry.measuredBody, {
+                    start: leading ? 8 : 3, capturePrefix: 3, dispatchOffsets: leading ? [5, 8] : [3],
+                });
+            } else assert.equal(page.preparedEntry, undefined, tag);
+        }
+    }
+    for (const source of [
+        "\x03#1P" + body, "\x03" + voice + "#1P" + body,
+        "\x11\0\0\0\0#1P" + body, "\x11\x01\0\x01\0#1P" + body, "\x11\x01\0\0\x01#1P" + body,
+        "字#1P" + body, " #1P" + body, "#1p" + body, "#1P_" + body, "#1P2" + body, "#1Px" + body,
+        "#1P#2P" + body, "#K#1P" + body, "#1P#K" + body, "#1P字#1P次\x02", "#1P字\x0b次\x02",
+        "#1P字\\n次\x02", "#1P字\x01字\x02", "#1P字\x01 \x02", "#1P字\x01\x02",
+        "#1P\x01字\x02", "#1P字\x03", "#1P字", "#1P\x02",
+    ]) assert.equal(decode(source).preparedEntry?.presentation?.family === "P", false, JSON.stringify(source));
+});
+
+test("P dispatch and body evidence stays in one current parser invocation", () => {
+    const { record, pass } = pExample("7", true);
+    for (const mutate of [
+        p => { p.input_offset = 5; },
+        p => { p.entry_object = p.binding.object + 0x1000; },
+        p => { p.binding.vtable = 0; },
+        p => { p.binding.input_offset = 5; },
+        p => { p.mode = 2; },
+        p => { delete p.entry_command_flag; },
+        p => { p.dispatch.shift(); },
+        p => { p.dispatch.splice(1, 1); },
+        p => { p.dispatch.pop(); },
+        p => { [p.dispatch[1].seq, p.dispatch[2].seq] = [2, 1]; },
+        p => { p.dispatch[1].cursor++; },
+        p => { p.dispatch[1].command_flag = 1; },
+        p => { delete p.dispatch[1].command_flag; },
+        p => { p.dispatch[1].frame = p.parser_base + 0x1000; },
+        p => { p.dispatch[1].threadId = 2; },
+        p => { p.wrappers.pop(); },
+        p => { p.wrappers.push({ ...p.wrappers.at(-1), seq: 10 }); },
+        p => { p.wrappers[0].registers.rsp += 8; },
+        p => { p.draws.pop(); },
+        p => { p.draws.push({ ...p.draws.at(-1), seq: 10 }); },
+        p => { p.draws[0].route.saved_cursor--; },
+        p => { p.draws[0].route.flush_return_rva = 0x304aa4; },
+        p => { p.draws[0].scratch.hex = Buffer.from("外").toString("hex"); },
+        p => { p.draws[0].glyphs[0].key++; },
+        p => { p.draws[0].glyph_state = "truncated"; },
+        p => { p.draws[0].metrics.transform = 1; },
+        p => { p.draws[0].metrics.x_bits = 0x7f800000; },
+        p => { p.exit = null; },
+        p => { p.exit_command_flag = 1; },
+        p => { p.exit_owner.input_offset = 5; },
+    ]) {
+        const h = harness();
+        h.begin(record, null);
+        h.invoke(record, pass);
+        const bad = structuredClone(pass);
+        mutate(bad);
+        const late = h.invoke(record, bad);
+        h.finish();
+        late?.();
+        assert.ok(!h.events.some(event => event.type === "page-runs" && !event.error), mutate.toString());
+        assert.ok(h.result()?.error || h.events.at(-1).type === "page-invalidated", mutate.toString());
+        assert.equal(h.result()?.invisibleSpans, undefined);
+    }
+});
+
+test("P display, publication and retirement require the current preparation and typed owner", () => {
+    const { record, pass } = pExample();
+    for (const ocr of [false, true]) {
+        const h = harness(ocr);
+        h.begin(record, null);
+        assert.equal(h.events.some(e => e.type === "page-lookup-bound"), false);
+        h.invoke(record, pass);
+        h.finish();
+        assert.equal(h.result().error, null);
+        assert.equal(h.events.find(e => e.type === "dialogue").text, "#1P𠮷字\n次");
+        assert.deepEqual(h.result().invisibleSpans, [[0, 3]]);
+        assert.deepEqual(h.result().runs.map(run => run.text), ["𠮷字", "次"]);
+        assert.equal(h.events.some(e => e.type === "page-lookup-bound"), ocr);
+        h.dismiss(pass);
+        assert.equal(h.events.at(-1).reason, "native-close");
+    }
+
+    const wrongDisplay = harness();
+    wrongDisplay.begin(record, null, record.display.cursor + 1);
+    assert.match(wrongDisplay.result().error, /display missed exact start/);
+    const changedDisplay = harness();
+    changedDisplay.begin(record, null, record.display.cursor, () => changedDisplay.int(record.prepared.address + 1, 50, 1));
+    assert.match(changedDisplay.result().error, /display missed exact start/);
+    const wrongOwner = harness();
+    wrongOwner.begin(record, { ...pass, binding: { ...pass.binding, object: 0x361000 } });
+    wrongOwner.invoke(record, pass);
+    wrongOwner.finish();
+    assert.match(wrongOwner.result().error, /unqualified/);
+
+    const disabled = harness();
+    disabled.begin(record, null);
+    disabled.invoke(record, pass);
+    disabled.int(pass.command_owner + 0x2452, 1, 1);
+    disabled.finish();
+    assert.match(disabled.result().error, /command state changed before publication/);
+
+    for (const retire of [
+        h => h.dismiss(pass, true), h => h.begin(record, null),
+        h => h.int(record.prepared.address + 1, 50, 1), h => h.int(pass.binding.object + 0x7c8, 1),
+    ]) {
+        const h = harness();
+        h.begin(record, null);
+        h.invoke(record, pass);
+        retire(h);
+        for (const poll of h.intervals.values()) poll();
+        h.finish();
+        assert.ok(h.events.some(e => e.type === "page-invalidated" && e.pageId === 1), retire.toString());
+        assert.ok(!h.events.some(e => e.type === "page-runs" && e.pageId === 1 && !e.error));
+    }
+});
+
+test("P passes withhold a buffered candidate, recover consistently and reject conflicting layouts", () => {
+    const { record, pass } = pExample("2");
+    const partial = { ...pass, dispatch: pass.dispatch.slice(0, 1) };
+    for (const next of [null, pass, structuredClone(pass)]) {
+        const h = harness();
+        h.begin(record, null);
+        h.invoke(record, pass);
+        h.invoke(record, partial);
+        if (next) {
+            if (next !== pass) next.draws[0].metrics.x_bits++;
+            h.invoke(record, next);
+        }
+        h.finish();
+        if (!next) assert.match(h.result().error, /prefix dispatch incomplete/);
+        else if (next === pass) assert.equal(h.result().error, null);
+        else assert.match(h.result().error, /conflicting geometry/);
+    }
+    const cutoff = harness();
+    cutoff.begin(record, null);
+    cutoff.invoke(record, pass);
+    cutoff.noise(125);
+    cutoff.invoke(record, pass);
+    cutoff.finish();
+    assert.match(cutoff.result().error, /in-flight/);
+    assert.equal(cutoff.result().visits, 128);
+});
+
 const store = process.env.SHIZURU_K4_SPECIMENS;
 test("retained exact-start #4K and #3K operands through the production sampler", { skip: !store }, t => {
     const counts = {};
@@ -823,7 +984,7 @@ test("retained Chapter 2 dispatches and body operands through the production sam
     const names = fs.readdirSync(chapter2);
     const expected = new Map([
         [26, 3], [90, 1], [93, 0], [97, 1], [151, 0], [153, 0], [198, 0], [200, 1],
-        [201, 1], [205, 1], [227, 0], [346, 3], [351, 3], [369, 1], [370, 1],
+        [201, 1], [205, 1], [346, 3], [351, 3], [369, 1], [370, 1],
     ]);
     for (const [page, count] of expected) {
         const key = `-${session}-${String(page).padStart(6, "0")}-`;
@@ -840,7 +1001,6 @@ test("retained Chapter 2 dispatches and body operands through the production sam
             assert.equal(h.events.find(event => event.type === "dialogue").text, record.capture_text);
             return h.result();
         }
-        if (page === 227) assert.ok(record.capture_text.startsWith("#1P"));
         const passes = record.invocations.filter(pass =>
             record.display.seq < pass.entry.seq && pass.nested_under === null);
         let published = 0;
@@ -886,4 +1046,146 @@ test("retained Chapter 2 dispatches and body operands through the production sam
         }
         t.diagnostic(`p${page}: ${published}/${passes.length} emitted runs, ${capped} capped, ${prefixMissing} missing prefix`);
     }
+});
+
+const hostPython = process.env.SHIZURU_TEST_PYTHON;
+function hostPositions(events) {
+    const result = spawnSync(hostPython, ["-c", `
+import json
+import sys
+from shizuru.sen3_active import ActivePageDiagnostics
+
+events = []
+active = ActivePageDiagnostics(events.append)
+for payload in json.load(sys.stdin):
+    active.handle(payload)
+json.dump(events, sys.stdout)
+`], { cwd: path.join(__dirname, ".."), input: JSON.stringify(events), encoding: "utf8",
+        env: { ...process.env, PYTHONIOENCODING: "utf-8" } });
+    assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+    return JSON.parse(result.stdout);
+}
+
+test("P VM output maps through the host and selects the projected dictionary index", { skip: !hostPython }, () => {
+    const { record, pass } = pExample("4", true);
+    const h = harness();
+    h.begin(record, null);
+    h.invoke(record, pass);
+    h.finish();
+    h.dismiss(pass);
+    const [pending, sampled, retired] = hostPositions(h.events);
+    assert.deepEqual([pending.text, sampled.text, retired.text], Array(3).fill("#4P𠮷字\n次"));
+    assert.deepEqual(sampled.lookup_indices, [3, 4, 5, 6]);
+    assert.deepEqual(sampled.cells.map(cell => cell.char_index), [3, 4, 6]);
+    assert.equal(sampled.position_source, "native-qualified");
+
+    const state = new OverlayState({ fullClient: true, lookup: true });
+    const lookup = new LookupState();
+    state.backend({ type: "session-start", session_id: pending.session_id, pid: 123 });
+    state.viewport({ pid: 123, revision: state.revision, epoch: 1, epoch_ns: "100",
+        State: "fullscreen-window", Width: 1920, Height: 1080, X: -1920, Y: 0 });
+    state.backend({ ...pending, captured_ns: "101" });
+    state.backend(sampled);
+    lookup.setPage(state.lookupPage());
+    const select = (keys = [], pointer) => lookup.input({ lookupInput: lookup.gate, shift: true, keys,
+        pointer, pointerActive: Boolean(pointer) });
+    select([], [641, 897]); // Client-local physical point from the presenter's pointer path.
+    const first = lookup.selection();
+    assert.equal(first.text, "𠮷字\n次");
+    assert.deepEqual([first.box.index, first.box.lookupIndex], [3, 0]);
+    select(["right"]);
+    assert.deepEqual([lookup.selection().box.index, lookup.selection().box.lookupIndex], [4, 1]);
+    select(["right"]);
+    assert.deepEqual([lookup.selection().box.index, lookup.selection().box.lookupIndex], [6, 3]);
+    select([], [641, 945]);
+    assert.equal(lookup.selection().box.lookupIndex, 3);
+    assert.equal(lookup.setPopup(first.id, true), false);
+    state.backend(retired);
+    lookup.setPage(state.lookupPage());
+    assert.equal(lookup.selection(), null);
+});
+
+function retainedRecord(directory, session, page) {
+    const key = `-${session}-${String(page).padStart(6, "0")}-`;
+    const names = fs.readdirSync(directory).filter(name => name.includes(key) && name.endsWith(".json.gz"));
+    assert.equal(names.length, 1, key);
+    return JSON.parse(gunzipSync(fs.readFileSync(path.join(directory, names[0])))).native;
+}
+
+test("retained P dispatches and complete body observations through the production sampler", { skip: !chapter2 }, t => {
+    const session = "b9b6c97688e34a6fb841ff68dae63f2f";
+    const cases = [
+        [227, "1", false, 157965, 16], [87, "2", false, 57985, 20],
+        [74, "1", true, 50135, 17], [12, "2", true, 8443, 27],
+        [6, "4", true, 4084, 24], [67, "7", true, 45870, 28],
+        [178, "1", false, null, 0],
+    ];
+    let total = 0;
+    const hostCases = [];
+    for (const [page, value, voiced, expected, cells] of cases) {
+        const record = retainedRecord(chapter2, session, page);
+        const initial = record.invocations.find(pass => pass.entry.seq === record.display.invocation_seq);
+        const passes = record.invocations.filter(pass => record.display.seq < pass.entry.seq && pass.nested_under === null);
+        const published = [];
+        const sequential = harness();
+        sequential.begin(record, initial);
+        assert.ok(sequential.callbacks.has(at(parser)), `p${page} source admission`);
+        for (const pass of passes) {
+            const h = harness();
+            h.begin(record, initial);
+            h.invoke(record, pass, undefined, { recordedPrefixOwner: true });
+            h.finish();
+            assert.equal(h.events.find(e => e.type === "dialogue").text, record.capture_text);
+            const result = h.result();
+            if (result?.error === null) {
+                assert.deepEqual(result.presentation, { family: "P", entry: "exact-start", value });
+                assert.equal(result.voiceEntry, voiced ? "exact-start" : undefined);
+                assert.equal(result.dismissalBound, true);
+                assert.equal(result.measuredAdvances, true);
+                assert.deepEqual(result.invisibleSpans, [[0, 3]]);
+                assert.equal(result.runs.map(run => run.text).join("\n"), record.capture_text.slice(3));
+                assert.equal(result.runs.reduce((sum, run) => sum + run.advances.length, 0), cells);
+                assert.deepEqual([pass.dropped, pass.errors, pass.wrapper_visits, pass.draw_visits],
+                    [0, 0, pass.wrappers.length, pass.draws.length]);
+                assert.deepEqual(pass.dispatch.slice(0, voiced ? 3 : 2).map(event => event.offset), voiced ? [0, 5, 8] : [0, 3]);
+                published.push(pass.entry.seq);
+                hostCases.push({ cells, events: h.events });
+            }
+            if (page === 178) sequential.invoke(record, pass, undefined, { recordedPrefixOwner: true });
+        }
+        assert.deepEqual(published, expected ? [expected] : [], `p${page}`);
+        if (page === 178) {
+            const rowsOnly = passes.filter(pass => pass.result === "terminal-body-draw");
+            assert.equal(rowsOnly.length, 3);
+            assert.ok(rowsOnly.every(pass => pass.dispatch.length === 1 && pass.dispatch[0].offset === 0));
+            sequential.finish();
+            assert.ok(sequential.result().error);
+        }
+        total += passes.length;
+        t.diagnostic(`p${page}: admitted, ${published.length}/${passes.length} isolated passes emitted bound runs, ${cells} corresponding body cells`);
+    }
+    if (hostPython) {
+        // Assign distinct fixture IDs so each archived occurrence takes the real host path.
+        const positions = hostPositions(hostCases.flatMap(({ events }, i) => events.map(e => ({ ...e, pageId: i + 1 }))));
+        const sampled = positions.filter(event => event.state === "sampled");
+        assert.deepEqual(sampled.map(event => event.cells.length), hostCases.map(({ cells }) => cells));
+        for (const event of sampled) assert.equal(event.cells[0].char_index, 3);
+        assert.deepEqual(sampled[0].cells.map(cell => cell.char_index), [3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
+    }
+    t.diagnostic(`${cases.length} admitted occurrences, ${hostCases.length} with bound runs, ${hostCases.length}/${total} passes emitted runs`);
+});
+
+test("capped retained P observations cannot supply complete native evidence", { skip: !store }, () => {
+    const record = retainedRecord(store, "aa8c0e777f7744ada72a2a92d7040c5b", 72);
+    const initial = record.invocations.find(pass => pass.entry.seq === record.display.invocation_seq);
+    const capped = record.invocations.find(pass => pass.entry.seq === 48716);
+    assert.equal(capped.dropped, 6);
+    assert.ok(capped.draw_visits > capped.draws.length);
+    const h = harness();
+    h.begin(record, initial);
+    assert.ok(h.callbacks.has(at(parser)));
+    h.invoke(record, capped, undefined, { recordedPrefixOwner: true });
+    h.finish();
+    assert.ok(h.result().error);
+    assert.equal(h.result().invisibleSpans, undefined);
 });

@@ -1,8 +1,9 @@
 """Host diagnostics for bounded native positioning during CS3 capture."""
 
 import json
+import re
 from copy import copy
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from time import perf_counter_ns
 from uuid import uuid4
 
@@ -187,11 +188,17 @@ class ActivePageDiagnostics:
             if voice_entry in ("exact-start", "separator"):
                 metadata["voice_entry"] = voice_entry
             presentation = payload.get("presentation")
+            retained_p = False
             if isinstance(presentation, dict):
                 family, entry = presentation.get("family"), presentation.get("entry")
-                if family in ("E/M/B", "E[]", "K") and entry in ("exact-start", "separator"):
+                value = presentation.get("value")
+                retained_p = family == "P"
+                if retained_p:
+                    values = ("1", "2") if voice_entry is None else ("1", "2", "4", "7")
+                    if entry == "exact-start" and voice_entry in (None, "exact-start") and value in values:
+                        metadata["presentation"] = {"family": family, "entry": entry, "value": value}
+                elif family in ("E/M/B", "E[]", "K") and entry in ("exact-start", "separator"):
                     metadata["presentation"] = {"family": family, "entry": entry}
-                    value = presentation.get("value")
                     if family == "K" and entry == "exact-start" and value in ("", "1", "2", "4"):
                         metadata["presentation"]["value"] = value
                     expression, motion = presentation.get("expression"), presentation.get("motion")
@@ -208,7 +215,20 @@ class ActivePageDiagnostics:
                     if (measured_advances or segmented_ruby) and binding is not True:
                         raise ValueError("measured advances require a dismissal-bound page")
                     runs = payload["runs"]
-                    if trailing_empty_line:
+                    if retained_p or "invisibleSpans" in payload:
+                        span = payload.get("invisibleSpans")
+                        prefix = re.match(r"^#([1247])P(?![A-Za-z0-9_])", self.text)
+                        if (not retained_p or "presentation" not in metadata or not measured_advances
+                                or segmented_ruby or trailing_empty_line or not prefix or prefix[1] != value
+                                or span != [[0, 3]] or any(type(index) is not int for index in span[0])):
+                            raise ValueError("invalid retained P-command projection")
+                        text, indices = lookup_projection(self.text, span)
+                        if "#" in text or any(not row.strip() for row in text.split("\n")):
+                            raise ValueError("invalid retained P-command body")
+                        cells = tuple(replace(cell, char_index=indices[cell.char_index])
+                                      for cell in map_page(text, runs, measured_advances=True))
+                        metadata.update(lookup_text=text, lookup_indices=indices)
+                    elif trailing_empty_line:
                         if not measured_advances or segmented_ruby:
                             raise ValueError("trailing empty line requires ordinary measured advances")
                         cells = map_trailing_empty_page(self.text, runs)

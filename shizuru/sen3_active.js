@@ -126,8 +126,9 @@ function samplePageWindow(image, sites, sample, bind, currentMeasured, observe, 
     const listeners = [];
     const flushSites = sample.measuredSites;
     const measuredBody = sample.page.preparedEntry?.measuredBody;
-    const separatorEntry = measuredBody?.displayOffset === 1;
-    const family = separatorEntry ? "separator-entry presentation" : "exact-start K";
+    const projectedP = Boolean(measuredBody?.capturePrefix);
+    const verifyPrefixFrame = projectedP || measuredBody?.displayOffset === 1;
+    const family = sample.measuredFamily;
     const pending = new Set();
     let entries = 0;
     let wrappers = 0;
@@ -192,7 +193,7 @@ function samplePageWindow(image, sites, sample, bind, currentMeasured, observe, 
                     }
                     sample.measuredSignature = signature;
                     candidate = { runs: frame.runs, bound: true, measuredAdvances: true,
-                        command: separatorEntry ? frame.command : null };
+                        command: verifyPrefixFrame ? frame.command : null };
                     // Close at a completed parser boundary before the hard
                     // draw limit can cut a busy frame in half.
                     if (!pending.size && frame.lastVisit >= 64) stop(null);
@@ -286,8 +287,8 @@ function samplePageWindow(image, sites, sample, bind, currentMeasured, observe, 
             if (!frame) return;
             if (flushSites && frame.prefixStep < measuredBody.dispatchOffsets.length &&
                 !context.rbp.equals(frame.parserFrame)) {
-                if (separatorEntry && frame.relevant) {
-                    frame.error = "unqualified separator-entry presentation prefix frame";
+                if (verifyPrefixFrame && frame.relevant) {
+                    frame.error = `unqualified ${family} prefix frame`;
                     frame.valid = frame.matches = false;
                 }
                 return;
@@ -301,7 +302,9 @@ function samplePageWindow(image, sites, sample, bind, currentMeasured, observe, 
                         latestRelevant = frame;
                     }
                     frame.matches = Boolean(frame.valid && context.rbp.equals(frame.parserFrame) &&
-                        commandEnabled(frame, true) && bind(sample, context, true) && currentMeasured(sample, frame));
+                        commandEnabled(frame, true) && bind(sample, context, true, projectedP ? frame.entryOwner : null) &&
+                        currentMeasured(sample, frame));
+                    if (projectedP && !frame.matches) frame.error = `unqualified ${family} initial dispatch or owner`;
                     return;
                 }
                 frame.parserFrame = context.rbp;
@@ -386,12 +389,14 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
     }
 
     function report(sample, error, runs = [], visits = 0, dismissalBound, measuredAdvances = false, segmentedRuby = false) {
-        const { voiceEntry, presentation, trailingEmptyLine } = sample.page?.preparedEntry ?? {};
+        const { voiceEntry, presentation, trailingEmptyLine, measuredBody } = sample.page?.preparedEntry ?? {};
         const result = { type: "page-runs", pageId: sample.id, error, runs, visits, dismissalBound,
             ...(measuredAdvances ? { measuredAdvances: true } : {}),
             ...(segmentedRuby ? { segmentedRuby: true } : {}),
             ...(voiceEntry ? { voiceEntry } : {}),
             ...(presentation ? { presentation } : {}),
+            ...(!error && measuredAdvances && measuredBody?.capturePrefix
+                ? { invisibleSpans: [[0, measuredBody.capturePrefix]] } : {}),
             ...(trailingEmptyLine ? { trailingEmptyLine: true } : {}) };
         send(result);
         specimens?.decision(result);
@@ -443,8 +448,8 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
         }
     }
 
-    function bind(sample, context, parserQualified = false) {
-        if (ocr) bindLookup(sample, context, parserQualified);
+    function bind(sample, context, parserQualified = false, entryOwner = null) {
+        if (ocr && !entryOwner) bindLookup(sample, context, parserQualified);
         if (active !== sample) return false;
         const { rsi } = context;
         const { start, end, preparedEntry } = sample.page;
@@ -454,6 +459,15 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
         try {
             const object = dismissal.textbox(context, sample.page, parserQualified);
             if (!object) return false;
+            if (entryOwner) {
+                if (!entryOwner.equals(object)) return false;
+                if (sample.displayOwner && !sample.displayOwner.equals(object)) {
+                    if (sample.textbox) clear("textbox-binding-changed");
+                    return false;
+                }
+                if (ocr) bindLookup(sample, context, parserQualified);
+                if (active !== sample) return false;
+            }
             sample.textbox ??= object;
             if (sample.measuredSites && !sample.textbox.equals(object)) clear("textbox-binding-changed");
             return sample.textbox.equals(object);
@@ -509,7 +523,7 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
                     if (candidate && sample.measuredSites && !currentMeasured(sample)) return;
                     if (candidate?.command && !commandEnabled(candidate)) {
                         candidate = null;
-                        sample.measuredFailure = "separator-entry presentation command state changed before publication";
+                        sample.measuredFailure = `${sample.measuredFamily} command state changed before publication`;
                     }
                     if (candidate && sample.page.preparedEntry && !stillPrepared(sample.page.preparedEntry)) {
                         report(sample, "prepared page changed during sampling", [], sample.visits,
@@ -559,7 +573,9 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
         showPage(id, page, context) {
             retire();
             shadow?.show(id, page, context);
-            const lines = page.text.split("\n");
+            const measuredBody = page.preparedEntry?.measuredBody;
+            const capturePrefix = measuredBody?.capturePrefix ?? 0;
+            const lines = page.text.slice(capturePrefix).split("\n");
             if (page.preparedEntry?.trailingEmptyLine) lines.pop();
             if (setupError) {
                 active = { id, page };
@@ -577,7 +593,8 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
                     return;
                 }
             }
-            const measuredBody = page.preparedEntry?.measuredBody;
+            const measuredFamily = capturePrefix ? "exact-start P" :
+                measuredBody?.displayOffset === 1 ? "separator-entry presentation" : "exact-start K";
             let entryError;
             if (measuredBody) {
                 try {
@@ -588,7 +605,9 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
                             !stillPrepared(page.preparedEntry)) {
                             throw new Error("separator-entry presentation display missed verified page start");
                         }
-                    } else if (!context.rsi.equals(cursor)) throw new Error("exact-start K display missed exact start");
+                    } else if (!context.rsi.equals(cursor) || (capturePrefix && !stillPrepared(page.preparedEntry))) {
+                        throw new Error(`${measuredFamily} display missed exact start`);
+                    }
                     measuredSites ??= nativeFlushSites(image, sites);
                 } catch (error) {
                     entryError = error.message;
@@ -600,8 +619,15 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
                     : lines.includes("") ? "decoded page contains an empty line"
                     : new Set(lines).size !== lines.length ? "decoded page contains repeated lines" : null);
             const geometry = detail === null;
-            active = { id, page, lines, visits: 0, geometry, classifyRuby,
+            active = { id, page, lines, visits: 0, geometry, classifyRuby, measuredFamily,
                 measuredSites: measuredBody && geometry ? measuredSites : null };
+            if (capturePrefix && geometry) {
+                try {
+                    active.displayOwner = dismissal.textbox(context, page, false);
+                } catch (_) {
+                    // An unreadable initial frame cannot bind. A later qualified parser can.
+                }
+            }
             bind(active, context);
             if (!geometry) {
                 report(active, detail, [], 0, Boolean(active.textbox));

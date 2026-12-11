@@ -17,10 +17,12 @@ if (process.versions.electron) {
     await window.loadFile(join(overlay, 'surface.html'));
     assert.deepEqual(await contents.executeJavaScript("[0, 1, 3, 4].map(index => utf16Offset('𠮷文\\n次', index))"), [0, 2, 4, 5]);
     const projected = await contents.executeJavaScript(`
-      setLookupSelection({id: 9, text: '𠮷文\\n次', box: {index: 7, lookupIndex: 1, x: 10, y: 20, width: 25, height: 35}});
-      [lookupBefore.textContent, lookupTarget.textContent];
+      setLookupSelection({id: 9, text: '𠮷文\\n次', box: {index: 4, lookupIndex: 1, x: 10, y: 20, width: 25, height: 35}});
+      const second = [lookupBefore.textContent, lookupTarget.textContent];
+      setLookupSelection({id: 10, text: '𠮷文\\n次', box: {index: 6, lookupIndex: 3, x: 10, y: 20, width: 25, height: 35}});
+      [second, [lookupBefore.textContent, lookupTarget.textContent]];
     `);
-    assert.deepEqual(projected, ['𠮷', '文次']);
+    assert.deepEqual(projected, [['𠮷', '文次'], ['𠮷文', '次']]);
     assert.equal(await contents.executeJavaScript(String.raw`
       subtitleText('#E[5]#M_A#B_0Official rewrite#18W.\n#4S Second #99Z, #keep, #4Slight and #M_90test.<em>')
     `), 'Official rewrite.\n Second #99Z, #keep, #4Slight and #M_90test.<em>');

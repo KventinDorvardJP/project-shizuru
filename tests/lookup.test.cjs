@@ -177,8 +177,8 @@ test('geometry revision recovery, replacement and retirement invalidate input an
   const send = fields => state.backend({ type: 'active-page', ...capture, ...fields });
   const sampled = (position_revision, left, overrides) => send({
     state: 'sampled', position_revision, position_source: 'native-qualified',
-    dismissal_bound: true, lookup_text: '𠮷字次', lookup_indices: [0, 4, 6],
-    cells: [0, 1, 4, 6].map((index, i) => ({
+    dismissal_bound: true, lookup_text: '𠮷字\n次', lookup_indices: [3, 4, 5, 6],
+    cells: [3, 4, 6].map((index, i) => ({
       char_index: index, left: left + i * 20, right: left + (i + 1) * 20, top: 10, bottom: 30,
     })), ...overrides,
   });
@@ -187,18 +187,19 @@ test('geometry revision recovery, replacement and retirement invalidate input an
   send({ state: 'pending', received_ns: '101' });
   send({ state: 'unavailable', position_revision: 1, position_source: 'native-qualified' });
   assert.equal(state.lookupPage(), null);
-  sampled(2, 60, { position_source: 'ocr', viewport_epoch: 10 });
+  const ocr = { position_source: 'ocr', viewport_epoch: 10, lookup_text: '#1P𠮷字\n次', lookup_indices: undefined };
+  sampled(2, 60, ocr);
   const sceneKey = state.scene().key;
   assert.equal(lookup.setPage(state.lookupPage()), true);
   input(lookup, ['right']);
   const old = lookup.selection();
   const gate = lookup.gate;
   assert.equal(old.box.index, 4);
-  assert.equal(old.box.lookupIndex, 1);
+  assert.equal(old.box.lookupIndex, undefined);
   assert.equal(lookup.setPopup(old.id, true), true);
   lookup.input({ lookupInput: gate, shift: true, keys: [], pointerActive: true, pointer: [41, 8] });
   const oldPointer = lookup.selection();
-  assert.equal(oldPointer.box.index, 0);
+  assert.equal(oldPointer.box.index, 3);
   sampled(3, 90);
   assert.notEqual(state.scene().key, sceneKey);
   assert.equal(lookup.setPage(state.lookupPage()), true);
@@ -210,10 +211,12 @@ test('geometry revision recovery, replacement and retirement invalidate input an
   assert.equal(input(lookup, ['down'], true, gate), 0);
   input(lookup);
   assert.equal(lookup.selection().box.x, 60);
+  assert.equal(lookup.selection().box.lookupIndex, 0);
+  assert.equal(lookup.selection().text, '𠮷字\n次');
   sampled(2, 260);
   sampled(4, 270, { position_source: 'ocr', viewport_epoch: 9 });
   sampled(5, 290, { position_source: 'native-shadow' });
-  sampled(6, 300, { position_source: 'ocr', viewport_epoch: 10 });
+  sampled(6, 300, ocr);
   send({ state: 'unavailable', position_revision: 7, position_source: 'ocr', viewport_epoch: 10 });
   assert.equal(lookup.setPage(state.lookupPage()), false);
   send({ state: 'unavailable', position_revision: 4, position_source: 'native-qualified' });
@@ -224,7 +227,7 @@ test('geometry revision recovery, replacement and retirement invalidate input an
   lookup.setPage(state.lookupPage());
   lookup.input({ lookupInput: lookup.gate, shift: true, keys: [], pointerActive: true, pointer: [41, 8] });
   const held = lookup.selection();
-  assert.equal(held.box.index, 0);
+  assert.equal(held.box.index, 3);
   input(lookup, [], false);
   assert.equal(lookup.selection(), null);
   assert.equal(lookup.setPopup(held.id, true), false);
@@ -237,4 +240,17 @@ test('geometry revision recovery, replacement and retirement invalidate input an
   sampled(8, 60);
   assert.equal(state.page.state, 'invalidated');
   assert.equal(state.lookupPage(), null);
+});
+
+test('malformed projection cannot select cells or revive a popup', () => {
+  const lookup = new LookupState();
+  const native = { key: 'p:1', text: '𠮷字\n次', indices: [3, 4, 5, 6],
+    cells: [3, 4, 6].map(index => ({ index })) };
+  lookup.setPage(native);
+  input(lookup);
+  const previous = lookup.selection();
+  lookup.setPage({ ...native, key: 'p:2', indices: [3, 4, 4, 6] });
+  input(lookup);
+  assert.equal(lookup.selection(), null);
+  assert.equal(lookup.setPopup(previous.id, true), false);
 });

@@ -65,6 +65,20 @@ function presentationPolicy(tokens, boundary, voiced) {
     return null;
 }
 
+function retainedPPolicy(text, capture, boundary, voiced) {
+    if (boundary !== 0x02 || text !== capture) return null;
+    const prefix = /^#([1247])P(?![A-Za-z0-9_])/.exec(text);
+    if (!prefix || (!voiced && !["1", "2"].includes(prefix[1]))) return null;
+    const capturePrefix = prefix[0].length;
+    const body = text.slice(capturePrefix);
+    const rows = body.split("\n");
+    if (body.includes("#") || rows.some(row => !row.trim()) || new Set(rows).size !== rows.length) return null;
+    const voiceEnd = voiced ? 1 + VOICE_OPERAND_SIZE : 0;
+    const start = voiceEnd + capturePrefix;
+    return { family: "P", entry: "exact-start", value: prefix[1], measuredAdvances: true,
+        measuredBody: { start, capturePrefix, dispatchOffsets: voiced ? [voiceEnd, start] : [start] } };
+}
+
 // Motion digits for each expression, in unvoiced and voiced order.
 const SEPARATOR_MOTIONS = {
     "#E_0": ["2", "0"],
@@ -193,8 +207,10 @@ function decodePages(address, shadow = false, trace = null) {
             const ruby = ordinary && tokens.length && boundary === 0x02
                 ? rubySourcePlan(tokens, sourceBody, body, separator) : null;
             const entry = separator === null ? "exact-start" : "separator";
-            let presentation = null;
-            if (sourceBody === body && !body.includes("#")) {
+            let presentation = separator === null && (ordinary || voiced)
+                ? retainedPPolicy(text, body, boundary, voiced) : null;
+            if (presentation) page.geometryDetail = "could not verify the prepared P-command entry";
+            else if (sourceBody === body && !body.includes("#")) {
                 const policy = presentationPolicy(tokens, boundary, voiced) ??
                     (separator && separatorPresentationPolicy(text, tokens, boundary, voiced));
                 if (policy?.entry === entry) {

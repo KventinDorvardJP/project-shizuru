@@ -1,5 +1,7 @@
 # CS3 separator-entry presentation mapping (#32)
 
+The owner accepted the implementation at `125c49c` after Kagari’s technical review and closed #32. Physical targeting was checked on one new pairing. General coverage, frame pacing and #30’s added-form live qualification remain open. The owner assigned retained P-command projection to #33. [Review](https://github.com/KventinDorvardJP/project-shizuru/issues/32#issuecomment-7591659284) · [Owner acceptance](https://github.com/KventinDorvardJP/project-shizuru/issues/32#issuecomment-7591754201) · [Issue #33](https://github.com/KventinDorvardJP/project-shizuru/issues/33)
+
 [Issue #32](https://github.com/KventinDorvardJP/project-shizuru/issues/32) implements the voice-sensitive pairings accepted from the #31 assessment at `f0f7efd`. The following entries are motion digits for `#M_0`, `#M_2` and `#M_4`. Each row requires the listed expression followed by one motion and `#B_0`.
 
 | Expression | New unvoiced motion digits | New voiced motion digits |

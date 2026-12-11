@@ -285,6 +285,8 @@ For the qualified Japanese CS3 build, the normal measured sampler reuses the sam
 
 The normal sampler also uses those body checks for the approved voice-sensitive separator-entry expression, motion and balloon combinations. The display cursor follows the same-preparation separator and the later parser and textbox enter at it. Each consumed prefix step and measured body row belongs to the same invocation. Captured indices and the existing occurrence and viewport contracts apply. [Separator-entry scope and qualification](docs/investigations/cs3-separator-entry-qualification.md) · [Issue #32](https://github.com/KventinDorvardJP/project-shizuru/issues/32)
 
+The normal sampler handles the evidenced exact-start P prefixes through the same measured body checks. It publishes the proven invisible prefix with the qualified result. Capture and native cell indices retain the three command scalars. Dictionary lookup uses the projected text and maps its indices to the same captured scalars. OCR remains independently eligible when native qualification fails. [Lookup projection contract](docs/specifications/cs3-positioning-contract.md#lookup-projection) · [Issue #33](https://github.com/KventinDorvardJP/project-shizuru/issues/33)
+
 ### 7.3. Alternative positioning methods
 
 Status: Established

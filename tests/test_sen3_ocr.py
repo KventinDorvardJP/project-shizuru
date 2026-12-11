@@ -117,6 +117,51 @@ class LifecycleTests(unittest.TestCase):
         self.complete()
         self.assertEqual(self.events[-1]["disposition"], "native-preferred")
 
+    def test_projected_p_result_replaces_ocr_and_discards_late_unprojected_completion(self):
+        capture = "#1P𠮷字\n次"
+        self.active.handle(dict(type="dialogue", game="sen3", pageId=2, text=capture,
+                                capturedNs=str(self.now - 600 * MS)))
+        self.active.handle(dict(type="page-lookup-bound", pageId=2, boundNs=str(self.now - 550 * MS)))
+        self.ocr.job = self.ocr.dictionary_job(self.ocr.current_view(), self.now)
+        self.assertEqual(self.ocr.job.text, capture)
+        self.assertEqual(self.ocr.job.indices, list(range(7)))
+        result = dict(type="page-runs", pageId=2, presentation={"family": "P", "entry": "exact-start", "value": "1"},
+                      dismissalBound=True, measuredAdvances=True, invisibleSpans=[[0, 3]], runs=[
+                          dict(text="𠮷字", x=10, y=500, height=30, advances=[20, 30]),
+                          dict(text="次", x=10, y=540, height=30, advances=[25]),
+                      ])
+        for overrides in ({"invisibleSpans": [[0, 3.0]]}, {"invisibleSpans": [[1, 4]]}, {"invisibleSpans": None},
+                          {"presentation": {**result["presentation"], "value": "2"}}, {"measuredAdvances": False},
+                          {"runs": result["runs"][:1]}):
+            self.active.handle({**result, **overrides})
+            self.assertEqual(self.events[-1]["type"], "position-native")
+            self.assertEqual(self.events[-1]["state"], "unavailable")
+            self.assertNotIn("lookup_indices", self.events[-1])
+        self.active.handle({k: v for k, v in result.items() if k != "invisibleSpans"})
+        self.assertEqual(self.events[-1]["state"], "unavailable")
+
+        frame = {"compositor_ns": str(self.now + 1)}
+        cells = [CharacterCell(3, 10, 500, 30, 530)]
+        self.ocr.complete(frame, cells, b"", closing=False)
+        self.assertEqual(self.events[-2]["lookup_text"], capture)
+        self.assertEqual(self.events[-2]["position_revision"], 1)
+        self.active.handle(result)
+        native = self.events[-1]
+        self.assertEqual((native["text"], native["lookup_text"], native["lookup_indices"]),
+                         (capture, "𠮷字\n次", [3, 4, 5, 6]))
+        self.assertEqual([cell["char_index"] for cell in native["cells"]], [3, 4, 6])
+        self.assertEqual((native["position_source"], native["position_revision"]), ("native-qualified", 2))
+        self.ocr.complete(frame, cells, b"", closing=False)
+        self.assertIs(self.events[-2], native)
+        self.assertEqual(self.events[-1]["disposition"], "native-preferred")
+
+        self.active.handle(dict(type="dialogue", game="sen3", pageId=3, text=capture,
+                                capturedNs=str(self.now + 5)))
+        self.active.handle(result)
+        self.ocr.complete(frame, cells, b"", closing=False)
+        self.assertEqual(self.events[-2]["state"], "pending")
+        self.assertEqual(self.events[-1]["disposition"], "stale")
+
     def test_results_are_rejected_after_viewport_page_and_binding_changes(self):
         self.job()
         self.viewport.add({**self.view, "epoch": 2, "epoch_ns": str(self.now), "observed_ns": str(self.now)})
