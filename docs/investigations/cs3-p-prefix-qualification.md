@@ -64,4 +64,16 @@ The #30 added-form gap and #32 interaction limits remain as recorded in their qu
 
 The opt-in `--test-target p-prefix` cue uses the current sampled, dismissal-bound native P result and its usable lookup projection. The diagnostic surface shows the exact form, voice status and page number. The large banner collapses during Shift-held lookup while the persistent status marker remains. [Assignment](https://github.com/KventinDorvardJP/project-shizuru/issues/33#issuecomment-7605946397)
 
-All 34 affected Node tests and both Electron fixtures passed. The fixtures cover target eligibility, OCR replacement, retirement, banner rendering and independent English continuity. The launcher help was also checked. Live interaction with the cue is pending the owner-operated check.
+All 34 affected Node tests and both Electron fixtures passed. The fixtures cover target eligibility, OCR replacement, retirement, banner rendering and independent English continuity. The launcher help was also checked.
+
+The live log identifies revision `61e13e03ac1dd106f3fccdd290bcde0416c3d06e`. Session `f5bc9b18d06b423690d78b46cc263f94` attached after `sen3: ready` at 1920 × 1080 borderless. The launch used the same flags and index above with `--test-target p-prefix` added. Specimen collection and shadow positioning were off.
+
+| Native P page | Input | Captured scalar → dictionary scalar | Evidence |
+| --- | --- | --- | --- |
+| p69, unvoiced `#1P`, 7 cells | Mouse and keyboard first and later | Both 3 → 0, mouse 6 → 3, keyboard 5 → 2 | Real Yomitan results on all four selections; cleared and retired on native close |
+| p6, voiced `#4P`, 24 cells | Keyboard first and later, mouse later | Keyboard 3 → 0 and 6 → 3, mouse 6 → 3 and 20 → 17 | Real Yomitan results; cleared and retired on replacement |
+| p12, voiced `#2P`, 27 cells | Mouse and keyboard later | Mouse 22 → 19, keyboard 21 → 18 | Real Yomitan results; cleared and retired on replacement |
+| p17, voiced `#2P`, 2 cells | Mouse and keyboard first | 3 → 0 with each input | Real Yomitan results; cleared and retired on native close |
+| p67, voiced `#7P`, 28 cells | Mouse first and later | 3 → 0 and 21 → 18 | Real Yomitan results; cleared and retired on replacement |
+
+These representative receipts join native-attributed selections to their popup requests. The p6 keyboard trace also crossed the authored newline gap at captured index 13. Ordinary advance and close appear as normal retirement events in the log. The owner reported no issues on the tested dialogue lines. The local official-English provider returned a page for all 89 captured occurrences in the follow-up session. The check qualifies the exercised lookup paths and lifecycle on these pages.
