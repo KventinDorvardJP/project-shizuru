@@ -10,6 +10,7 @@ function launch() {
     console.log('npm --prefix overlay start -- --full-client [--indices] [--no-status] [--no-boundaries] [--log | --log=failed]');
     console.log('--full-client confirms the game fills its physical client without letterboxing.');
     console.log('--gameplay shows enabled subtitles, active lookup and brief native positioning failure notices.');
+    console.log('--test-target p-prefix highlights native P pages ready for lookup with --full-client --indices --yomitan, status and borders.');
     console.log('--shadow-native reports the additional native mapper in diagnostic output.');
     console.log('--specimens collects bounded private CS3 native positioning specimens.');
     console.log('--ocr enables local Japanese OCR for lookup or specimen collection.');

@@ -40,7 +40,7 @@ function drawSubtitle(subtitle, status) {
 
 function drawScene() {
   if (!pendingScene || innerWidth !== pendingScene.width || innerHeight !== pendingScene.height) return;
-  const { token, width, height, boundaries, indices, cells = [], status, selection, notice,
+  const { token, width, height, boundaries, indices, cells = [], status, selection, notice, targetBanner,
     subtitle, subtitleStatus = status } = pendingScene;
   pendingScene = null;
   if (canvas.width !== width) canvas.width = width;
@@ -86,6 +86,21 @@ function drawScene() {
     context.fillRect(x, 12, noticeWidth, 28);
     context.fillStyle = '#ffe8bb';
     context.fillText(message, x + 12, 18);
+  }
+  if (targetBanner) {
+    const y = Math.round(height * 0.38);
+    const center = width / 2;
+    context.font = 'bold 30px "Segoe UI", sans-serif';
+    const message = 'TARGET PAGE — TEST IT!';
+    const bannerWidth = Math.ceil(context.measureText(message).width) + 52;
+    context.fillStyle = 'rgba(15, 22, 30, 0.96)';
+    context.fillRect(center - bannerWidth / 2, y, bannerWidth, 78);
+    context.fillStyle = '#ffdf87';
+    context.textAlign = 'center';
+    context.fillText(message, center, y + 7);
+    context.font = '18px "Segoe UI", sans-serif';
+    context.fillText(targetBanner, center, y + 48);
+    context.textAlign = 'start';
   }
   if (selection) {
     const { x, y, width, height } = selection.box;

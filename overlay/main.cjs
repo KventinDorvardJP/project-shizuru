@@ -25,6 +25,7 @@ const state = new OverlayState({
   gameplay: Boolean(values.gameplay),
   boundaries: !values.gameplay && !values['no-boundaries'],
   indices: Boolean(values.indices),
+  testTarget: values['test-target'],
   status: !values.gameplay && !values['no-status'],
   ...(values.yomitan ? { lookup: true } : {}),
   ...(values['official-english'] ? { subtitlePosition: values['subtitle-position'] ?? 'auto' } : {}),
@@ -45,6 +46,7 @@ let stopping = false;
 let token = 0;
 let writingFrame = false;
 let lookupHold;
+let targetLookupHeld = false;
 let scrollPopup;
 let lookupBlocked;
 let noticeTimeout;
@@ -186,11 +188,17 @@ function update() {
     command(3, lookup.page ? lookup.gate : 0, state.view?.epoch ?? 0);
   }
   const selection = lookup.selection();
-  const next = state.scene(selection);
+  const next = state.scene(selection, undefined, { lookupHeld: targetLookupHeld, lookupBlocked: !lookup.page });
   const key = next?.overlayKey ?? null;
   if ((overlayLayer.scene?.key ?? null) !== key) {
+    const targetPage = next?.target ? state.page.page_id : undefined;
+    if (targetPage !== undefined && targetPage !== overlayLayer.scene?.targetPage) {
+      const { session_id } = state.session;
+      overlayMessage(`Test target ready: session ${session_id}, page ${targetPage}, ${next.target} (native-qualified).`);
+      log?.record('test-target-ready', { session_id, page_id: targetPage, form: next.target, source: state.page.position_source });
+    }
     if (selection) overlayMessage(`Lookup page ${state.page.page_id} cell ${selection.box.index}, request ${selection.id}.`);
-    renderLayer(overlayLayer, next && { ...next, subtitle: null, lookupGate: lookup.gate, lookupHold }, key);
+    renderLayer(overlayLayer, next && { ...next, targetPage, subtitle: null, lookupGate: lookup.gate, lookupHold }, key);
   }
   updateSubtitle(next);
   clearTimeout(noticeTimeout);
@@ -428,6 +436,9 @@ async function start() {
       if (snapshot.pointerActive && !mouseReady) return;
       const previous = lookup.request;
       const steps = lookup.input(snapshot);
+      const targetHoldChanged = values['test-target'] && lookup.page && snapshot.lookupInput === lookup.gate &&
+        targetLookupHeld !== snapshot.shift;
+      if (targetHoldChanged) targetLookupHeld = snapshot.shift;
       if (lookup.request !== previous) {
         if (logMode === 'full' && snapshot.pointerActive && lookup.pointerSelected) {
           const selection = lookup.selection();
@@ -435,8 +446,16 @@ async function start() {
             viewport_epoch: snapshot.epoch, position_revision: state.positionRevision,
             source: state.page.position_source, captured_index: selection.box.index, request: selection.id });
         }
-        update();
+        const selection = lookup.selection();
+        if (overlayLayer.scene?.target && selection) {
+          const input = lookup.pointerSelected ? 'mouse' :
+            snapshot.keys.some(key => key === 'left' || key === 'right') ? 'keyboard' : 'shift';
+          log?.record('test-target-selection', { session_id: state.session.session_id, page_id: state.page.page_id,
+            source: state.page.position_source, input, captured_index: selection.box.index,
+            lookup_index: selection.box.lookupIndex, request: selection.id });
+        }
       }
+      if (lookup.request !== previous || targetHoldChanged) update();
       if (steps) {
         const { id } = lookup.selection();
         void scrollPopup(id, steps).then(result => {
@@ -448,6 +467,7 @@ async function start() {
       return;
     }
     if (state.view?.epoch !== snapshot.epoch) {
+      targetLookupHeld = false;
       ocrHeld = false;
       pendingShift = undefined;
     }

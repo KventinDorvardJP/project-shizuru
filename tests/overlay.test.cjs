@@ -37,6 +37,71 @@ function official(state, pageId, fields) {
     session_id: 'a', page_id: pageId, text: 'Official opening', method: 'conservative', ...fields });
 }
 
+test('P target option requires the lookup diagnostics', () => {
+  const base = ['--full-client', '--indices', '--yomitan'];
+  assert.equal(parseOptions(base)['test-target'], undefined);
+  assert.equal(parseOptions([...base, '--test-target', 'p-prefix'])['test-target'], 'p-prefix');
+  assert.throws(() => parseOptions([...base, '--test-target', 'P']), /p-prefix/);
+  assert.throws(() => parseOptions(['--test-target', 'p-prefix']), /requires/);
+  for (const flag of ['--no-status', '--no-boundaries']) {
+    assert.throws(() => parseOptions([...base, '--test-target', 'p-prefix', flag]), /requires/);
+  }
+});
+
+test('P target tracks only current native P lookup geometry and leaves English independent', () => {
+  const options = { testTarget: 'p-prefix', indices: true, lookup: true, subtitlePosition: 'top' };
+  const target = { state: 'sampled', dismissal_bound: true, position_source: 'native-qualified',
+    presentation: { family: 'P', entry: 'exact-start', value: '7' }, voice_entry: 'exact-start',
+    lookup_text: '𠮷\n次', lookup_indices: [3, 4, 5], cells: [3, 5].map(char_index => ({ ...cell, char_index })) };
+  for (const override of [
+    { presentation: { family: 'K' } }, { position_source: undefined },
+    { position_source: 'ocr', viewport_epoch: 3 }, { position_source: 'native-shadow' },
+    { state: 'unavailable', cells: [] }, { dismissal_bound: false }, { voice_entry: undefined },
+    { lookup_indices: [3, 3, 5] }, { lookup_indices: undefined }, { lookup_text: '𠮷次' },
+    { cells: [{ ...cell, char_index: 3, right: 3000 }] },
+  ]) {
+    const state = started(options);
+    event(state, 1, { state: 'pending', received_ns: '101' });
+    event(state, 1, { ...target, ...override, position_revision: 1 });
+    assert.equal(state.scene().targetBanner, null, JSON.stringify(override));
+  }
+  const state = started(options);
+  event(state, 1, { state: 'pending', received_ns: '101' });
+  official(state, 1);
+  event(state, 1, { ...target, position_source: 'ocr', viewport_epoch: 3, position_revision: 1 });
+  const before = state.scene();
+  assert.equal(before.targetBanner, null);
+  state.backend({ ...target, type: 'position-native', session_id: 'a', page_id: 1, state: 'unavailable' });
+  assert.equal(state.scene().targetBanner, null);
+  event(state, 1, { ...target, position_revision: 2 });
+  const ready = state.scene();
+  assert.equal(ready.targetBanner, 'Voiced #7P · Page 1');
+  assert.match(ready.status[0], /Session a.*Page 1/);
+  assert.match(ready.status.at(-1), /p-prefix.*Voiced #7P.*native-qualified/);
+  const held = state.scene(null, undefined, { lookupHeld: true });
+  assert.equal(held.targetBanner, null);
+  assert.equal(held.target, ready.target);
+  assert.notEqual(held.overlayKey, ready.overlayKey);
+  assert.equal(held.subtitleKey, before.subtitleKey);
+  assert.equal(state.scene(null, undefined, { lookupBlocked: true }).target, null);
+  event(state, 1, { ...target, state: 'unavailable', position_revision: 1 });
+  assert.equal(state.scene().target, ready.target);
+  state.viewport({ ...layout, epoch: 4, State: 'background', epoch_ns: '110' });
+  assert.equal(state.scene(), null);
+  state.viewport({ ...layout, epoch: 5, epoch_ns: '120' });
+  assert.equal(state.scene().target, null);
+  event(state, 2, { state: 'pending', received_ns: '121' });
+  event(state, 1, { ...target, position_revision: 3 });
+  assert.equal(state.scene().target, null);
+  event(state, 2, { ...target, position_revision: 1 });
+  assert.equal(state.scene().targetBanner, 'Voiced #7P · Page 2');
+  event(state, 2, { state: 'invalidated', reason: 'native-reset' });
+  event(state, 2, { ...target, position_revision: 2 });
+  assert.equal(state.scene().target, null);
+  state.end();
+  assert.equal(state.scene(), null);
+});
+
 test('official subtitles are opt-in with an optional index and top or bottom placement', () => {
   assert.equal(parseOptions(['--full-client'])['official-english'], undefined);
   const options = parseOptions(['--full-client', '--official-english', '--official-index', 'my index',

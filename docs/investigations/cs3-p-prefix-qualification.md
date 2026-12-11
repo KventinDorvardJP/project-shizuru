@@ -59,3 +59,9 @@ In session `a379446ecf374422b0355d7d999528b5`, the private log records 20 P page
 - **Official English and placement.** The local provider returned an official page for each of the 89 occurrences. Auto placement evidence was recorded separately from provider success.
 
 The #30 added-form gap and #32 interaction limits remain as recorded in their qualification reports. General coverage and frame pacing remain unmeasured. #33 remains open for Kagari review and owner acceptance.
+
+## Focused interaction follow-up
+
+The opt-in `--test-target p-prefix` cue uses the current sampled, dismissal-bound native P result and its usable lookup projection. The diagnostic surface shows the exact form, voice status and page number. The large banner collapses during Shift-held lookup while the persistent status marker remains. [Assignment](https://github.com/KventinDorvardJP/project-shizuru/issues/33#issuecomment-7605946397)
+
+All 34 affected Node tests and both Electron fixtures passed. The fixtures cover target eligibility, OCR replacement, retirement, banner rendering and independent English continuity. The launcher help was also checked. Live interaction with the cue is pending the owner-operated check.

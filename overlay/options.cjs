@@ -11,6 +11,7 @@ function parseOptions(args) {
       help: { type: 'boolean', short: 'h' },
       'full-client': { type: 'boolean' },
       indices: { type: 'boolean' },
+      'test-target': { type: 'string' },
       'no-status': { type: 'boolean' },
       'no-boundaries': { type: 'boolean' },
       gameplay: { type: 'boolean' },
@@ -33,6 +34,13 @@ function parseOptions(args) {
   }
   if (values.yomitan && (!values['full-client'] || values['yomitan-settings'])) {
     throw new Error('Use --yomitan with --full-client, or open --yomitan-settings separately.');
+  }
+  if (values['test-target'] !== undefined && values['test-target'] !== 'p-prefix') {
+    throw new Error('Use --test-target p-prefix.');
+  }
+  if (values['test-target'] && !values.help && (!values.indices || !values.yomitan ||
+      values['no-status'] || values['no-boundaries'])) {
+    throw new Error('--test-target p-prefix requires --full-client --indices --yomitan with status and borders enabled.');
   }
   if (values['mouse-lookup'] && !values.yomitan) {
     throw new Error('--mouse-lookup requires --full-client --yomitan and 1920×1080 borderless CS3.');

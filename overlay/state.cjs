@@ -193,6 +193,24 @@ class OverlayState {
     };
   }
 
+  testTarget() {
+    const { page, options } = this;
+    if (options.testTarget !== 'p-prefix' || page?.position_source !== 'native-qualified') return null;
+    const { presentation, voice_entry: voice } = page;
+    if (presentation?.family !== 'P' || presentation.entry !== 'exact-start' ||
+        (voice !== undefined && voice !== 'exact-start') ||
+        !(voice ? ['1', '2', '4', '7'] : ['1', '2']).includes(presentation.value)) return null;
+    const lookup = this.lookupPage();
+    if (!Array.isArray(lookup?.indices)) return null;
+    const characters = Array.from(lookup.text);
+    const indices = characters.map((_, index) => index + 3);
+    if (indices.length !== lookup.indices.length || !indices.every((index, i) => lookup.indices[i] === index)) return null;
+    const visible = indices.filter((_, i) => !/[\r\n]/u.test(characters[i]));
+    if (!visible.length || visible[0] !== 3 || visible.length !== lookup.cells.length ||
+        !visible.every((index, i) => lookup.cells[i].index === index)) return null;
+    return `${voice ? 'Voiced' : 'Unvoiced'} #${presentation.value}P`;
+  }
+
   subtitle() {
     const { official, page, view, options } = this;
     const position = options.subtitlePosition;
@@ -216,7 +234,7 @@ class OverlayState {
     } };
   }
 
-  scene(selection = null, now = performance.now()) {
+  scene(selection = null, now = performance.now(), { lookupHeld = false, lookupBlocked = false } = {}) {
     const { view, page, session, options } = this;
     if (!session || !view) return null;
     // A debug panel can explain a missing operator confirmation in an otherwise suitable window.
@@ -236,12 +254,15 @@ class OverlayState {
     const notice = !suppression && this.notice?.epoch === view.epoch && now < this.notice.expires
       ? this.notice : null;
     const subtitle = this.subtitle();
+    const target = lookupBlocked ? null : this.testTarget();
+    const targetBanner = target && !lookupHeld && !selection ? `${target} · Page ${page.page_id}` : null;
     if (!options.status && !cells.length && !selection && !notice && !subtitle) return null;
     const overlayIdentity = [this.revision, view.epoch, selection?.id, notice?.expires];
     const subtitleKey = subtitle && JSON.stringify([this.revision, view.epoch, page.page_id,
       subtitle.position, subtitle.text, options.status]);
     if (!options.gameplay) overlayIdentity.push(page?.page_id, this.positionRevision, outcome, binding, detail,
       page?.visits, suppression);
+    if (options.testTarget) overlayIdentity.push(target, targetBanner, page?.position_source);
     const overlayKey = options.status || cells.length || selection || notice ? JSON.stringify(overlayIdentity) : null;
     const contentKey = JSON.stringify([overlayKey, subtitleKey]);
     return {
@@ -256,6 +277,8 @@ class OverlayState {
       indices: options.indices,
       cells,
       selection,
+      target,
+      targetBanner,
       notice,
       subtitle,
       status: options.status ? [
@@ -264,6 +287,7 @@ class OverlayState {
         `Overlay ${suppression ?? (eligible ? 'eligible' : 'waiting for bound cells')}   ${viewport}   ${view.Width}×${view.Height}   DPI ${view.Dpi}`,
         'Native visibility unverified',
         ...(detail ? [`Backend detail ${detail}`] : []),
+        ...(options.testTarget ? [`Test target ${options.testTarget}   ${target ?? 'Waiting'}   Source ${page?.position_source ?? '—'}`] : []),
       ] : null,
     };
   }

@@ -289,6 +289,8 @@ npm.cmd --prefix overlay start -- --full-client --indices --yomitan --hybrid-ocr
 
 The native and OCR paths share the border and index renderer. Only currently accepted cells are drawn. Hold **Shift** to request dictionary OCR when testing fallback. `--indices` enables labels for positions in the captured text. Report a mapping failure using the session and page IDs from the status panel, and correlate them with the matching private log. The panel marks active OCR results, and the terminal and log record per-provider attempts and failures.
 
+Add `--test-target p-prefix` with `--full-client --indices --yomitan` and the default borders and status enabled to flag a current native P page ready for lookup. The banner shows the form and page number before Shift. While Shift is held, the status panel retains the form, source and session/page details. The cue identifies a candidate for the interaction check.
+
 Wait for the terminal's capture-ready acknowledgement before opening fresh dialogue. The status panel can appear before attachment, and border visibility reflects accepted character geometry. Use the terminal message to confirm hook readiness.
 
 ### Automatic overlay diagnostic logs

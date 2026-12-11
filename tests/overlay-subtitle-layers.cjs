@@ -62,7 +62,7 @@ if (!process.versions.electron) {
       assert.equal(bytes.length, width * height * 4);
       const pixel = (x, y) => bytes.readUInt32LE(4 * (y * width + x));
       frame.pixels = { top: pixel(960, 66), bottom: pixel(960, 960),
-        first: pixel(739, 139), second: pixel(779, 139), popup: pixel(540, 370) };
+        first: pixel(739, 139), second: pixel(779, 139), popup: pixel(540, 370), banner: pixel(820, 480) };
     }
     const complete = frame;
     frame = null;
@@ -91,9 +91,11 @@ if (!process.versions.electron) {
   const view = { pid: 123, revision, State: 'fullscreen-window', subtitleLayer: true,
     X: 0, Y: 0, Width: 1920, Height: 1080, Dpi: 96 };
   const bounds = (left, top) => ({ left, top, right: left + 40, bottom: top + 40 });
-  const position = (position_revision, top, state = 'sampled') => backend.send({ type: 'active-page',
+  const position = (position_revision, top, state = 'sampled', target = false) => backend.send({ type: 'active-page',
     session_id, page_id, state, position_revision, dismissal_bound: state === 'sampled', lookup_text: '日本',
-    cells: state === 'sampled' ? [740, 780].map((left, char_index) => ({ char_index, ...bounds(left, top) })) : [] });
+    ...(target ? { position_source: 'native-qualified', presentation: { family: 'P', entry: 'exact-start', value: '1' },
+      lookup_indices: [3, 4] } : {}),
+    cells: state === 'sampled' ? [740, 780].map((left, index) => ({ char_index: index + (target ? 3 : 0), ...bounds(left, top) })) : [] });
   const open = received_ns => backend.send({ type: 'active-page', session_id, page_id, state: 'pending', received_ns });
   const official = text => backend.send({ type: 'translation-page', session_id, page_id, output: 'official-en',
     state: 'available', text });
@@ -114,17 +116,20 @@ if (!process.versions.electron) {
   async function check() {
     open('101');
     const start = records.length;
-    position(1, 120);
+    position(1, 120, 'sampled', true);
     official('The subtitle stays across targets.');
     const [gate, english] = await Promise.all([waitFor(3, start, record => record.id > 0), waitFor(8, start)]);
     assert.ok(english.pixels.bottom);
     assert.equal(english.pixels.top, 0);
     assert.equal(english.pixels.first, 0);
+    assert.equal(english.pixels.banner, 0);
+    await waitFor(2, start, record => record.pixels.banner);
     const lookupStart = records.length;
     input(gate.id, true, []);
     const keyboardFrame = await waitFor(9, lookupStart);
     assert.equal(keyboardFrame.hold, hold);
     assert.ok(keyboardFrame.pixels.first);
+    assert.equal(keyboardFrame.pixels.banner, 0);
     assert.equal(hasSubtitle(keyboardFrame), 0);
 
     await lookupContents.executeJavaScript(`
@@ -169,6 +174,7 @@ if (!process.versions.electron) {
     hold++;
     input(gate.id, false, []);
     await waitFor(0, release);
+    await waitFor(2, release, record => record.pixels.banner);
     const repressed = records.length;
     input(gate.id, true, []);
     await waitFor(9, repressed, record => record.hold === hold);
@@ -236,7 +242,7 @@ if (!process.versions.electron) {
       return backend;
     };
     process.argv.splice(2, Infinity, `--control-pipe=${pipe}`, '--full-client', '--indices',
-      '--yomitan', '--mouse-lookup', '--official-english');
+      '--yomitan', '--mouse-lookup', '--official-english', '--test-target', 'p-prefix');
     require('../overlay/main.cjs');
   });
 }
