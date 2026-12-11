@@ -53,14 +53,16 @@ def slot_delta(inv):
     return deltas.pop() if len(deltas) == 1 else None
 
 
-def measured_rows(record, inv, start):
-    """Return a layout comparison only, deliberately independent of unrecorded owner fields."""
+def measured_rows(record, inv, start, *, end_seq=None):
+    """Compare layout up to retirement, or an explicit observed checkpoint for a live pass."""
     raw = bytes.fromhex(record["prepared"]["hex"])
     base = int(record["prepared"]["address"], 16)
     frame = int(inv["parser_base"], 16)
+    if end_seq is None:
+        end_seq = record["retirement"]["seq"]
     if (inv["result"] != "terminal-body-draw" or inv["mode"] != 3 or inv["caller_rva"] != 0x3019C5
             or inv.get("nested_under") is not None or not inv["exit"]
-            or not record["display"]["seq"] < inv["entry"]["seq"] < inv["exit"]["seq"] < record["retirement"]["seq"]
+            or not record["display"]["seq"] < inv["entry"]["seq"] < inv["exit"]["seq"] < end_seq
             or int(inv["effective_source"], 16) != base or active_bytes(record, inv) != raw
             or int(inv["source"], 16) + inv["input_offset"] != base or int(inv["stack"], 16) - 0x488 != frame
             or inv["errors"] or inv["dropped"] or inv["draw_visits"] != len(inv["draws"])
