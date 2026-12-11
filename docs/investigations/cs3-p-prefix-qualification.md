@@ -54,7 +54,7 @@ In session `a379446ecf374422b0355d7d999528b5`, the private log records 20 P page
 | Voiced `#4P` | p6, 24 | Replacement |
 | Voiced `#7P` | p67, 28 | Replacement |
 
-- **Lookup and input.** The log shows native Yomitan results on other dialogue. First- and later-character mouse and keyboard targeting and Yomitan results on a native P page remain qualified offline only. Normal advance and close produced the expected retirement events. The log had yet to record a Ctrl+C shutdown at the time of review.
+- **Lookup, input and shutdown.** The owner focused on pages without native mapping and did not check targeting on a native P page. The log shows native Yomitan results on other dialogue. First- and later-character mouse and keyboard targeting and Yomitan results on a native P page remain qualified offline only. Normal advance and close produced the expected retirement events. The overlay logged exit 0 and CS3 stayed running.
 - **OCR.** On unvoiced `#2P` p34, the sampler withheld native geometry after fully sampled layouts conflicted. Two early Auto area attempts abstained. Windows OCR subsequently published 14 cells, and the log records OCR-attributed physical selection before close. Windows OCR and PP-OCRv5 also supplied cells on other pages. Real Windows OCR-attributed Yomitan results were observed elsewhere in the session.
 - **Official English and placement.** The local provider returned an official page for each of the 89 occurrences. Auto placement evidence was recorded separately from provider success.
 
