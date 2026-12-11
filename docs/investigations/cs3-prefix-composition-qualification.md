@@ -49,7 +49,21 @@ All 130 Node tests, 101 Python tests, 28 research checks and three Electron fixt
 
 ## Representative live check
 
-Physical interaction on a newly qualified mixed-prefix page is pending. Use the qualified Japanese Steam build 16668702 at 1920 × 1080 borderless and run from the repository root:
+The owner ran `76867da4b0474f94ce608403478a4e9b8705c09a` on Japanese Steam build 16668702 at 1920 × 1080 borderless after `sen3: ready`. Session `2ca5d1a3e7714611bb039cecf6bc52d2` captured 45 naturally encountered pages. Three new forms published native geometry and logged readiness for the target cue. All three retired on native close.
+
+| Page and qualified form | Native cells | Representative captured → lookup indices with real Yomitan results |
+| --- | ---: | --- |
+| p21, voiced separator `#E_8#M_0#B[7]` | 28 | Mouse 11 → 6 (request 11), keyboard 28 → 23 (request 18) |
+| p32, unvoiced exact start `#1K#F#0T` | 26 | Mouse 7 → 2 (request 36), keyboard 20 → 15 (request 41) |
+| p40, voiced separator `#e[4]#E[5]#M_0#B_0` | 28 | Native publication and retirement observed |
+
+The owner reported no issues during the check. The log confirms real mouse and keyboard results on later characters and clearing on close. It contains zero target selections at lookup scalar zero, so first-body physical targeting remains qualified offline only. The overlay wrote its exit-0 summary and CS3 stayed running.
+
+The local provider returned an official English page for all 45 occurrences. Auto placement separately localized an area on p1 and reported no reliable area on other attempts. Windows dictionary OCR published 14 cells on p34, apart from the three native targets. General live coverage, frame pacing and the existing limitations recorded for #30, #32 and #33 remain as documented.
+
+### Test command and private diagnostics
+
+Launch the qualified Japanese Steam build 16668702 at 1920 × 1080 borderless. Run this command from the repository root.
 
 ```powershell
 npm.cmd --prefix overlay start -- --full-client --indices --yomitan --mouse-lookup --hybrid-ocr --official-english --official-index .local/i20-index.json.gz --test-target prefix-composition --log

@@ -291,7 +291,7 @@ The native and OCR paths share the border and index renderer. Only currently acc
 
 Add `--test-target p-prefix` with `--full-client --indices --yomitan` and the default borders and status enabled to flag a current native P page ready for lookup. The banner shows the form and page number before Shift. While Shift is held, the status panel retains the form, source and session/page details. The cue identifies a candidate for the interaction check.
 
-For the #35 prefix compositions, launch from the repository root with the prepared local index:
+For the #35 prefix compositions, use the prepared local index and run this command from the repository root.
 
 ```powershell
 npm.cmd --prefix overlay start -- --full-client --indices --yomitan --mouse-lookup --hybrid-ocr --official-english --official-index .local/i20-index.json.gz --test-target prefix-composition --log
