@@ -35,12 +35,13 @@ function parseOptions(args) {
   if (values.yomitan && (!values['full-client'] || values['yomitan-settings'])) {
     throw new Error('Use --yomitan with --full-client, or open --yomitan-settings separately.');
   }
-  if (values['test-target'] !== undefined && values['test-target'] !== 'p-prefix') {
-    throw new Error('Use --test-target p-prefix.');
+  const target = values['test-target'];
+  if (target !== undefined && !['p-prefix', 'prefix-composition'].includes(target)) {
+    throw new Error('Use --test-target p-prefix or --test-target prefix-composition.');
   }
-  if (values['test-target'] && !values.help && (!values.indices || !values.yomitan ||
+  if (target && !values.help && (!values.indices || !values.yomitan ||
       values['no-status'] || values['no-boundaries'])) {
-    throw new Error('--test-target p-prefix requires --full-client --indices --yomitan with status and borders enabled.');
+    throw new Error(`--test-target ${target} requires --full-client --indices --yomitan with status and borders enabled.`);
   }
   if (values['mouse-lookup'] && !values.yomitan) {
     throw new Error('--mouse-lookup requires --full-client --yomitan and 1920×1080 borderless CS3.');

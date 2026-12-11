@@ -287,6 +287,8 @@ The normal sampler also uses those body checks for the approved voice-sensitive 
 
 The normal sampler handles the evidenced exact-start P prefixes through the same measured body checks. It publishes the proven invisible prefix with the qualified result. Capture and native cell indices retain the three command scalars. Dictionary lookup uses the projected text and maps its indices to the same captured scalars. OCR remains independently eligible when native qualification fails. [Lookup projection contract](docs/specifications/cs3-positioning-contract.md#lookup-projection) · [Issue #33](https://github.com/KventinDorvardJP/project-shizuru/issues/33)
 
+The measured sampler accepts the 47 evidenced short prefix compositions by exact entry, voice and ordered-token spelling. Source-byte body start and captured-scalar body start are independent. A single current invocation must prove every prefix step with enabled commands and empty body scratch before the shared wrapper and draw checks. The host validates the captured prefix and publishes its lookup projection with the measured cells. [Positioning contract](docs/specifications/cs3-positioning-contract.md) · [Issue #35](https://github.com/KventinDorvardJP/project-shizuru/issues/35)
+
 ### 7.3. Alternative positioning methods
 
 Status: Established

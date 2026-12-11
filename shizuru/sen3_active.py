@@ -39,6 +39,34 @@ def lookup_projection(text, invisible_spans=()):
     return "".join(text[index] for index in keep), keep
 
 
+def composition_capture_prefix(presentation, voice_entry):
+    entry, prefix = presentation.get("entry"), presentation.get("prefix")
+    if entry not in ("exact-start", "separator") or voice_entry not in (None, entry):
+        return None
+    key = f"{entry}:{'voiced' if voice_entry else 'unvoiced'}"
+    if prefix not in sen3.PREFIX_COMPOSITIONS[key]:
+        return None
+    # The allowlist contains only ASCII commands. Mirror capture cleanup for
+    # those spellings, including the one exposed leading motion command.
+    return re.sub(r"#(?:E\[[0-9]+\]|[EMB]_[0-9]+|[0-9]*[KU])", "", prefix).removeprefix("#M_A")
+
+
+def map_measured_projection(capture, runs, retained, spans):
+    expected = [[0, len(retained)]] if retained else []
+    if (not capture.startswith(retained) or spans != expected
+            or any(type(index) is not int for span in spans for index in span)):
+        raise ValueError("invalid measured prefix projection")
+    text, indices = lookup_projection(capture, spans)
+    if "#" in text or any(not row.strip() for row in text.split("\n")):
+        raise ValueError("invalid measured prefix body")
+    cells = map_page(text, runs, measured_advances=True)
+    projection = {"lookup_text": text}
+    if spans:
+        cells = tuple(replace(cell, char_index=indices[cell.char_index]) for cell in cells)
+        projection["lookup_indices"] = indices
+    return cells, projection
+
+
 class ActivePageDiagnostics:
     def __init__(self, emit=None, *, shadow=False):
         self.session_id = uuid4().hex
@@ -53,6 +81,7 @@ class ActivePageDiagnostics:
         self.ocr = None
         self.projection = None
         self.script_identity = None
+        self.composition_plan = None
 
     def for_specimen_drain(self):
         diagnostics = copy(self)
@@ -122,6 +151,7 @@ class ActivePageDiagnostics:
     def clear(self, reason=None, retired_ns=None):
         if self.page_id is not None:
             self.script_identity = None
+            self.composition_plan = None
             if self.ocr is not None:
                 self.ocr.retire(retired_ns or perf_counter_ns())
             self.publish_shadow({"outcome": "interrupted", "reason": reason or "occurrence-retired"})
@@ -155,7 +185,15 @@ class ActivePageDiagnostics:
                     self.ocr.reset(timing.get("captured_ns"))
                 self.script_identity = payload.get("script_identity")
                 identity = {key: payload[key] for key in ("script_identity", "script_identity_status") if key in payload}
-                self.publish("pending", **timing, **identity)
+                plan, voice = payload.get("nativePlan"), payload.get("voiceEntry")
+                admission = {}
+                if (isinstance(plan, dict) and plan.get("family") == "prefix-composition"
+                        and composition_capture_prefix(plan, voice) is not None):
+                    self.composition_plan = (plan["entry"], voice, plan["prefix"])
+                    admission = {"native_admission": "prefix-composition", "presentation": plan}
+                    if voice is not None:
+                        admission["voice_entry"] = voice
+                self.publish("pending", **timing, **identity, **admission)
             return
         if page_id != self.page_id:
             return
@@ -188,15 +226,25 @@ class ActivePageDiagnostics:
             if voice_entry in ("exact-start", "separator"):
                 metadata["voice_entry"] = voice_entry
             presentation = payload.get("presentation")
-            retained_p = False
+            measured_prefix = False
+            retained = None
             if isinstance(presentation, dict):
                 family, entry = presentation.get("family"), presentation.get("entry")
                 value = presentation.get("value")
-                retained_p = family == "P"
-                if retained_p:
+                measured_prefix = family in ("P", "prefix-composition")
+                if family == "P":
                     values = ("1", "2") if voice_entry is None else ("1", "2", "4", "7")
                     if entry == "exact-start" and voice_entry in (None, "exact-start") and value in values:
                         metadata["presentation"] = {"family": family, "entry": entry, "value": value}
+                        prefix = re.match(r"^#([1247])P(?![A-Za-z0-9_])", self.text)
+                        if prefix and prefix[1] == value:
+                            retained = prefix[0]
+                elif family == "prefix-composition":
+                    retained = composition_capture_prefix(presentation, voice_entry)
+                    if retained is not None:
+                        metadata["presentation"] = {"family": family, "entry": entry, "prefix": presentation["prefix"]}
+                        if self.composition_plan != (entry, voice_entry, presentation["prefix"]):
+                            retained = None
                 elif family in ("E/M/B", "E[]", "K") and entry in ("exact-start", "separator"):
                     metadata["presentation"] = {"family": family, "entry": entry}
                     if family == "K" and entry == "exact-start" and value in ("", "1", "2", "4"):
@@ -215,19 +263,17 @@ class ActivePageDiagnostics:
                     if (measured_advances or segmented_ruby) and binding is not True:
                         raise ValueError("measured advances require a dismissal-bound page")
                     runs = payload["runs"]
-                    if retained_p or "invisibleSpans" in payload:
-                        span = payload.get("invisibleSpans")
-                        prefix = re.match(r"^#([1247])P(?![A-Za-z0-9_])", self.text)
-                        if (not retained_p or "presentation" not in metadata or not measured_advances
-                                or segmented_ruby or trailing_empty_line or not prefix or prefix[1] != value
-                                or span != [[0, 3]] or any(type(index) is not int for index in span[0])):
-                            raise ValueError("invalid retained P-command projection")
-                        text, indices = lookup_projection(self.text, span)
-                        if "#" in text or any(not row.strip() for row in text.split("\n")):
-                            raise ValueError("invalid retained P-command body")
-                        cells = tuple(replace(cell, char_index=indices[cell.char_index])
-                                      for cell in map_page(text, runs, measured_advances=True))
-                        metadata.update(lookup_text=text, lookup_indices=indices)
+                    if measured_prefix or "invisibleSpans" in payload:
+                        if retained is None or not measured_advances or segmented_ruby or trailing_empty_line:
+                            raise ValueError("invalid measured prefix projection")
+                        if metadata["presentation"]["family"] == "prefix-composition" and (
+                                "\\" in self.text or any("role" in run or "charIndex" in run for run in runs)):
+                            raise ValueError("invalid composition body")
+                        cells, projection = map_measured_projection(
+                            self.text, runs, retained, payload.get("invisibleSpans"))
+                        metadata.update(projection)
+                        if metadata["presentation"]["family"] == "prefix-composition":
+                            metadata["presentation"]["capture_prefix"] = len(retained)
                     elif trailing_empty_line:
                         if not measured_advances or segmented_ruby:
                             raise ValueError("trailing empty line requires ordinary measured advances")

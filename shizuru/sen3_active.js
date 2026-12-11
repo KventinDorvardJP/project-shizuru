@@ -119,15 +119,16 @@ function readMeasuredBodyRun(context, text, frame, sample, sites) {
     return run;
 }
 
-function samplePageWindow(image, sites, sample, bind, currentMeasured, observe, finish) {
+function samplePageWindow(image, sites, sample, bind, bindLookup, currentMeasured, observe, finish) {
     // The observed body caller enters this parser synchronously. At its first
     // display callback RSI is the source cursor after applying the page offset.
     const frames = new Map();
     const listeners = [];
     const flushSites = sample.measuredSites;
     const measuredBody = sample.page.preparedEntry?.measuredBody;
-    const projectedP = Boolean(measuredBody?.capturePrefix);
-    const verifyPrefixFrame = projectedP || measuredBody?.displayOffset === 1;
+    const emptyPrefixScratch = measuredBody?.emptyPrefixScratch === true;
+    const verifyEntryOwner = emptyPrefixScratch || Boolean(measuredBody?.capturePrefix);
+    const verifyPrefixFrame = verifyEntryOwner || measuredBody?.displayOffset === 1;
     const family = sample.measuredFamily;
     const pending = new Set();
     let entries = 0;
@@ -222,7 +223,7 @@ function samplePageWindow(image, sites, sample, bind, currentMeasured, observe, 
             const frame = frames.get(this.threadId);
             if (!frame?.relevant) return;
             try {
-                const stack = this.context.rsp;
+                const { rsp: stack, r9, rbp } = this.context;
                 if (frame.prefixStep !== measuredBody.dispatchOffsets.length) {
                     throw new Error(`${family} prefix dispatch incomplete`);
                 }
@@ -230,6 +231,9 @@ function samplePageWindow(image, sites, sample, bind, currentMeasured, observe, 
                     !stack.readPointer().equals(flushSites.wrapperCaller) || !commandEnabled(frame, true) ||
                     !currentMeasured(sample, frame)) {
                     throw new Error(`unqualified ${family} wrapper or command state`);
+                }
+                if (emptyPrefixScratch && (!r9.equals(frame.parserFrame.add(0x190)) || !rbp.equals(stack.add(0x108)))) {
+                    throw new Error(`unqualified ${family} wrapper operands`);
                 }
                 frame.wrapperStack = stack;
             } catch (error) {
@@ -301,10 +305,16 @@ function samplePageWindow(image, sites, sample, bind, currentMeasured, observe, 
                         pending.add(frame);
                         latestRelevant = frame;
                     }
+                    if (emptyPrefixScratch && context.rbp.equals(frame.parserFrame)) {
+                        bindLookup(sample, context, true);
+                    }
                     frame.matches = Boolean(frame.valid && context.rbp.equals(frame.parserFrame) &&
-                        commandEnabled(frame, true) && bind(sample, context, true, projectedP ? frame.entryOwner : null) &&
-                        currentMeasured(sample, frame));
-                    if (projectedP && !frame.matches) frame.error = `unqualified ${family} initial dispatch or owner`;
+                        commandEnabled(frame, true) && bind(sample, context, true, verifyEntryOwner ? frame.entryOwner : null) &&
+                        currentMeasured(sample, frame) && (!emptyPrefixScratch || emptyBodyScratch(frame)));
+                    if (verifyEntryOwner && !frame.matches) {
+                        const checks = emptyPrefixScratch ? "initial dispatch, owner or scratch" : "initial dispatch or owner";
+                        frame.error = `unqualified ${family} ${checks}`;
+                    }
                     return;
                 }
                 frame.parserFrame = context.rbp;
@@ -316,7 +326,8 @@ function samplePageWindow(image, sites, sample, bind, currentMeasured, observe, 
                 // Observe only the first dispatch after each admitted command.
                 // Later glyph dispatches use the existing wrapper/draw checks.
                 const next = sample.page.preparedEntry.cursor.add(measuredBody.dispatchOffsets[frame.prefixStep]);
-                if (!context.rsi.equals(next) || !commandEnabled(frame, true) || !currentMeasured(sample, frame)) {
+                if (!context.rsi.equals(next) || !commandEnabled(frame, true) || !currentMeasured(sample, frame) ||
+                    (emptyPrefixScratch && !emptyBodyScratch(frame))) {
                     frame.error = `unqualified ${family} prefix dispatch`;
                     frame.matches = false;
                     return;
@@ -339,6 +350,14 @@ function commandEnabled(frame, verifyOwner = false) {
     try {
         return (!verifyOwner || frame.parserFrame.sub(0x30).readPointer().add(0x2452).equals(frame.command)) &&
             frame.command.readU8() === 0;
+    } catch (_) {
+        return false;
+    }
+}
+
+function emptyBodyScratch(frame) {
+    try {
+        return frame.parserFrame.add(0x190).readU8() === 0;
     } catch (_) {
         return false;
     }
@@ -395,8 +414,8 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
             ...(segmentedRuby ? { segmentedRuby: true } : {}),
             ...(voiceEntry ? { voiceEntry } : {}),
             ...(presentation ? { presentation } : {}),
-            ...(!error && measuredAdvances && measuredBody?.capturePrefix
-                ? { invisibleSpans: [[0, measuredBody.capturePrefix]] } : {}),
+            ...(!error && measuredAdvances && measuredBody?.capturePrefix !== undefined
+                ? { invisibleSpans: measuredBody.capturePrefix ? [[0, measuredBody.capturePrefix]] : [] } : {}),
             ...(trailingEmptyLine ? { trailingEmptyLine: true } : {}) };
         send(result);
         specimens?.decision(result);
@@ -465,7 +484,7 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
                     if (sample.textbox) clear("textbox-binding-changed");
                     return false;
                 }
-                if (ocr) bindLookup(sample, context, parserQualified);
+                if (ocr && !preparedEntry.measuredBody.emptyPrefixScratch) bindLookup(sample, context, parserQualified);
                 if (active !== sample) return false;
             }
             sample.textbox ??= object;
@@ -480,7 +499,7 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
     function bindLookup(sample, context, parserQualified = false) {
         const { rsi, rbp } = context;
         const entry = sample.page.lifecycleEntry;
-        if (!entry || (!rsi.equals(entry.cursor) && !rsi.equals(sample.page.start))) return;
+        if (!ocr || !entry || (!rsi.equals(entry.cursor) && !rsi.equals(sample.page.start))) return;
         try {
             const owner = dismissal?.textboxObject(rbp, parserQualified);
             if (!owner || !dismissal.matchesTextbox(owner, sample.page, rsi) || !stillPrepared(entry)) return;
@@ -514,7 +533,8 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
     function schedule(sample, attempt) {
         sample.timer = setTimeout(() => {
             if (active !== sample) return;
-            sample.stop = samplePageWindow(image, sites, sample, bind, currentMeasured, handler => { observeCursor = handler; },
+            sample.stop = samplePageWindow(image, sites, sample, bind, bindLookup, currentMeasured,
+                handler => { observeCursor = handler; },
                 (error, candidate, visits) => {
                     if (active !== sample) return;
                     sample.stop = null;
@@ -593,7 +613,8 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
                     return;
                 }
             }
-            const measuredFamily = capturePrefix ? "exact-start P" :
+            const composition = measuredBody?.emptyPrefixScratch === true;
+            const measuredFamily = composition ? "prefix composition" : capturePrefix ? "exact-start P" :
                 measuredBody?.displayOffset === 1 ? "separator-entry presentation" : "exact-start K";
             let entryError;
             if (measuredBody) {
@@ -603,9 +624,9 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
                         const displayCursor = cursor.add(1);
                         if (!displayCursor.equals(page.start) || !context.rsi.equals(displayCursor) ||
                             !stillPrepared(page.preparedEntry)) {
-                            throw new Error("separator-entry presentation display missed verified page start");
+                            throw new Error(`${measuredFamily} display missed verified page start`);
                         }
-                    } else if (!context.rsi.equals(cursor) || (capturePrefix && !stillPrepared(page.preparedEntry))) {
+                    } else if (!context.rsi.equals(cursor) || ((composition || capturePrefix) && !stillPrepared(page.preparedEntry))) {
                         throw new Error(`${measuredFamily} display missed exact start`);
                     }
                     measuredSites ??= nativeFlushSites(image, sites);
@@ -621,9 +642,13 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
             const geometry = detail === null;
             active = { id, page, lines, visits: 0, geometry, classifyRuby, measuredFamily,
                 measuredSites: measuredBody && geometry ? measuredSites : null };
-            if (capturePrefix && geometry) {
+            if ((composition || capturePrefix) && geometry) {
                 try {
                     active.displayOwner = dismissal.textbox(context, page, false);
+                    if (composition && !active.displayOwner && measuredBody.displayOffset === 1) {
+                        const owner = dismissal.textboxObject(context.rbp, false);
+                        if (owner && dismissal.matchesTextbox(owner, page, context.rsi)) active.displayOwner = owner;
+                    }
                 } catch (_) {
                     // An unreadable initial frame cannot bind. A later qualified parser can.
                 }

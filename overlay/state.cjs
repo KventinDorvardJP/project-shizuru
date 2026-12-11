@@ -1,6 +1,7 @@
 const MAX_WIDTH = 1920;
 const MAX_HEIGHT = 1080;
 const NATIVE_FAILURE_NOTICE_MS = 2500;
+const prefixCompositions = require('../shizuru/sen3_prefix_compositions.json');
 
 function viewportStatus(view, fullClient) {
   if (!view) return 'waiting for window';
@@ -195,20 +196,33 @@ class OverlayState {
 
   testTarget() {
     const { page, options } = this;
-    if (options.testTarget !== 'p-prefix' || page?.position_source !== 'native-qualified') return null;
+    if (!options.testTarget || page?.position_source !== 'native-qualified') return null;
     const { presentation, voice_entry: voice } = page;
-    if (presentation?.family !== 'P' || presentation.entry !== 'exact-start' ||
-        (voice !== undefined && voice !== 'exact-start') ||
-        !(voice ? ['1', '2', '4', '7'] : ['1', '2']).includes(presentation.value)) return null;
+    const voiceLabel = voice ? 'Voiced' : 'Unvoiced';
+    let form, start;
+    if (options.testTarget === 'p-prefix' && presentation?.family === 'P' &&
+        presentation.entry === 'exact-start' && (voice === undefined || voice === 'exact-start') &&
+        (voice ? ['1', '2', '4', '7'] : ['1', '2']).includes(presentation.value)) {
+      form = `${voiceLabel} #${presentation.value}P`;
+      start = 3;
+    } else if (options.testTarget === 'prefix-composition' && presentation?.family === 'prefix-composition') {
+      const { entry, prefix, capture_prefix } = presentation;
+      if ((voice !== undefined && voice !== entry) ||
+          !prefixCompositions[`${entry}:${voiceLabel.toLowerCase()}`]?.includes(prefix) ||
+          !Number.isSafeInteger(capture_prefix) || capture_prefix < 0 || capture_prefix > prefix.length) return null;
+      form = `${entry === 'separator' ? 'Separator' : 'Exact start'} · ${voiceLabel} ${prefix}`;
+      start = capture_prefix;
+    } else return null;
     const lookup = this.lookupPage();
-    if (!Array.isArray(lookup?.indices)) return null;
+    if (!lookup) return null;
     const characters = Array.from(lookup.text);
-    const indices = characters.map((_, index) => index + 3);
-    if (indices.length !== lookup.indices.length || !indices.every((index, i) => lookup.indices[i] === index)) return null;
+    const indices = characters.map((_, index) => index + start);
+    if (start ? !Array.isArray(lookup.indices) || indices.length !== lookup.indices.length ||
+        !indices.every((index, i) => lookup.indices[i] === index) : lookup.indices !== undefined) return null;
     const visible = indices.filter((_, i) => !/[\r\n]/u.test(characters[i]));
-    if (!visible.length || visible[0] !== 3 || visible.length !== lookup.cells.length ||
+    if (!visible.length || visible[0] !== start || visible.length !== lookup.cells.length ||
         !visible.every((index, i) => lookup.cells[i].index === index)) return null;
-    return `${voice ? 'Voiced' : 'Unvoiced'} #${presentation.value}P`;
+    return form;
   }
 
   subtitle() {

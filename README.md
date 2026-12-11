@@ -291,6 +291,14 @@ The native and OCR paths share the border and index renderer. Only currently acc
 
 Add `--test-target p-prefix` with `--full-client --indices --yomitan` and the default borders and status enabled to flag a current native P page ready for lookup. The banner shows the form and page number before Shift. While Shift is held, the status panel retains the form, source and session/page details. The cue identifies a candidate for the interaction check.
 
+For the #35 prefix compositions, launch from the repository root with the prepared local index:
+
+```powershell
+npm.cmd --prefix overlay start -- --full-client --indices --yomitan --mouse-lookup --hybrid-ocr --official-english --official-index .local/i20-index.json.gz --test-target prefix-composition --log
+```
+
+On the qualified Japanese Steam build in 1920 × 1080 borderless, wait for `sen3: ready` and advance a few fresh pages. At a naturally encountered mixed-prefix page marked **TARGET PAGE — TEST IT!**, hold **Shift** and check first and later characters with the mouse and Left/Right. Confirm the dictionary results and look for clearing on advance or close. Quit the overlay with Ctrl+C. Report the full session, page and form shown in the status panel, plus any lookup, input or subtitle issue. The terminal prints the private log path under `.local/logs/`. [Qualification and test details](docs/investigations/cs3-prefix-composition-qualification.md)
+
 Wait for the terminal's capture-ready acknowledgement before opening fresh dialogue. The status panel can appear before attachment, and border visibility reflects accepted character geometry. Use the terminal message to confirm hook readiness.
 
 ### Automatic overlay diagnostic logs

@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { EventEmitter } = require('node:events');
-const { mkdtempSync, rmSync } = require('node:fs');
+const { mkdtempSync, readFileSync, rmSync } = require('node:fs');
 const { createServer } = require('node:net');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
@@ -13,7 +13,7 @@ if (!process.versions.electron) {
   const profile = mkdtempSync(join(tmpdir(), 'shizuru-subtitle-test-'));
   const env = { ...process.env, ELECTRON_NO_ATTACH_CONSOLE: '1' };
   delete env.ELECTRON_RUN_AS_NODE;
-  const child = spawn(executable, [__filename, profile], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(executable, [__filename, profile, ...process.argv.slice(2)], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   child.stdout.pipe(process.stdout);
   child.stderr.pipe(process.stderr);
   child.on('close', code => {
@@ -25,17 +25,22 @@ if (!process.versions.electron) {
   const { setTimeout: delay } = require('node:timers/promises');
   const pipe = `\\\\.\\pipe\\shizuru-subtitle-test-${randomUUID()}`;
   const profile = process.argv[2];
+  const selector = process.argv[3] ?? 'p-prefix';
+  const composition = selector === 'prefix-composition';
   const setPath = app.setPath.bind(app);
   app.setPath = (key, value) => setPath(key, key === 'userData' ? profile : value);
 
   function worker() {
     const child = Object.assign(new EventEmitter(), {
       pid: 123, exitCode: null, signalCode: null, stdin: new PassThrough(), stdout: new PassThrough(),
+      stderr: new PassThrough(),
     });
     child.stdin.on('end', () => {
       child.exitCode = 0;
       child.stdout.end();
+      child.stderr.end();
       child.emit('exit', 0);
+      child.emit('close', 0);
     });
     child.send = event => child.stdout.write(JSON.stringify(event) + '\n');
     return child;
@@ -91,11 +96,16 @@ if (!process.versions.electron) {
   const view = { pid: 123, revision, State: 'fullscreen-window', subtitleLayer: true,
     X: 0, Y: 0, Width: 1920, Height: 1080, Dpi: 96 };
   const bounds = (left, top) => ({ left, top, right: left + 40, bottom: top + 40 });
+  const captureStart = composition ? 10 : 3;
+  const presentation = composition
+    ? { family: 'prefix-composition', entry: 'separator', prefix: '#E_8#M_2#B[7]#H[2]', capture_prefix: captureStart }
+    : { family: 'P', entry: 'exact-start', value: '1' };
   const position = (position_revision, top, state = 'sampled', target = false) => backend.send({ type: 'active-page',
     session_id, page_id, state, position_revision, dismissal_bound: state === 'sampled', lookup_text: '日本',
-    ...(target ? { position_source: 'native-qualified', presentation: { family: 'P', entry: 'exact-start', value: '1' },
-      lookup_indices: [3, 4] } : {}),
-    cells: state === 'sampled' ? [740, 780].map((left, index) => ({ char_index: index + (target ? 3 : 0), ...bounds(left, top) })) : [] });
+    ...(target ? { position_source: 'native-qualified', presentation, voice_entry: composition ? 'separator' : undefined,
+      lookup_indices: [captureStart, captureStart + 1] } : {}),
+    cells: state === 'sampled' ? [740, 780].map((left, index) =>
+      ({ char_index: index + (target ? captureStart : 0), ...bounds(left, top) })) : [] });
   const open = received_ns => backend.send({ type: 'active-page', session_id, page_id, state: 'pending', received_ns });
   const official = text => backend.send({ type: 'translation-page', session_id, page_id, output: 'official-en',
     state: 'available', text });
@@ -103,6 +113,14 @@ if (!process.versions.electron) {
     lookupHold: hold, shift, keys, ...(pointer ? { pointer, pointerActive: true } : {}) });
   const hasSubtitle = event => event.pixels.top || event.pixels.bottom;
   const subtitleCommands = from => records.slice(from).filter(event => event.kind === 7 || event.kind === 8);
+  let logPath;
+  const logging = require('../overlay/diagnostic-log.cjs');
+  logging.DiagnosticLog = class extends logging.DiagnosticLog {
+    constructor(_directory, ...args) {
+      super(profile, ...args);
+      logPath = this.path;
+    }
+  };
   let lookupContents;
   const scrolls = [];
   const yomitan = require('../overlay/yomitan.cjs');
@@ -209,14 +227,38 @@ if (!process.versions.electron) {
     open('102');
     await waitFor(7, nextPage);
     official('New occurrence');
-    position(1, 120);
+    position(1, 120, 'sampled', composition);
     await waitFor(8, nextPage);
+    if (composition) {
+      const nextGate = await waitFor(3, nextPage, record => record.id > revisedGate.id);
+      assert.equal(records.slice(nextPage).some(record => record.kind === 2 && record.pixels.banner), false);
+      const releaseAcrossGate = records.length;
+      hold++;
+      input(revisedGate.id, false, []);
+      await waitFor(2, releaseAcrossGate, record => record.pixels.banner);
+      assert.equal(records.slice(releaseAcrossGate).some(record => record.kind === 9), false);
+      const newHold = records.length;
+      input(nextGate.id, true, []);
+      await waitFor(9, newHold, record => record.hold === hold);
+    }
     const focus = records.length;
     tracker.send({ ...view, State: 'background', epoch: ++epoch, epoch_ns: '200' });
     await waitFor(7, focus);
     tracker.send({ ...view, epoch: ++epoch, epoch_ns: '300' });
     await delay(100);
     assert.equal(records.slice(focus).some(record => record.kind === 8 || record.kind === 9), false);
+    const logs = readFileSync(logPath, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    const ready = logs.find(event => event.type === 'test-target-ready' && event.page_id === 1);
+    assert.equal(ready.session_id, session_id);
+    assert.equal(ready.source, 'native-qualified');
+    assert.ok(ready.form.includes(composition ? presentation.prefix : '#1P'));
+    const selections = logs.filter(event => event.type === 'test-target-selection' && event.page_id === 1);
+    assert.ok(selections.every(event => event.form === ready.form && event.source === ready.source));
+    const first = selections.find(event => event.request === oldId);
+    assert.deepEqual([first.input, first.captured_index, first.lookup_index], ['keyboard', captureStart, 0]);
+    const mouse = selections.find(event => event.input === 'mouse');
+    assert.deepEqual([mouse.captured_index, mouse.lookup_index], [captureStart + 1, 1]);
+    assert.ok(logs.some(event => event.type === 'test-target-popup' && event.request === oldId && event.visible));
   }
 
   let socket;
@@ -235,14 +277,14 @@ if (!process.versions.electron) {
         backend.send({ type: 'mouse-lookup', session_id, state: 'ready' });
         void check().then(() => {
           clearTimeout(timeout);
-          console.log('Overlay frames preserve independent English through lookup and retire it on placement, page and focus changes.');
+          console.log(`Overlay frames and logs verified for ${selector}, with independent English and retirement.`);
           socket.end();
         }).catch(fail);
       });
       return backend;
     };
     process.argv.splice(2, Infinity, `--control-pipe=${pipe}`, '--full-client', '--indices',
-      '--yomitan', '--mouse-lookup', '--official-english', '--test-target', 'p-prefix');
+      '--yomitan', '--mouse-lookup', '--official-english', '--test-target', selector, '--log');
     require('../overlay/main.cjs');
   });
 }

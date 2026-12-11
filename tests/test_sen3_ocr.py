@@ -118,20 +118,31 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.events[-1]["disposition"], "native-preferred")
 
     def test_projected_p_result_replaces_ocr_and_discards_late_unprojected_completion(self):
-        capture = "#1P𠮷字\n次"
+        self.check_projected_native("#1P", {"family": "P", "entry": "exact-start", "value": "1"})
+
+    def test_projected_composition_replaces_ocr_and_discards_late_unprojected_completion(self):
+        self.check_projected_native("#B[7]#H[2]", {
+            "family": "prefix-composition", "entry": "separator", "prefix": "#E_8#M_2#B[7]#H[2]",
+        }, "separator")
+
+    def check_projected_native(self, prefix, form, voice=None):
+        capture = prefix + "𠮷字\n次"
+        start = len(prefix)
+        native_plan = {"nativePlan": form, "voiceEntry": voice} if voice else {}
         self.active.handle(dict(type="dialogue", game="sen3", pageId=2, text=capture,
-                                capturedNs=str(self.now - 600 * MS)))
+                                capturedNs=str(self.now - 600 * MS), **native_plan))
         self.active.handle(dict(type="page-lookup-bound", pageId=2, boundNs=str(self.now - 550 * MS)))
         self.ocr.job = self.ocr.dictionary_job(self.ocr.current_view(), self.now)
         self.assertEqual(self.ocr.job.text, capture)
-        self.assertEqual(self.ocr.job.indices, list(range(7)))
-        result = dict(type="page-runs", pageId=2, presentation={"family": "P", "entry": "exact-start", "value": "1"},
-                      dismissalBound=True, measuredAdvances=True, invisibleSpans=[[0, 3]], runs=[
+        self.assertEqual(self.ocr.job.indices, list(range(len(capture))))
+        result = dict(type="page-runs", pageId=2, presentation=form, voiceEntry=voice,
+                      dismissalBound=True, measuredAdvances=True, invisibleSpans=[[0, start]], runs=[
                           dict(text="𠮷字", x=10, y=500, height=30, advances=[20, 30]),
                           dict(text="次", x=10, y=540, height=30, advances=[25]),
                       ])
-        for overrides in ({"invisibleSpans": [[0, 3.0]]}, {"invisibleSpans": [[1, 4]]}, {"invisibleSpans": None},
-                          {"presentation": {**result["presentation"], "value": "2"}}, {"measuredAdvances": False},
+        mismatched = {**form, "prefix": "#E_8#M_2#B[8]#H[2]"} if voice else {**form, "value": "2"}
+        for overrides in ({"invisibleSpans": [[0, float(start)]]}, {"invisibleSpans": [[1, start + 1]]},
+                          {"invisibleSpans": None}, {"presentation": mismatched}, {"measuredAdvances": False},
                           {"runs": result["runs"][:1]}):
             self.active.handle({**result, **overrides})
             self.assertEqual(self.events[-1]["type"], "position-native")
@@ -141,15 +152,15 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.events[-1]["state"], "unavailable")
 
         frame = {"compositor_ns": str(self.now + 1)}
-        cells = [CharacterCell(3, 10, 500, 30, 530)]
+        cells = [CharacterCell(start, 10, 500, 30, 530)]
         self.ocr.complete(frame, cells, b"", closing=False)
         self.assertEqual(self.events[-2]["lookup_text"], capture)
         self.assertEqual(self.events[-2]["position_revision"], 1)
         self.active.handle(result)
         native = self.events[-1]
         self.assertEqual((native["text"], native["lookup_text"], native["lookup_indices"]),
-                         (capture, "𠮷字\n次", [3, 4, 5, 6]))
-        self.assertEqual([cell["char_index"] for cell in native["cells"]], [3, 4, 6])
+                         (capture, "𠮷字\n次", list(range(start, start + 4))))
+        self.assertEqual([cell["char_index"] for cell in native["cells"]], [start, start + 1, start + 3])
         self.assertEqual((native["position_source"], native["position_revision"]), ("native-qualified", 2))
         self.ocr.complete(frame, cells, b"", closing=False)
         self.assertIs(self.events[-2], native)

@@ -10,6 +10,8 @@ const VOICE_OPERAND_SIZE = 4;
 const PRESENTATION_TOKEN = /#(?:([EMB])_([A-Za-z0-9])|E\[([0-9]+)\]|([0-9]*)K|(k))(?![A-Za-z0-9_])/y;
 const CAPTURE_COMMAND = /#[0-9]+R[^#]+#|^(?:#E\[I\]|#4S)(?![A-Za-z0-9_[\]])|(?<=[^\x00-\x7f\s])#(?:18|1000)W(?![A-Za-z0-9_[\]])/gu;
 const MA_PREFIX = /^([ \t\r\n]*)#M_A(?![A-Za-z0-9_])/;
+const PREFIX_COMPOSITIONS = typeof SHIZURU_PREFIX_COMPOSITIONS !== "undefined" ? SHIZURU_PREFIX_COMPOSITIONS
+    : typeof require === "function" ? require("./sen3_prefix_compositions.json") : {};
 const PREPARE = "e8 ?? ?? ?? ?? eb ?? ?? 8d 05 ?? ?? ?? ?? ba 00 04 00 00 ?? 8d 4c ?? 30 e8 ?? ?? ?? ?? ?? 0f";
 // Agent's first system-message site calls the same textbox preparation function.
 const SYSTEM_PREPARE = "e8 ?? ?? ?? ?? ?? 8b 7c ?? ?? 2b";
@@ -103,6 +105,33 @@ function separatorPresentationPolicy(text, tokens, boundary, voiced) {
     dispatchOffsets.push(prefixStart + motion.start, prefixStart + balloon.start, start);
     return { family: "E/M/B", entry: "separator", expression: spelling, motion: motion.value,
         measuredAdvances: true, measuredBody: { start, dispatchOffsets, displayOffset: 1 } };
+}
+
+function prefixCompositionPolicy(text, capture, boundary, entry, voiced) {
+    if (boundary !== 0x02 || !text.startsWith("#")) return null;
+    const forms = PREFIX_COMPOSITIONS[entry + (voiced ? ":voiced" : ":unvoiced")];
+    const lastToken = text.lastIndexOf("#");
+    const prefix = forms?.find(form => text.startsWith(form) &&
+        form.lastIndexOf("#") === lastToken && !/[A-Za-z0-9_]/.test(text.charAt(form.length)));
+    if (!prefix) return null;
+    const body = text.slice(prefix.length);
+    const rows = body.split("\n");
+    if (body.includes("\\") || rows.some(row => !row.trim()) || new Set(rows).size !== rows.length) return null;
+    const retained = cleanDialogue(prefix).replace(MA_PREFIX, "$1");
+    if (retained + body !== capture) return null;
+
+    const displayOffset = Number(entry === "separator");
+    const tokenStart = displayOffset + (voiced ? 1 + VOICE_OPERAND_SIZE : 0);
+    const start = tokenStart + prefix.length;
+    // The common sampler checks dispatch zero at binding. These are the
+    // subsequent boundaries through the first body byte.
+    const dispatchOffsets = Array.from(prefix.matchAll(/#/g), token => tokenStart + token.index);
+    if (!tokenStart) dispatchOffsets.shift();
+    if (displayOffset && voiced) dispatchOffsets.unshift(displayOffset);
+    dispatchOffsets.push(start);
+    return { family: "prefix-composition", entry, prefix, measuredAdvances: true,
+        measuredBody: { start, capturePrefix: Array.from(retained).length, dispatchOffsets, displayOffset,
+            emptyPrefixScratch: true } };
 }
 
 function rubySourcePlan(tokens, text, body, separator) {
@@ -219,6 +248,10 @@ function decodePages(address, shadow = false, trace = null) {
                         (!policy.expression || new Set(rows).size === rows.length)) presentation = policy;
                 }
             }
+            if (!presentation && !ruby && (ordinary || voiced)) {
+                presentation = prefixCompositionPolicy(text, body, boundary, entry, voiced);
+                if (presentation) page.geometryDetail = "could not verify the prepared page entry";
+            }
             const leadingVoice = voiced && boundary === 0x02 && text === body && !body.includes("#");
             const voiceEntry = leadingVoice || (voiced && Boolean(presentation?.measuredBody));
             const trailingEmptyLine = page.ordinary && tokens.length === 1 && tokens[0].family === "k" &&
@@ -242,6 +275,7 @@ function decodePages(address, shadow = false, trace = null) {
                         if (voiceEntry) page.preparedEntry.voiceEntry = entry;
                         if (presentation) page.preparedEntry.presentation = { family: presentation.family, entry };
                         if (presentation?.measuredBody) page.preparedEntry.measuredBody = presentation.measuredBody;
+                        if (presentation?.prefix) page.preparedEntry.presentation.prefix = presentation.prefix;
                         if (presentation?.value !== undefined) page.preparedEntry.presentation.value = presentation.value;
                         if (presentation?.expression) Object.assign(page.preparedEntry.presentation,
                             { expression: presentation.expression, motion: presentation.motion });
@@ -509,6 +543,10 @@ function installHooks() {
                 displayedIdentity = scriptEvidence && !scriptEvidence.status
                     ? { id, textbox: preparedIdentity.textbox } : null;
                 send({ type: "dialogue", game: "sen3", text: page.text, pageId: id,
+                    ...(page.preparedEntry?.measuredBody?.emptyPrefixScratch ? {
+                        nativePlan: page.preparedEntry.presentation,
+                        voiceEntry: page.preparedEntry.voiceEntry,
+                    } : {}),
                     ...(capturedNs === undefined ? {} : { capturedNs }),
                     ...(scriptEvidence === undefined ? {} : { scriptEvidence }) });
                 specimens?.display(id, page, this.context, capturedNs, this.threadId);

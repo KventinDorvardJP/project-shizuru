@@ -191,14 +191,16 @@ function update() {
   const next = state.scene(selection, undefined, { lookupHeld: targetLookupHeld, lookupBlocked: !lookup.page });
   const key = next?.overlayKey ?? null;
   if ((overlayLayer.scene?.key ?? null) !== key) {
-    const targetPage = next?.target ? state.page.page_id : undefined;
-    if (targetPage !== undefined && targetPage !== overlayLayer.scene?.targetPage) {
+    const targetKey = next?.target ? lookup.page.key : undefined;
+    if (targetKey !== undefined && targetKey !== overlayLayer.scene?.targetKey) {
       const { session_id } = state.session;
-      overlayMessage(`Test target ready: session ${session_id}, page ${targetPage}, ${next.target} (native-qualified).`);
-      log?.record('test-target-ready', { session_id, page_id: targetPage, form: next.target, source: state.page.position_source });
+      const { page_id, position_source: source } = state.page;
+      overlayMessage(`Test target ready: session ${session_id}, page ${page_id}, ${next.target} (${source}).`);
+      log?.record('test-target-ready', { session_id, page_id, form: next.target, source,
+        viewport_epoch: state.view.epoch, position_revision: state.positionRevision });
     }
     if (selection) overlayMessage(`Lookup page ${state.page.page_id} cell ${selection.box.index}, request ${selection.id}.`);
-    renderLayer(overlayLayer, next && { ...next, targetPage, subtitle: null, lookupGate: lookup.gate, lookupHold }, key);
+    renderLayer(overlayLayer, next && { ...next, targetKey, subtitle: null, lookupGate: lookup.gate, lookupHold }, key);
   }
   updateSubtitle(next);
   clearTimeout(noticeTimeout);
@@ -378,6 +380,11 @@ async function start() {
     scrollPopup = require('./yomitan.cjs').attachPopup(contents, runtime, overlayMessage);
     contents.ipc.on('lookup-popup', (event, popup) => {
       if (stopping || event.senderFrame !== contents.mainFrame || !lookup.setPopup(popup.id, popup.visible)) return;
+      const form = state.testTarget();
+      if (form) {
+        log?.record('test-target-popup', { session_id: state.session.session_id, page_id: state.page.page_id,
+          form, source: state.page.position_source, request: popup.id, visible: popup.visible });
+      }
       if (popup.visible) {
         overlayMessage(`Yomitan result ${popup.id}: ${popup.query} at ${JSON.stringify(popup.bounds)}.`, true);
         if (pendingShift && pendingShift.page === state.page.page_id) {
@@ -427,18 +434,22 @@ async function start() {
     if (snapshot.lookupInput !== undefined) {
       if (snapshot.epoch !== undefined && snapshot.epoch !== state.view?.epoch) return;
       lookupHold = snapshot.lookupHold;
+      // Physical Shift belongs to the viewport. A release can arrive on the
+      // previous gate while the presenter is switching to a fresh page.
+      const targetHoldChanged = values['test-target'] && targetLookupHeld !== snapshot.shift;
+      if (targetHoldChanged) targetLookupHeld = snapshot.shift;
       if (values.ocr && ocrHeld !== snapshot.shift) {
         ocrHeld = snapshot.shift;
         if (ocrHeld) ocrGesture++;
         pendingShift = ocrHeld ? { time: performance.now(), page: state.page?.page_id } : undefined;
         sendViewport(state.view);
       }
-      if (snapshot.pointerActive && !mouseReady) return;
+      if (snapshot.pointerActive && !mouseReady) {
+        if (targetHoldChanged) update();
+        return;
+      }
       const previous = lookup.request;
       const steps = lookup.input(snapshot);
-      const targetHoldChanged = values['test-target'] && lookup.page && snapshot.lookupInput === lookup.gate &&
-        targetLookupHeld !== snapshot.shift;
-      if (targetHoldChanged) targetLookupHeld = snapshot.shift;
       if (lookup.request !== previous) {
         if (logMode === 'full' && snapshot.pointerActive && lookup.pointerSelected) {
           const selection = lookup.selection();
@@ -447,12 +458,13 @@ async function start() {
             source: state.page.position_source, captured_index: selection.box.index, request: selection.id });
         }
         const selection = lookup.selection();
-        if (overlayLayer.scene?.target && selection) {
-          const input = lookup.pointerSelected ? 'mouse' :
-            snapshot.keys.some(key => key === 'left' || key === 'right') ? 'keyboard' : 'shift';
+        const form = selection && state.testTarget();
+        if (form) {
+          const input = lookup.pointerSelected ? 'mouse' : 'keyboard';
           log?.record('test-target-selection', { session_id: state.session.session_id, page_id: state.page.page_id,
-            source: state.page.position_source, input, captured_index: selection.box.index,
-            lookup_index: selection.box.lookupIndex, request: selection.id });
+            form, source: state.page.position_source, input, captured_index: selection.box.index,
+            lookup_index: selection.box.lookupIndex ?? selection.box.index, request: selection.id,
+            viewport_epoch: state.view.epoch, position_revision: state.positionRevision });
         }
       }
       if (lookup.request !== previous || targetHoldChanged) update();

@@ -89,6 +89,43 @@ class ActivePageTests(unittest.TestCase):
         self.assertEqual(updates[-2]["outcome"], "interrupted")
         self.assertEqual(updates[-2]["page_id"], 2)
 
+    def test_composition_projection_requires_verified_admission_and_exact_body(self):
+        updates = []
+        active = ActivePageDiagnostics(emit=updates.append)
+        form = {"family": "prefix-composition", "entry": "separator", "prefix": "#E_8#M_2#B[7]#H[2]"}
+        capture = "#B[7]#H[2]" + TEXT
+        valid = {**sample(1), "presentation": form, "voiceEntry": "separator",
+                 "dismissalBound": True, "measuredAdvances": True, "invisibleSpans": [[0, 10]]}
+        active.handle({**dialogue(1), "text": capture})
+        active.handle(valid)
+        self.assertEqual(updates[-1]["state"], "unavailable")
+        active.handle({**dialogue(2), "text": capture, "nativePlan": form, "voiceEntry": "separator"})
+        self.assertEqual(updates[-1]["native_admission"], "prefix-composition")
+        valid["pageId"] = 2
+        for bad in ({"invisibleSpans": [[False, 10]]}, {"invisibleSpans": [[0, 10.0]]},
+                    {"invisibleSpans": [[0, 9]]}, {"invisibleSpans": [[0, 5], [5, 10]]},
+                    {"invisibleSpans": None}, {"voiceEntry": "exact-start"},
+                    {"presentation": {**form, "prefix": "#E_0#M_2#B[7]#H[2]"}},
+                    {"presentation": {**form, "entry": "exact-start"}},
+                    {"measuredAdvances": False}, {"dismissalBound": False}, {"segmentedRuby": True},
+                    {"runs": valid["runs"][::-1]}, {"runs": [{**valid["runs"][0], "text": "別"}, valid["runs"][1]]}):
+            with self.subTest(bad=bad):
+                active.handle({**valid, **bad})
+                self.assertEqual((updates[-1]["state"], updates[-1]["cells"]), ("unavailable", []))
+                self.assertNotIn("lookup_text", updates[-1])
+        active.handle(valid)
+        result = updates[-1]
+        self.assertEqual((result["text"], result["lookup_text"]), (capture, TEXT))
+        self.assertEqual(result["lookup_indices"], [10, 11, 12, 13])
+        self.assertEqual([cell["char_index"] for cell in result["cells"]], [10, 11, 13])
+
+        identity = {"family": "prefix-composition", "entry": "exact-start", "prefix": "#E_2#M_2#B_0"}
+        active.handle({**dialogue(3), "nativePlan": identity, "voiceEntry": "exact-start"})
+        active.handle({**valid, "pageId": 3, "presentation": identity, "voiceEntry": "exact-start", "invisibleSpans": []})
+        self.assertEqual(updates[-1]["lookup_text"], TEXT)
+        self.assertNotIn("lookup_indices", updates[-1])
+        self.assertEqual([cell["char_index"] for cell in updates[-1]["cells"]], [0, 1, 3])
+
     def test_trailing_empty_line_preserves_text_and_requires_a_complete_bound_measured_run(self):
         updates = []
         active = ActivePageDiagnostics(emit=updates.append)

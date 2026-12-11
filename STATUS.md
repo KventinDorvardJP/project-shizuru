@@ -1,6 +1,6 @@
 # Project Shizuru — Development Status
 
-Last updated 2026-12-11
+Last updated 2026-12-12
 
 ## Current state
 
@@ -29,7 +29,8 @@ Last updated 2026-12-11
 - **Remaining native mechanisms (#31).** The owner accepted the assessment at `f0f7efd` after Kagari’s review and assigned #32. The baseline admitted 205 of 492 archived occurrences. Of the 103 rejected separator candidates, 86 have a recorded prefix and reconstructible complete body in one invocation, including 78 with historical OCR receipts. Printable P commands rank second and require captured-index projection. [Ranking and evidence](docs/investigations/cs3-remaining-native-mechanisms.md) · [Owner acceptance](https://github.com/KventinDorvardJP/project-shizuru/issues/31#issuecomment-7590857440)
 - **Separator-entry presentation mapping (#32).** The owner accepted the 25 exact voice-sensitive E/M/B pairings at `125c49c` after Kagari’s review and closed #32. Live session `1bf38da388174d7fb475ac2b9fa20450` published native cells on 15 new-form pages. The owner confirmed mouse and keyboard targeting, Yomitan results and clearing on voiced p43. Physical targeting was checked on one pairing. [Qualification record](docs/investigations/cs3-separator-entry-qualification.md) · [Owner acceptance](https://github.com/KventinDorvardJP/project-shizuru/issues/32#issuecomment-7591754201)
 - **Retained P-command mapping (#33).** The owner accepted the six exact-start P forms at `33f3474` following Kagari’s revised review. All six published and retired native cells in natural play. The target cue enabled first- and later-character physical mouse and keyboard lookup with real Yomitan results on unvoiced `#1P` p69, with additional voiced-page receipts. [Qualification record](docs/investigations/cs3-p-prefix-qualification.md) · [Owner acceptance](https://github.com/KventinDorvardJP/project-shizuru/issues/33#issuecomment-7611905622)
-- **Leading prefix compositions (#34).** All 123 target occurrences still fail source admission. On 93, one recorded invocation establishes both prefix consumption and complete measured rows. The proposed next assignment uses one sampler rule for 47 short forms with 92 such observations. Kagari review and owner acceptance are pending. [Research and implementation boundary](docs/investigations/cs3-leading-prefix-compositions.md) · [Issue #34](https://github.com/KventinDorvardJP/project-shizuru/issues/34)
+- **Leading prefix compositions (#34).** The owner accepted the bounded offline research at `bbd94e4`. One recorded invocation established both prefix consumption and complete measured rows on 93 of 123 targets. The 47 short forms selected for implementation account for 92 of those observations. [Research](docs/investigations/cs3-leading-prefix-compositions.md) · [Owner acceptance](https://github.com/KventinDorvardJP/project-shizuru/issues/34#issuecomment-7612507398)
+- **Measured prefix composition mapping (#35).** The shared sampler admits 107 additional archived sources. Production-hook VM and host checks passed on one joint retained invocation per form. The opt-in target cue and full log support a brief representative live interaction check. Live qualification, Kagari review and owner acceptance remain pending. [Qualification](docs/investigations/cs3-prefix-composition-qualification.md) · [Issue #35](https://github.com/KventinDorvardJP/project-shizuru/issues/35)
 - TITDB fallback, independent machine translation, a practical interface and statistics, replacement of kiseki-texthooker, and Rewrite+ remain later work.
 
 ## Completed

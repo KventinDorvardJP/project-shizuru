@@ -53,7 +53,8 @@ def main():
     capture.verify_image(capture.image_path(target, sen3), sen3)
     source = (sen3.SCRIPT.parent / "sen3_sample.js").read_text(encoding="utf-8")
     # Select sen3.js's existing module-export path. Only the diagnostic installs hooks.
-    source += "\nconst captureDecoder = (() => { const module = {exports: {}};\n"
+    source += "\n" + sen3.prefix_composition_source()
+    source += "const captureDecoder = (() => { const module = {exports: {}};\n"
     source += sen3.SCRIPT.read_text(encoding="utf-8")
     source += "\nreturn module.exports.decodePages; })();\n"
     waiting = args.next_rejected or args.next_markup or args.next_page

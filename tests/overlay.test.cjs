@@ -37,14 +37,16 @@ function official(state, pageId, fields) {
     session_id: 'a', page_id: pageId, text: 'Official opening', method: 'conservative', ...fields });
 }
 
-test('P target option requires the lookup diagnostics', () => {
+test('test target options require the lookup diagnostics', () => {
   const base = ['--full-client', '--indices', '--yomitan'];
   assert.equal(parseOptions(base)['test-target'], undefined);
-  assert.equal(parseOptions([...base, '--test-target', 'p-prefix'])['test-target'], 'p-prefix');
   assert.throws(() => parseOptions([...base, '--test-target', 'P']), /p-prefix/);
-  assert.throws(() => parseOptions(['--test-target', 'p-prefix']), /requires/);
-  for (const flag of ['--no-status', '--no-boundaries']) {
-    assert.throws(() => parseOptions([...base, '--test-target', 'p-prefix', flag]), /requires/);
+  for (const selector of ['p-prefix', 'prefix-composition']) {
+    assert.equal(parseOptions([...base, '--test-target', selector])['test-target'], selector);
+    assert.throws(() => parseOptions(['--test-target', selector]), /requires/);
+    for (const flag of ['--no-status', '--no-boundaries']) {
+      assert.throws(() => parseOptions([...base, '--test-target', selector, flag]), /requires/);
+    }
   }
 });
 
@@ -100,6 +102,63 @@ test('P target tracks only current native P lookup geometry and leaves English i
   assert.equal(state.scene().target, null);
   state.end();
   assert.equal(state.scene(), null);
+});
+
+test('composition cue requires current qualified native lookup, including identity projection', () => {
+  const { LookupState } = require('../overlay/lookup-state.cjs');
+  const options = { testTarget: 'prefix-composition', indices: true, lookup: true, subtitlePosition: 'top' };
+  const presentation = { family: 'prefix-composition', entry: 'separator', prefix: '#E_8#M_2#B[7]#H[2]', capture_prefix: 10 };
+  const target = { state: 'sampled', dismissal_bound: true, position_source: 'native-qualified', presentation,
+    voice_entry: 'separator', lookup_text: '𠮷\n次', lookup_indices: [10, 11, 12],
+    cells: [10, 12].map(char_index => ({ ...cell, char_index })) };
+  for (const override of [
+    { presentation: { family: 'P', entry: 'exact-start', value: '1' } }, { presentation: { family: 'E/M/B' } },
+    { position_source: 'ocr', viewport_epoch: 3 }, { position_source: 'native-shadow' },
+    { presentation: { ...presentation, prefix: '#E_8#M_2#B[8]#H[2]' } },
+    { voice_entry: undefined }, { state: 'unavailable', cells: [] },
+    { lookup_indices: [10, 10, 12] }, { lookup_text: '𠮷次' },
+  ]) {
+    const state = started(options);
+    event(state, 1, { state: 'pending', received_ns: '101' });
+    event(state, 1, { ...target, ...override, position_revision: 1 });
+    assert.equal(state.scene().target, null, JSON.stringify(override));
+  }
+  const state = started(options);
+  event(state, 1, { state: 'pending', received_ns: '101', native_admission: 'prefix-composition', presentation });
+  official(state, 1);
+  assert.equal(state.scene().targetBanner, null);
+  state.backend({ ...target, type: 'position-shadow', session_id: 'a', page_id: 1 });
+  assert.equal(state.scene().targetBanner, null);
+  event(state, 1, { ...target, position_source: 'ocr', viewport_epoch: 3, position_revision: 1 });
+  const ocr = state.scene();
+  assert.equal(ocr.target, null);
+  event(state, 1, { ...target, position_revision: 2 });
+  const ready = state.scene();
+  assert.equal(ready.targetBanner, 'Separator · Voiced #E_8#M_2#B[7]#H[2] · Page 1');
+  assert.match(ready.status[0], /Session a.*Page 1/);
+  assert.match(ready.status.at(-1), /prefix-composition.*Separator.*native-qualified/);
+  const held = state.scene(null, undefined, { lookupHeld: true });
+  assert.equal(held.targetBanner, null);
+  assert.equal(held.target, ready.target);
+  assert.equal(held.subtitleKey, ocr.subtitleKey);
+  event(state, 1, { ...target, position_source: 'ocr', viewport_epoch: 3, position_revision: 3 });
+  assert.equal(state.scene().target, ready.target);
+
+  event(state, 2, { state: 'pending', received_ns: '102' });
+  event(state, 1, { ...target, position_revision: 4 });
+  assert.equal(state.scene().target, null);
+  event(state, 2, { ...target, position_revision: 1, voice_entry: 'exact-start', lookup_indices: undefined,
+    presentation: { ...presentation, entry: 'exact-start', prefix: '#E_2#M_2#B_0', capture_prefix: 0 },
+    cells: [0, 2].map(char_index => ({ ...cell, char_index })) });
+  assert.equal(state.scene().targetBanner, 'Exact start · Voiced #E_2#M_2#B_0 · Page 2');
+  const lookup = new LookupState();
+  lookup.setPage(state.lookupPage());
+  lookup.input({ lookupInput: lookup.gate, shift: true, keys: [] });
+  assert.deepEqual([lookup.selection().box.index, lookup.selection().box.lookupIndex], [0, undefined]);
+  state.viewport({ ...layout, epoch: 4, State: 'background', epoch_ns: '103' });
+  assert.equal(state.scene(), null);
+  lookup.setPage(state.lookupPage());
+  assert.equal(lookup.selection(), null);
 });
 
 test('official subtitles are opt-in with an optional index and top or bottom placement', () => {

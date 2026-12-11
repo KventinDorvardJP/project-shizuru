@@ -9,6 +9,7 @@ const { decodePages } = require("../shizuru/sen3.js");
 const { pointer } = require("../docs/investigations/cs3-renderer-research/offline-decoder.cjs");
 const { OverlayState } = require("../overlay/state.cjs");
 const { LookupState } = require("../overlay/lookup-state.cjs");
+const prefixCompositions = require("../shizuru/sen3_prefix_compositions.json");
 
 const source = ["sen3_sample", "sen3_active", "sen3"].map(name =>
     fs.readFileSync(require.resolve("../shizuru/" + name + ".js"), "utf8")).join("\n");
@@ -66,6 +67,7 @@ function harness(ocr = false) {
     let timerId = 0;
     const timer = (collection, callback) => { collection.set(++timerId, callback); return timerId; };
     vm.runInNewContext(source, {
+        SHIZURU_PREFIX_COMPOSITIONS: prefixCompositions,
         SHIZURU_OCR: ocr,
         Process: {
             arch: "x64",
@@ -171,7 +173,9 @@ function harness(ocr = false) {
         int(c.r10.address + d.glyphs.length * 4, d.glyph_state === "terminated" ? -1 : 0, 4);
         return c;
     }
-    function invoke(record, invocation, beforeExit, { modelFirstCursor = false, recordedPrefixOwner = false } = {}) {
+    function invoke(record, invocation, beforeExit, {
+        modelFirstCursor = false, recordedPrefixOwner = false, recordedPrefixScratch = false,
+    } = {}) {
         const frame = number(invocation.parser_base);
         const command = number(invocation.command_owner);
         const rsp = number(invocation.stack);
@@ -204,12 +208,17 @@ function harness(ocr = false) {
                     int(frame - 0x30, 0);
                     write(frame - 0x30, locals.subarray(0x50, 0x58));
                 }
+                if (recordedPrefixScratch) {
+                    memory.delete(frame + 0x190);
+                    write(frame + 0x190, Buffer.from(event.scratch_prefix_hex ?? "", "hex"));
+                }
                 display(invocation, event.cursor, event.frame, event.threadId);
             } })),
             ...invocation.wrappers.map(w => ({ seq: w.seq, run() {
                 const rsp = ptr(w.registers.rsp);
                 int(rsp.address, at(w.return_rva));
-                callbacks.get(at(wrapper))?.call({ threadId, context: { rsp } });
+                const context = Object.fromEntries(Object.entries(w.registers).map(([name, value]) => [name, ptr(value)]));
+                callbacks.get(at(wrapper))?.call({ threadId, context });
             } })),
             ...invocation.draws.map(d => ({ seq: d.seq, run() {
                 if (callbacks.has(at(draw))) callbacks.get(at(draw)).call({ threadId, context: drawContext(d, invocation) });
@@ -253,7 +262,8 @@ function example(tag = "#4K", prefixOffsets = [0]) {
         const bytes = Buffer.from(row);
         rowEnd += bytes.length + 1;
         const stack = frame - 0x900;
-        pass.wrappers.push({ seq: firstWrapper + index * 2, return_rva: 0x304fc5, registers: { rsp: stack + 0x720 } });
+        pass.wrappers.push({ seq: firstWrapper + index * 2, return_rva: 0x304fc5,
+            registers: { rsp: stack + 0x720, rbp: stack + 0x828, r9: frame + 0x190 } });
         pass.draws.push({ seq: firstWrapper + 1 + index * 2, native_callers: true, command_flag: 0,
             registers: { r11: stack, rbp: frame - 0xa00, rdi: frame + 0x190, rbx: bytes.length,
                 r10: 0x370000, r15: 0x390000 },
@@ -567,6 +577,8 @@ test("the source gate admits exactly the new voice-sensitive separator pairings 
                     prefix === "#E_2#M_0#B_0" || prefix === "#E_2#M_A#B_0")) {
                     assert.deepEqual(decoded.presentation, { family: "E/M/B", entry: "separator" });
                     assert.equal(decoded.measuredBody, undefined);
+                } else if (prefixCompositions[`separator:${leadingVoice ? 'voiced' : 'unvoiced'}`].includes(prefix)) {
+                    assert.deepEqual(decoded.presentation, { family: "prefix-composition", entry: "separator", prefix });
                 } else assert.equal(decoded, undefined, prefix);
             }
         }
@@ -1067,16 +1079,26 @@ json.dump(events, sys.stdout)
 }
 
 test("P VM output maps through the host and selects the projected dictionary index", { skip: !hostPython }, () => {
-    const { record, pass } = pExample("4", true);
+    checkProjectedLookup(pExample("4", true), "#4P");
+});
+
+test("composition VM output maps through the host and selects the projected dictionary index", {
+    skip: !hostPython,
+}, () => {
+    checkProjectedLookup(compositionExample(), "#B[7]#H[2]", compositionScratch);
+});
+
+function checkProjectedLookup({ record, pass }, prefix, options) {
     const h = harness();
     h.begin(record, null);
-    h.invoke(record, pass);
+    h.invoke(record, pass, undefined, options);
     h.finish();
     h.dismiss(pass);
     const [pending, sampled, retired] = hostPositions(h.events);
-    assert.deepEqual([pending.text, sampled.text, retired.text], Array(3).fill("#4P𠮷字\n次"));
-    assert.deepEqual(sampled.lookup_indices, [3, 4, 5, 6]);
-    assert.deepEqual(sampled.cells.map(cell => cell.char_index), [3, 4, 6]);
+    const start = prefix.length;
+    assert.deepEqual([pending.text, sampled.text, retired.text], Array(3).fill(prefix + "𠮷字\n次"));
+    assert.deepEqual(sampled.lookup_indices, [start, start + 1, start + 2, start + 3]);
+    assert.deepEqual(sampled.cells.map(cell => cell.char_index), [start, start + 1, start + 3]);
     assert.equal(sampled.position_source, "native-qualified");
 
     const state = new OverlayState({ fullClient: true, lookup: true });
@@ -1092,18 +1114,18 @@ test("P VM output maps through the host and selects the projected dictionary ind
     select([], [641, 897]); // Client-local physical point from the presenter's pointer path.
     const first = lookup.selection();
     assert.equal(first.text, "𠮷字\n次");
-    assert.deepEqual([first.box.index, first.box.lookupIndex], [3, 0]);
+    assert.deepEqual([first.box.index, first.box.lookupIndex], [start, 0]);
     select(["right"]);
-    assert.deepEqual([lookup.selection().box.index, lookup.selection().box.lookupIndex], [4, 1]);
+    assert.deepEqual([lookup.selection().box.index, lookup.selection().box.lookupIndex], [start + 1, 1]);
     select(["right"]);
-    assert.deepEqual([lookup.selection().box.index, lookup.selection().box.lookupIndex], [6, 3]);
+    assert.deepEqual([lookup.selection().box.index, lookup.selection().box.lookupIndex], [start + 3, 3]);
     select([], [641, 945]);
     assert.equal(lookup.selection().box.lookupIndex, 3);
     assert.equal(lookup.setPopup(first.id, true), false);
     state.backend(retired);
     lookup.setPage(state.lookupPage());
     assert.equal(lookup.selection(), null);
-});
+}
 
 function retainedRecord(directory, session, page) {
     const key = `-${session}-${String(page).padStart(6, "0")}-`;
@@ -1188,4 +1210,308 @@ test("capped retained P observations cannot supply complete native evidence", { 
     h.finish();
     assert.ok(h.result().error);
     assert.equal(h.result().invisibleSpans, undefined);
+});
+
+function compositionExample(prefix = '#E_8#M_2#B[7]#H[2]', { separator = true, voiced = true } = {}) {
+    const entry = (separator ? '\x03' : '') + (voiced ? voice : '');
+    const offsets = [...entry.matchAll(/[\x03\x11]/g)].map(match => match.index);
+    offsets.push(...Array.from(prefix.matchAll(/#/g), match => entry.length + match.index), entry.length + prefix.length);
+    const fixture = example(entry + prefix, offsets);
+    fixture.record.display.cursor += Number(separator);
+    for (const dispatch of fixture.pass.dispatch) dispatch.scratch_prefix_hex = '00';
+    return fixture;
+}
+
+const compositionScratch = { recordedPrefixScratch: true };
+
+test('composition admission is bounded by framing, voice, exact ordered tokens and ordinary body rows', () => {
+    const { record } = compositionExample();
+    const read = raw => decodePages(pointer(Buffer.from(raw + '\0'))).at(-1);
+    const raw = Buffer.from(record.prepared.hex, 'hex').toString('utf8');
+    const admitted = read(raw);
+    assert.equal(admitted.text, '#B[7]#H[2]𠮷字\n次');
+    assert.deepEqual(admitted.preparedEntry.measuredBody, {
+        start: 24, capturePrefix: 10, dispatchOffsets: [1, 6, 10, 14, 19, 24],
+        displayOffset: 1, emptyPrefixScratch: true,
+    });
+    for (const bad of [raw.slice(1), raw.replace('\x03', '\x02'), raw.replace(voice, ''),
+        raw.replace(voice, '\x11\0\0\0\0'), raw.replace(voice, '\x11\x01\0\x01\0'),
+        raw.replace('#M_2#B[7]', '#B[7]#M_2'), raw.replace('#B[7]', '#B[8]'),
+        raw.replace('#H[2]', '#H[2]#K'), raw.replace('#H[2]', '#H[2]x'),
+        raw.replace('字', '字\\n'), raw.replace('字', '\x0b字'), raw.replace('次', '𠮷字'),
+        raw.replace('次', ' '), raw.replace('\x02', '\x03')]) {
+        assert.equal(read(bad).preparedEntry, undefined, JSON.stringify(bad));
+    }
+    const fixture = compositionExample();
+    for (const afterPrepare of [undefined, h => h.int(fixture.record.prepared.address, 2, 1)]) {
+        const h = harness();
+        h.begin(fixture.record, null, fixture.record.display.cursor + Number(!afterPrepare), () => afterPrepare?.(h));
+        assert.match(h.result().error, /display missed verified page start/);
+    }
+});
+
+test('composition requires one complete current invocation with enabled empty-scratch prefix transitions', () => {
+    for (const [label, mutate] of [
+        ['nonempty scratch at first and later steps', pass => { pass.dispatch[0].scratch_prefix_hex = '23'; }],
+        ['nonempty scratch at color/presentation step', pass => { pass.dispatch[3].scratch_prefix_hex = '22'; }],
+        ['missing scratch at first body byte', pass => { delete pass.dispatch.at(-1).scratch_prefix_hex; }],
+        ['missing scratch read', pass => { delete pass.dispatch[2].scratch_prefix_hex; }],
+        ['disabled command', pass => { pass.dispatch[2].command_flag = 1; }],
+        ['missing command read', pass => { delete pass.dispatch[2].command_flag; }],
+        ['wrong parser frame', pass => { pass.dispatch[2].frame = pass.parser_base + 8; }],
+        ['missing callback', pass => { pass.dispatch.splice(1, 1); }],
+        ['reordered callbacks', pass => { [pass.dispatch[2].seq, pass.dispatch[3].seq] = [3, 2]; }],
+        ['wrong saved command owner', pass => { pass.dispatch[2].parser_locals_hex = '00'.repeat(128); }],
+        ['wrong entry owner', pass => { pass.entry_object = pass.binding.object + 8; }],
+        ['wrong parser offset', pass => { pass.input_offset = 1; }],
+        ['wrong parser mode', pass => { pass.mode = 2; }],
+        ['unmatched wrapper', pass => { pass.wrappers[0].registers.r9 += 1; }],
+        ['missing draw', pass => { pass.draws.pop(); }],
+        ['wrong flush', pass => { pass.draws[0].route.flush_return_rva = 0x303ee6; }],
+        ['in-flight pass', pass => { pass.exit = null; }],
+    ]) {
+        const { record, pass } = compositionExample('#E_0#M_A#B_0#1C');
+        const h = harness();
+        h.begin(record, null);
+        const bad = structuredClone(pass);
+        mutate(bad);
+        const options = { ...compositionScratch, recordedPrefixOwner: label === 'wrong saved command owner' };
+        if (options.recordedPrefixOwner) {
+            const locals = Buffer.alloc(128);
+            locals.writeBigUInt64LE(BigInt(pass.command_owner), 0x50);
+            for (const step of bad.dispatch) step.parser_locals_hex ??= locals.toString('hex');
+        }
+        h.invoke(record, pass, undefined, compositionScratch);
+        h.invoke(record, bad, undefined, options);
+        h.finish();
+        assert.ok(h.result().error, label);
+        assert.deepEqual(h.result().runs, [], label);
+        assert.equal(h.result().invisibleSpans, undefined, label);
+    }
+    for (const condition of ['split', 'cutoff', 'conflict', 'changed command', 'stale source', 'close', 'replacement', 'recovery']) {
+        const { record, pass } = compositionExample();
+        const h = harness();
+        h.begin(record, null);
+        const invoke = frame => h.invoke(record, frame, undefined, compositionScratch);
+        if (condition === 'split') {
+            invoke({ ...pass, wrappers: [], draws: [] });
+            invoke({ ...pass, dispatch: pass.dispatch.slice(0, 1) });
+        } else {
+            invoke(pass);
+        }
+        if (condition === 'cutoff') {
+            h.noise(125);
+            invoke(pass);
+        } else if (condition === 'conflict') {
+            const moved = structuredClone(pass);
+            for (const draw of moved.draws) draw.metrics.x_bits += 2;
+            invoke(moved);
+        } else if (condition === 'changed command') {
+            h.int(pass.command_owner + 0x2452, 1, 1);
+        } else if (condition === 'stale source') {
+            h.int(record.prepared.address, 2, 1);
+        } else if (condition === 'close') {
+            h.dismiss(pass);
+        } else if (condition === 'replacement') {
+            h.begin(record, null);
+        } else if (condition === 'recovery') {
+            invoke({ ...pass, dispatch: pass.dispatch.slice(0, 1) });
+            invoke(pass);
+        }
+        h.finish();
+        const result = h.events.find(event => event.type === 'page-runs' && event.pageId === 1);
+        assert.equal(result?.error === null, condition === 'recovery', condition);
+    }
+});
+
+test('composition reconciles display and parser ownership and preserves OCR after prefix withholding', () => {
+    const { record, pass } = compositionExample();
+    for (const replaceOwner of [false, true]) {
+        const h = harness(true);
+        const initial = { ...pass, binding: { ...pass.binding, input_offset: 1 } };
+        h.begin(record, initial);
+        const next = structuredClone(pass);
+        if (replaceOwner) {
+            next.binding.object += 0x10000;
+            next.exit_owner.object = next.binding.object;
+        } else next.dispatch[0].scratch_prefix_hex = '31';
+        h.invoke(record, next, undefined, compositionScratch);
+        h.finish();
+        assert.equal(h.events.filter(event => event.type === 'page-lookup-bound').length, 1);
+        assert.equal(h.events.some(event => event.type === 'page-runs' && !event.error), false);
+        if (replaceOwner) assert.equal(h.events.at(-1).reason, 'textbox-binding-changed');
+        else {
+            assert.match(h.result().error, /initial dispatch, owner or scratch/);
+            for (const poll of h.intervals.values()) poll();
+            assert.equal(h.events.some(event => event.type === 'page-invalidated'), false);
+            h.dismiss(pass);
+            assert.equal(h.events.at(-1).reason, 'native-close');
+        }
+    }
+});
+
+// Short session ID, displayed page, invocation, source-byte body start,
+// retained capture scalars, measured cells. One joint #34 receipt per form.
+const compositionReceipts = [
+    ["b9b6c976", 239, 165423, 5, 2, 21], // exact-start unvoiced #1K#F
+    ["fed2ed38", 5, 2351, 8, 5, 26], // exact-start unvoiced #1K#F#0T
+    ["b9b6c976", 330, 226047, 6, 3, 21], // exact-start unvoiced #1P#1U
+    ["b9b6c976", 254, 176243, 3, 0, 29], // exact-start unvoiced #1U
+    ["b9b6c976", 196, 136794, 6, 3, 24], // exact-start unvoiced #2K#0T
+    ["b9b6c976", 215, 149646, 6, 3, 6], // exact-start unvoiced #3K#2F
+    ["b9b6c976", 263, 181394, 6, 3, 5], // exact-start unvoiced #4K#2F
+    ["b9b6c976", 306, 210155, 5, 2, 34], // exact-start unvoiced #4K#F
+    ["d04c2b9d", 4, 2830, 8, 6, 19], // exact-start unvoiced #K#0T#2F
+    ["d04c2b9d", 17, 12351, 4, 2, 28], // exact-start unvoiced #K#F
+    ["aa8c0e77", 125, 83865, 10, 5, 16], // exact-start voiced #3P#T
+    ["b9b6c976", 150, 102276, 17, 0, 20], // exact-start voiced #E_2#M_2#B_0
+    ["aa8c0e77", 100, 66406, 10, 3, 27], // exact-start voiced #K#1C
+    ["b9b6c976", 318, 217763, 12, 5, 6], // exact-start voiced #K#F#0T
+    ["b9b6c976", 132, 89065, 10, 5, 22], // exact-start voiced #T#1C
+    ["b9b6c976", 331, 226649, 19, 10, 24], // separator unvoiced #E[1]#M[0]#B[0]#1U
+    ["d04c2b9d", 5, 3702, 14, 0, 31], // separator unvoiced #E[1]#M_A#B_0
+    ["b9b6c976", 310, 212972, 14, 0, 28], // separator unvoiced #E[3]#M_A#B_0
+    ["b9b6c976", 180, 124630, 19, 5, 28], // separator unvoiced #E[5]#M_4#B_0#H[2]
+    ["b9b6c976", 291, 199812, 14, 0, 31], // separator unvoiced #E[8]#M_A#B_0
+    ["d04c2b9d", 15, 11173, 14, 5, 29], // separator unvoiced #E[A]#M_4#B_0
+    ["b9b6c976", 384, 259857, 5, 0, 27], // separator unvoiced #E_0
+    ["b9b6c976", 332, 227507, 18, 10, 30], // separator unvoiced #E_0#M[A]#B[0]#1U
+    ["d04c2b9d", 13, 9600, 14, 5, 27], // separator unvoiced #E_0#M_0#B[3]
+    ["b9b6c976", 271, 186263, 14, 5, 24], // separator unvoiced #E_0#M_0#B[7]
+    ["aa8c0e77", 76, 50754, 16, 3, 11], // separator unvoiced #E_0#M_0#B_0#2C
+    ["b9b6c976", 251, 173986, 14, 5, 27], // separator unvoiced #E_0#M_A#B[7]
+    ["b9b6c976", 285, 196082, 13, 0, 28], // separator unvoiced #E_0#M_A#B_0
+    ["b9b6c976", 334, 228791, 18, 10, 36], // separator unvoiced #E_2#M[0]#B[3]#1U
+    ["b9b6c976", 194, 135393, 14, 5, 29], // separator unvoiced #E_2#M_2#B[7]
+    ["b9b6c976", 255, 177056, 17, 5, 28], // separator unvoiced #E_8#M[A]#B_0#1U
+    ["b9b6c976", 184, 127742, 14, 5, 23], // separator unvoiced #E_8#M_0#B[3]
+    ["d04c2b9d", 10, 7943, 14, 5, 31], // separator unvoiced #E_8#M_A#B[3]
+    ["b9b6c976", 204, 142454, 13, 0, 28], // separator unvoiced #E_8#M_A#B_0
+    ["aa8c0e77", 48, 31734, 24, 5, 28], // separator voiced #E[9]#M_0#B_0#H[0]
+    ["aa8c0e77", 98, 64815, 19, 0, 25], // separator voiced #E[9]#M_A#B_0
+    ["aa8c0e77", 123, 82318, 19, 5, 30], // separator voiced #E[A]#M_0#B_0
+    ["aa8c0e77", 96, 63271, 21, 3, 20], // separator voiced #E_0#M_0#B_0#1C
+    ["aa8c0e77", 94, 61799, 18, 0, 24], // separator voiced #E_0#M_A#B_0
+    ["b9b6c976", 92, 60822, 21, 3, 32], // separator voiced #E_0#M_A#B_0#1C
+    ["b9b6c976", 134, 90525, 18, 0, 23], // separator voiced #E_2#M_A#B_0
+    ["aa8c0e77", 21, 13598, 19, 5, 28], // separator voiced #E_8#M_0#B[7]
+    ["aa8c0e77", 61, 41258, 19, 5, 29], // separator voiced #E_8#M_2#B[3]
+    ["735dc264", 3, 2030, 19, 5, 21], // separator voiced #E_8#M_2#B[7]
+    ["b9b6c976", 46, 30670, 24, 10, 23], // separator voiced #E_8#M_2#B[7]#H[2]
+    ["aa8c0e77", 104, 69342, 18, 0, 23], // separator voiced #E_8#M_A#B_0
+    ["fed2ed38", 13, 7751, 24, 5, 28], // separator voiced #e[4]#E[5]#M_0#B_0
+];
+
+function readCompositionArchive() {
+    const records = new Map();
+    for (const name of fs.readdirSync(store).filter(name => name.endsWith('.json.gz'))) {
+        const packet = JSON.parse(gunzipSync(fs.readFileSync(path.join(store, name))));
+        const record = packet.native;
+        const id = `${packet.session.session_id.slice(0, 8)}:${record.page_id}`;
+        assert.ok(!records.has(id), id);
+        records.set(id, record);
+    }
+    return records;
+}
+
+function preparedCapture(record) {
+    return decodePages(pointer(Buffer.concat([Buffer.from(record.prepared.hex, 'hex'), Buffer.from([0])]))).at(-1);
+}
+
+function replayCompositionPasses(record, passes) {
+    const initial = record.invocations.find(invocation => invocation.entry.seq === record.display.invocation_seq);
+    const h = harness();
+    h.begin(record, initial);
+    assert.equal(h.events.find(event => event.type === 'dialogue').text, record.capture_text);
+    for (const pass of passes) {
+        h.invoke(record, pass, undefined, { recordedPrefixOwner: true, recordedPrefixScratch: true });
+    }
+    h.finish();
+    return h;
+}
+
+test('one retained joint CS3 invocation per #35 composition through source, production hooks and host', {
+    skip: !store || !hostPython,
+}, t => {
+    const records = readCompositionArchive();
+    let admitted = 0, compositions = 0;
+    for (const record of records.values()) {
+        const decoded = preparedCapture(record);
+        assert.equal(decoded.text, record.capture_text);
+        admitted += Number(Boolean(decoded.ordinary || decoded.preparedEntry));
+        compositions += Number(decoded.preparedEntry?.presentation?.family === 'prefix-composition');
+    }
+    assert.deepEqual([records.size, admitted, compositions], [492, 440, 107]);
+    const expectedForms = Object.entries(prefixCompositions).flatMap(([group, forms]) => forms.map(form => `${group}:${form}`));
+    const replays = [];
+    const testedForms = [];
+    for (const [session, page, seq, bodyStart, prefixLength, cells] of compositionReceipts) {
+        const receipt = `${session}:${page}`;
+        const record = records.get(receipt);
+        const { preparedEntry: entry } = preparedCapture(record);
+        const { presentation, measuredBody, voiceEntry } = entry;
+        assert.equal(presentation.family, 'prefix-composition', receipt);
+        assert.equal(measuredBody.start, bodyStart, receipt);
+        assert.equal(measuredBody.capturePrefix, prefixLength, receipt);
+        testedForms.push(`${presentation.entry}:${voiceEntry ? 'voiced' : 'unvoiced'}:${presentation.prefix}`);
+        const pass = record.invocations.find(invocation => invocation.entry.seq === seq);
+        assert.ok(record.display.seq < seq && pass.nested_under === null && pass.exit, receipt);
+        assert.deepEqual([pass.dropped, pass.errors, pass.wrapper_visits, pass.draw_visits],
+            [0, 0, pass.wrappers.length, pass.draws.length], receipt);
+        const offsets = [0, ...measuredBody.dispatchOffsets];
+        assert.deepEqual(pass.dispatch.slice(0, offsets.length).map(event => event.offset), offsets, receipt);
+        const h = replayCompositionPasses(record, [pass]);
+        const result = h.result();
+        assert.equal(result?.error, null, `${receipt}/${seq}: ${JSON.stringify(h.events.map(e => e.error ?? e.reason ?? e.type))}`);
+        assert.equal(result.dismissalBound, true, receipt);
+        assert.equal(result.measuredAdvances, true, receipt);
+        assert.deepEqual(result.presentation, presentation, receipt);
+        h.dismiss(pass);
+        replays.push({ receipt, events: h.events, cells, prefixLength, capture: record.capture_text });
+    }
+    assert.deepEqual(testedForms.sort(), expectedForms.sort());
+    const host = hostPositions(replays.flatMap(({ events }, i) => events.map(e => ({ ...e, pageId: i + 1 }))));
+    const sampled = host.filter(event => event.state === 'sampled');
+    assert.equal(sampled.length, replays.length);
+    for (const [i, { receipt, cells, prefixLength, capture }] of replays.entries()) {
+        const position = sampled[i];
+        assert.equal(position.text, capture, receipt);
+        assert.equal(position.lookup_text, capture.slice(prefixLength), receipt);
+        assert.equal(position.presentation.capture_prefix, prefixLength, receipt);
+        const expected = Array.from(capture).flatMap((char, index) => char === '\n' || index < prefixLength ? [] : [index]);
+        assert.equal(expected.length, cells, receipt);
+        assert.deepEqual(position.cells.map(cell => cell.char_index), expected, receipt);
+        assert.equal(position.lookup_indices?.[0] ?? 0, prefixLength, receipt);
+        assert.equal(host.find(event => event.page_id === i + 1 && event.state === 'invalidated')?.reason, 'native-close');
+        if (receipt === 'b9b6c976:46') {
+            assert.deepEqual(expected, [...Array.from({ length: 11 }, (_, j) => j + 10), ...Array.from({ length: 12 }, (_, j) => j + 22)]);
+            assert.equal(position.lookup_indices[11], 21);
+        }
+    }
+    t.diagnostic(`${records.size} unchanged captures, ${admitted} admitted including ${compositions} new occurrences; ` +
+        `${replays.length} selected joint passes emitted bound runs and host cells (${replays.reduce((sum, row) => sum + row.cells, 0)} cells)`);
+});
+
+test('retained split, missing, capped, unfinished, alternate-owner and long-operand controls withhold geometry', {
+    skip: !store,
+}, t => {
+    const records = readCompositionArchive();
+    for (const [receipt, ids, admitted] of [
+        ['b9b6c976:28', [18717, 18956], false], ['b9b6c976:229', [159084], false],
+        ['b9b6c976:95', [63203], true], ['b9b6c976:371', [252433], false],
+        ['b9b6c976:336', [229911], false], ['b9b6c976:165', [115147], false],
+        ['b9b6c976:178', [123467, 123712, 123721], true],
+    ]) {
+        const record = records.get(receipt);
+        const passes = ids.map(seq => record.invocations.find(p => p.entry.seq === seq));
+        assert.ok(passes.every(Boolean), receipt);
+        assert.equal(Boolean(preparedCapture(record).preparedEntry), admitted, receipt);
+        if (receipt.endsWith(':95')) assert.ok(passes[0].draw_visits > passes[0].draws.length);
+        if (receipt.endsWith(':371')) assert.ok(!passes[0].exit);
+        const h = replayCompositionPasses(record, passes);
+        assert.ok(h.result().error, receipt);
+        assert.deepEqual(h.result().runs, [], receipt);
+        assert.equal(h.result().invisibleSpans, undefined, receipt);
+        t.diagnostic(`${receipt}: ${h.result().error}`);
+    }
 });
