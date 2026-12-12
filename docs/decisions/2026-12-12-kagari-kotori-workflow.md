@@ -1,7 +1,7 @@
 # Kagari–Kotori workflow and authority split
 
 - **Status:** Approved by the project owner in [issue #39](https://github.com/KventinDorvardJP/project-shizuru/issues/39).
-- **Date:** 2026-12-12.
+- **Date:** 2026-12-12. Amended by the [owner-authorized delegation and integration follow-up](https://github.com/KventinDorvardJP/project-shizuru/issues/39#issuecomment-7654976955).
 - **Scope:** Workflow and agent instructions. This decision authorizes no production implementation.
 
 ## Decision
@@ -12,11 +12,13 @@ The owner and Kotori agree the objective; the issue and authorized amendments de
 
 Kotarou handles implementation-oriented research; Sol handles routine production work; Lucia handles complex production development; Astra handles difficult technical research. Terra, Luna and GPT-6 Pro/Hydrogen perform focused verification, documentation and independent review. Roles are flexible responsibilities, not fixed model versions. Kagari proactively chooses the next in-scope technical action, normally using a suitable current Astra-class local model with Medium/High reasoning as flexible preferences. New engineering issues normally name Kagari as lead; explicitly owner-authorized direct assignments remain valid. Investigation, implementation, verification and corrections may share one issue when its scope authorizes them; research alone does not authorize production integration.
 
-Sessions do not automatically share context or launch one another: use concise owner-mediated handovers that name the assigned role and its guide, actual issue links and non-overlapping assignments. Avoid duplicated review and concurrent file edits.
+Kagari uses native subagents for appropriate scoped tasks and corrections where authorized and supported. If direct delegation is unavailable or unsafe, use a concise owner-mediated handover. Both routes require explicit roles, matching guides, issue links and non-overlapping assignments.
+
+Kagari owns final integration. Coordinate interfaces, dependencies and commit order, preserve unrelated work, resolve in-scope integration defects and validate the combined revision. Before directing corrections, independently check consequential claims against primary evidence, relevant cross-component paths and focused tests as risk warrants. Consolidate findings and avoid redundant reviews.
 
 ## Consequences and boundaries
 
-- GitHub remains the shared source of truth. Local Codex handles repository and private runtime evidence; Kotori checks published status and must not claim access to uncommitted local state.
+- Record substantive assignments, reviews, corrections, integration decisions and completion reports on GitHub by default. Authorized agents post their own attributed reports when able. Otherwise Kagari relays them with attribution. Verify posts and keep private evidence local. Kotori checks published status and must not claim access to uncommitted local state.
 - Planning, investigation, implementation and review are distinct authorization scopes, not necessarily separate issues. One issue can authorize multiple stages; research alone does not authorize production integration, and later out-of-scope work needs owner authorization.
 - Kagari reports the reviewed revision, actual validation, evidence provenance, limitations and recommendation. The owner retains acceptance authority; experimental success does not imply production qualification.
 - The workflow applies to repository/session instructions only. Existing project development priorities and technical acceptance boundaries remain unchanged by this role change.
