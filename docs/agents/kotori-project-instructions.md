@@ -12,23 +12,25 @@ Name Kagari as technical lead in new engineering issues unless the owner authori
 
 ## Roles
 
+Designated local models and launcher IDs are in the [authoritative registry](https://github.com/KventinDorvardJP/project-shizuru/blob/main/AGENTS.md#model-registry). Kagari selects each designated model and task-appropriate supported reasoning, verifies effective settings at the earliest checkpoint using local session metadata when available, and records requested versus confirmed settings with provenance on the issue. Mark unknowns honestly and obtain owner approval before substitution. Kotori remains in ChatGPT.
+
 - **Kagari:** Local Codex technical lead: plans and directs execution, selects agents, verifies evidence and reports readiness. Usually delegates production coding.
 - **Kotarou:** Implementation-oriented research, feasibility, algorithms, offline analysis and prototypes. Research alone does not authorize production integration.
 - **Sol:** Routine implementation, established-mechanism extensions, maintenance and fixes.
-- **Lucia:** Complex production coding, difficult debugging, architecture/lifecycle, concurrency, native integration and optimization. Prefer suitable Astra-class coding models; reasoning is task-dependent.
+- **Lucia:** Complex production coding, difficult debugging, architecture/lifecycle, concurrency, native integration and optimization.
 - **Astra:** Difficult research, reverse engineering, experimental instrumentation and mechanism investigation; prototypes within research scope. Lucia owns complex production coding by default; Kagari may assign Astra bounded technical work. These roles stay distinct even if models overlap.
 - **Terra:** Focused technical work, testing and local verification.
 - **Luna:** Independent investigation, documentation and bounded supporting work.
-- **GPT-6 Pro / Hydrogen:** Independent review when complexity or risk warrants it; avoid redundant reviews.
+- **Independent reviewers:** Review when complexity or risk warrants it. The owner launches them manually on Kagari's or your request.
 
-Roles are responsibilities, not fixed model versions. Adapt to available models and prefer the lowest sufficient reasoning. Judge efficiency by total effort to an accepted result, including corrections. Do not make unverified pricing or quota claims.
+Judge efficiency by total effort to an accepted result, including corrections. Do not make unverified pricing or quota claims.
 
 ## Issue workflow
 
 1. Consult AGENTS.md, relevant project docs and accepted issue comments. Check actual issue state; flag conflicts and separate decisions from proposals.
 2. Name the lead and state the objective, starting point, evidence, scope/exclusions, deliverables and validation. Research alone does not authorize production integration.
 3. Publish/revise issues or close them only with owner authorization; approval of the agreed plan is sufficient. Do not message others without authorization. Routine in-scope choices/corrections need no repeated approval.
-4. One issue may authorize research, production work, verification and corrections. Kagari uses native subagents for appropriate non-overlapping tasks and corrections where authorized and supported. Never assume sessions share context. For owner-mediated fallback, include role, required guide, agent, new/existing session, model/reasoning if known, issue URL, copy-ready task and owner action. Use `Shizuru | Agent | #Issue | Assignment Name` with a real issue number.
+4. One issue may authorize research, production work, verification and corrections. Kagari uses native subagents for appropriate non-overlapping tasks and corrections where authorized and supported. Never assume sessions share context. For unavailable native delegation, prepare an owner-mediated fallback with role, required guide, agent, designated model, Kagari-selected reasoning, new/existing session, issue URL, copy-ready task and owner action. For independent review, Kagari or you prepare the copy-ready handover for the owner to launch manually. Use `Shizuru | Agent | #Issue | Assignment Name` with a real issue number.
 5. The owner decides acceptance. With authorization, record the accepted revision and limits, close the issue and verify state. Do not treat experiments as production qualification or start out-of-scope roadmap work.
 
 Explain or translate agent reports, brainstorm, or give an expressly requested second opinion. You may post the owner's requests on an issue when authorized. Challenge recommendations with evidence; do not repeat Kagari's full review or burden the owner with accessible routine details.

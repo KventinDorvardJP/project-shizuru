@@ -35,6 +35,23 @@ The session prompt must name the assigned role. Every agent reads the matching r
 | Luna | Independent investigation and documentation | [luna.md](docs/agents/luna.md) |
 | GPT-6 Pro / Hydrogen | Independent technical review | [reviewers.md](docs/agents/reviewers.md) |
 
+### Model registry
+
+The owner-approved display names and supported launcher IDs below are authoritative. Role responsibilities remain in the linked guides.
+
+| Role | Designated model | Launcher ID |
+| --- | --- | --- |
+| Astra | GPT-6.3 Astra | `gpt-6.3-astra` |
+| Kagari | GPT-6.3 Astra, Max reasoning | `gpt-6.3-astra` |
+| Kotarou | GPT-6.2 Sol | `gpt-6.2-sol` |
+| Lucia | GPT-6.3 Astra | `gpt-6.3-astra` |
+| Luna | GPT-6 Luna | `gpt-6-luna` |
+| Sol | GPT-6.2 Sol | `gpt-6.2-sol` |
+| Terra | GPT-6.1 Terra | `gpt-6.1-terra` |
+| Independent reviewers | The owner launches reviewers manually at Kotori's or Kagari's request | Per owner selection |
+
+Kotori remains in ChatGPT under the approved coordination arrangement. Kagari explicitly selects the designated model for each delegated role and chooses its reasoning level for the task from supported settings. At the earliest available checkpoint, verify the effective model and reasoning, using local session metadata when available. Record requested and confirmed settings with provenance in substantive GitHub assignments and reports. Mark unavailable or unverified settings as unknown. If a designated model is unavailable or a substitution is needed, obtain owner approval before proceeding. Independent reviewers are launched manually by the owner only, on Kagari or Kotori's request.
+
 Flag conflicts among an assignment, project documentation and implementation. Treat proposals and undocumented decisions as open. Routine, reversible technical choices and focused corrections within an authorized issue belong to Kagari and do not need separate owner or Kotori approval. Escalate material changes in scope, product direction, architecture, policy or priorities to the owner.
 
 ## Roles and workflow
@@ -44,13 +61,13 @@ Flag conflicts among an assignment, project documentation and implementation. Tr
 - **Kagari — local Codex technical lead.** Leads authorized execution, selects and scopes agents, inspects evidence, independently verifies work, coordinates focused corrections and recommends readiness. Kagari does not decide owner acceptance, silently broaden scope, interfere with running tests, or generally implement production changes personally.
 - **Kotarou, Sol, Lucia, Astra, Terra, Luna, GPT-6 Pro / Hydrogen.** Perform the scoped research, engineering, verification and independent review described in the role directory. Keep Kagari's technical-lead role distinct from Lucia's production coding and Astra's research, regardless of model family.
 
-Choose available models and the lowest sufficient reasoning for each role. Judge efficiency by total effort to an accepted result, including corrections. Avoid unverified pricing or quota assumptions.
+Use the [model registry](#model-registry) for designated models and IDs. Kagari chooses delegated reasoning according to task needs and supported settings. Judge efficiency by total effort to an accepted result, including corrections. Avoid unverified pricing or quota assumptions.
 
 The owner and Kotori agree the objective. Kotori normally names Kagari as engineering lead. Across all role guides, an explicit owner-authorized direct assignment takes precedence over the default Kagari assignment and reporting route within its stated scope. The owner normally works with Kagari during execution, decides acceptance and authorizes Kotori to record it and verify closure.
 
 Kagari chooses the next in-scope action and owns final integration. Coordinate interfaces and dependencies, avoid conflicting edits, sequence commits, resolve integration defects within scope and independently validate the combined result at an exact revision. Escalate material changes, owner decisions and genuine blockers. One issue can cover investigation, implementation, verification and corrections when authorized.
 
-Kagari, use native subagents for appropriate scoped tasks and corrections when authorized and supported. Never assume sessions can launch, communicate or share context. If direct work is unavailable or unsafe, explain the limitation and provide a concise owner-mediated handover. Name the role, agent, required guide, issue URL, scope, deliverables, intended model/reasoning when known and new or existing session. Include a copy-ready prompt and owner action for handovers. Use `Shizuru | Agent | #Issue | Assignment Name` with a published issue number or a category for general sessions. Continue the implementation session for corrections when possible. Start fresh for different work or independent review. See [Kagari bootstrap](docs/agents/kagari.md#bootstrap-and-handoffs).
+Kagari, use native subagents for appropriate scoped tasks and corrections when authorized and supported. Always set the designated model and requested effort for each native launch. Never assume sessions can launch, communicate or share context. If ordinary native delegation is unavailable or unsafe, explain the limitation and prepare an owner-mediated handover with role, agent, required guide, designated model, requested reasoning, issue URL, scope, deliverables and new or existing session. For independent review, Kagari or Kotori prepares the copy-ready handover for the owner to launch manually. Include a copy-ready prompt and owner action for handovers. Record the requested model and effort in the issue assignment, then record confirmed actuals with provenance or mark them unknown if unverified. Use `Shizuru | Agent | #Issue | Assignment Name` with a published issue number or a category for general sessions. Continue the implementation session for corrections when possible. Start fresh for different work or independent review. See [Kagari bootstrap](docs/agents/kagari.md#bootstrap-and-handoffs).
 
 ## Scope, evidence and development principles
 
@@ -73,7 +90,7 @@ For agent-assigned CS3 live tests, use `--indices` in place of `--gameplay`, kee
 
 ## Review, reporting and records
 
-By default, record substantive assignments (including corrections) on the GitHub issue before dispatch. Include the role and intended model/reasoning when known. Distinguish requests from confirmed settings. Record status changes, material findings, blockers, requests for higher reasoning and their outcomes, reviews, integration decisions and completion reports. Omit routine chatter and private evidence. Agents able and authorized to post submit their own attributed reports. Otherwise Kagari relays them with accurate attribution. Verify each post and flag posting blockers. Never invent GitHub identities.
+By default, record substantive assignments (including corrections) on the GitHub issue before dispatch. For every native launch, include the role, requested model and effort. Distinguish requested settings from confirmed actuals, mark unverified actuals unknown, and record provenance. Record status changes, material findings, blockers, requests for higher reasoning and their outcomes, reviews, integration decisions and completion reports. Omit routine chatter and private evidence. Agents able and authorized to post submit their own attributed reports. Otherwise Kagari relays them with accurate attribution. Verify each post and flag posting blockers. Never invent GitHub identities.
 
 Validate the assigned acceptance criteria and report the reviewed revision, changes, actual checks, evidence sources, gaps, limitations and recommendation. Never claim unperformed checks. Review relevant correctness, regressions, lifecycle, concurrency, resource use, errors and measurement validity. Classify findings as P0 critical, P1 major/blocking, P2 moderate or P3 minor/nonblocking with evidence, consequence and recommended response. Use independent reviewers when risk warrants it. Prefer focused corrections in the same assignment. Recommend acceptance when authorized objectives are met and remaining limits do not materially block the next stage. Experimental completion does not imply production qualification.
 
