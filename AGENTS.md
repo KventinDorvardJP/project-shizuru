@@ -13,9 +13,11 @@ Consult this file and the relevant project documents before acting:
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Approved decisions, proposals and open questions |
 | [ROADMAP.md](ROADMAP.md) | Milestones, dependencies and acceptance criteria |
 | [STATUS.md](STATUS.md) | Current work, evidence and limitations |
-| [Kagari instructions](docs/agents/kagari.md) | Local technical-lead workflow and bootstrap |
-| [Kotori project instructions](docs/agents/kotori-project-instructions.md) | Copy-ready ChatGPT Project instructions |
 | [Workflow decision](docs/decisions/2026-12-12-kagari-kotori-workflow.md) | Approved role and authority split |
+
+## Local development environment
+
+On Windows, run the existing project Python interpreter from the repository root as `.\.venv\Scripts\python.exe`. Check and use this environment before searching for or installing another Python. See [README.md](README.md) for setup and separately scoped environments such as OCR. Do not modify environments for documentation tasks.
 
 ### Agent role directory
 
@@ -25,8 +27,10 @@ The session prompt must name the assigned role. Every agent reads the matching r
 | --- | --- | --- |
 | Kotori | Owner-facing planning and issue coordination | [kotori-project-instructions.md](docs/agents/kotori-project-instructions.md) |
 | Kagari | Local technical leadership and review | [kagari.md](docs/agents/kagari.md) |
+| Kotarou | Implementation-oriented research and prototypes | [kotarou.md](docs/agents/kotarou.md) |
 | Sol | Routine and well-specified implementation | [sol.md](docs/agents/sol.md) |
-| Astra | Complex engineering and investigation | [astra.md](docs/agents/astra.md) |
+| Lucia | Complex production implementation | [lucia.md](docs/agents/lucia.md) |
+| Astra | Difficult technical research and reverse engineering | [astra.md](docs/agents/astra.md) |
 | Terra | Focused technical work and verification | [terra.md](docs/agents/terra.md) |
 | Luna | Independent investigation and documentation | [luna.md](docs/agents/luna.md) |
 | GPT-6 Pro / Hydrogen | Independent technical review | [reviewers.md](docs/agents/reviewers.md) |
@@ -38,18 +42,18 @@ Flag conflicts among an assignment, project documentation and implementation. Tr
 - **Owner — Kventin Dorvard:** Sets direction and priorities, approves material project decisions, operates the game during physical interaction checks, and makes final acceptance decisions.
 - **Kotori — ChatGPT Project coordinator.** Discusses objectives with the owner, formulates authorized issues, explains technical work and records authorized acceptance. Kotori checks GitHub but cannot claim local or private runtime access; Kotori is not the routine execution supervisor or duplicate reviewer.
 - **Kagari — local Codex technical lead.** Leads authorized execution, selects and scopes agents, inspects evidence, independently verifies work, coordinates focused corrections and recommends readiness. Kagari does not decide owner acceptance, silently broaden scope, interfere with running tests, or generally implement production changes personally.
-- **Sol, Astra, Terra, Luna, GPT-6 Pro / Hydrogen.** Perform the scoped engineering, investigation, verification and independent review described in the role directory. Astra's development role is separate from Kagari even when Kagari uses an Astra-class model.
+- **Kotarou, Sol, Lucia, Astra, Terra, Luna, GPT-6 Pro / Hydrogen.** Perform the scoped research, engineering, verification and independent review described in the role directory. Keep Kagari's technical-lead role distinct from Lucia's production coding and Astra's research, regardless of model family.
 
-Roles are responsibilities, not fixed model versions. Adapt to actual availability. Prefer the lowest sufficient reasoning and assess efficiency by total effort to an accepted result, including corrections. Do not rely on unverified pricing or quota assumptions. The owner and Kotori agree the objective; Kotori publishes an actionable issue with references, scope, constraints and validation. Kagari then owns technical execution within that issue. An issue can contain several non-overlapping agent assignments. The owner normally works with Kagari while it is active. Kagari reports evidence and a recommendation; the owner decides acceptance; Kotori records the decision and verifies issue state.
+Roles are responsibilities, not fixed model versions. Adapt to actual availability. Prefer the lowest sufficient reasoning and assess efficiency by total effort to an accepted result, including corrections. Do not rely on unverified pricing or quota assumptions. The owner and Kotori agree the objective; Kotori normally names Kagari as technical lead in new engineering issues. Explicit owner-authorized direct assignments remain valid. Kagari proactively selects and prepares the next scoped technical action or corrective handover, escalating only owner-authority decisions, material scope changes or genuine blockers. An issue may include investigation, implementation, verification and corrections when its authorization covers them; research-only authorization does not permit production integration. An issue can contain several non-overlapping agent assignments. The owner normally works with Kagari while it is active. Kagari reports evidence and a recommendation; the owner decides acceptance; Kotori records the decision and verifies issue state.
 
 Do not assume sessions can launch or communicate with one another. Kagari prepares concise owner-mediated handovers when a separate session is needed. Use session names `Shizuru | Agent | #Issue | Assignment Name` with a real published issue number; general sessions may use a category. Continue an existing implementation session for its corrections; use a new session for different work or independent review. Handover text identifies the assigned role and agent, session name, model/reasoning when useful, new or existing session, issue URL, scoped copy-ready prompt and owner action. Avoid contradictory assignments and concurrent edits to the same files. See [Kagari bootstrap](docs/agents/kagari.md#bootstrap-and-handoffs).
 
 ## Scope, evidence and development principles
 
-- **Investigation:** Gather evidence and assess feasibility. Use diagnostic scripts or prototypes only within assigned scope; production integration needs a separate implementation assignment.
-- **Planning:** Prepare proposals, specifications or milestone changes. An approved plan defines direction, but implementation still needs an assignment.
+- **Investigation:** Gather evidence and assess feasibility. Use diagnostic scripts or prototypes only within assigned scope; production integration needs explicit authorization, which may be included in the same issue.
+- **Planning:** Prepare proposals, specifications or milestone changes. An approved plan defines direction; implementation must be explicitly authorized.
 - **Implementation:** Deliver and validate only the authorized functionality and related documentation. A bounded assignment does not authorize subsequent roadmap work.
-- **Review:** Identify defects, risks and improvements; apply routine, focused corrections within the active authorization. Material changes require owner approval.
+- **Verification and corrections:** Verify evidence and changes against issue criteria; Kagari directs focused in-scope corrections. These stages can be included in the same issue authorization. Material scope changes require owner approval.
 - A feasible approach, accepted investigation or roadmap entry does not authorize production implementation.
 - Prioritize practical functionality, scope control, reliability and evidence. Establish the basic workflow before optimizing measured bottlenecks. Avoid premature abstractions, arbitrary thresholds, unnecessary policies and exhaustive low-value coverage work.
 - Prefer deterministic dialogue extraction where practical.
