@@ -1,8 +1,8 @@
 # CS3 system-window live qualification (#37)
 
-**Withhold system-window mapping.** The focused check captured 21 pages. All 21 had a qualified character-Talk identity (`0x24`). None supplied the system preparation and exact-start body required for this investigation. The owner confirmed normal game input during play and after detachment. Runtime ownership, complete body correspondence and dismissal of this system surface remain **inconclusive**. [Assignment](https://github.com/KventinDorvardJP/project-shizuru/issues/37) · [Accepted #36 research](../cs3-system-window-recovery.md) · [Owner acceptance](https://github.com/KventinDorvardJP/project-shizuru/issues/36#issuecomment-7627765980)
+**Recommend a bounded Sol implementation assignment, subject to review and owner approval.** In the targeted continuation, two separate mode-3 invocations each established the typed system owner, consumed the leading color command and reconstructed all 24 body cells. The same owner entered the closing state on normal dismissal. Binding at a qualified parser pass is feasible for this exact-start form. The initial display did not identify the drawing owner, and the strict comparator returned `joint=false`. The proposed boundary below addresses both that gap and extra draw visits. [Assignment](https://github.com/KventinDorvardJP/project-shizuru/issues/37) · [Accepted #36 research](../cs3-system-window-recovery.md) · [Targeted continuation](https://github.com/KventinDorvardJP/project-shizuru/issues/37#issuecomment-7640706771)
 
-## Live observations
+## First attempt — inconclusive
 
 Windows x64, Japanese Steam build 16668702, 1920 × 1080 borderless, Python 3.12.10, Frida 17.30.1, Node 24.22.2 and Electron 44.10.1. The installed executable matched SHA-256 `d9016f20dc5b7edee40c1e8128d8badc0103491296b343984d687e2317411f53`. The production checkout and remote main were `5cb1f9e16593a816cbaf7198932c004ab2bf94b4`. The live process used this directory’s investigation launcher, backend and observer on that checkout. [Starting revision](https://github.com/KventinDorvardJP/project-shizuru/commit/5cb1f9e16593a816cbaf7198932c004ab2bf94b4)
 
@@ -16,7 +16,33 @@ Session **`5ef7551da68c4627bb37c76873ff4023`**, 12 December 2026 JST. The termin
 | System candidate | Zero displayed candidates, bound parser passes, reconstructed system cells or system close/reset receipts. There is no current system page, generation or pass ID to cite. All 21 pages have a qualified `0x24` receipt in the same private log. |
 | Shutdown | Agent requested the normal launcher shutdown. The log closed with exit code 0, 21 observed and zero unresolved, without a child-drain timeout. The launcher exited and the same CS3 process was still running immediately afterward. |
 
-Official English returned an available result for all 21 pages. No physical dictionary lookup was requested. The agent stopped the check after 77 seconds of displayed pages in the current scene. The full log and terminal output remain private.
+Official English returned an available result for all 21 pages. The agent stopped the check after 77 seconds of displayed pages in the current scene. The owner confirmed normal input during play and after detachment. The full log and terminal output remain private.
+
+## Targeted continuation — Chapter 2
+
+The owner paused immediately before one accessible example. I launched the committed diagnostic on clean main `37ef98f85ad4cc42fc4f49d13c0e099718a15e8e`, with the same executable hash, build, 1080p borderless setup, index and flags. The terminal acknowledged `sen3: ready` at 10:40:06.947 JST on 12 December 2026. The owner advanced to the message, held it through full reveal and dismissed it on cue. The overlay logged shutdown at 10:40:50.199 and finished with exit code 0, two pages and zero unresolved. CS3 stayed running. The owner confirmed full reveal, normal dismissal and working input after detachment. [Observer revision](https://github.com/KventinDorvardJP/project-shizuru/commit/37ef98f85ad4cc42fc4f49d13c0e099718a15e8e)
+
+**Session `6fd140ab76f342fa8e7e796e8d4bf7f7`, p1, preparation generation 1.** Preparation at `3d96e1` (event 1) and display (2) agreed on the manager and exact cursor at offset zero. The 75-byte snapshot was `0b`, 30 body bytes, `01`, 42 body bytes and `02`. Decoding the rows reproduced the capture exactly. The candidate (3) matched the host page and capture clock. All eight retained events, including retirement, belonged to that host page and full-client 1920 × 1080 epoch 2. The presenter reports viewport changes. Pixel alignment remains unverified.
+
+**First binding.** At display, the saved-owner reader returned `null`. Its three-return guard did not yield a qualified frame and the observer did not log which return failed. The first observed mode-3 parser pass (4) bound at dispatch 5, about 3.2 ms after display, reported in event 6. Passes 4 and 10 exited without draws. Across those two passes and both terminal passes, entry RBX, the saved owner at each dispatch and exit RBX agreed on one `MsgWindow` with vtable RVA `7f7e90`. That object equaled the preparation manager plus `42870`. The command owner's manager and the saved parser manager matched it throughout. The external source matched preparation, the input offset was zero, and the effective cursor and active bytes matched the page. Other flags varied while the active/nonclosing test `flags & 5 == 1` held at the binding checks.
+
+**Complete passes.** Each row below stands alone. IDs are observer sequence numbers. Both passes returned through `3019c5`, observed enabled command state at entry, both dispatches, both guarded draws and exit, and saw the same saved command owner at dispatch and draw. Each saw empty body scratch at offsets 0 and 1, before any wrapper. Neither needed callbacks from a preceding reveal pass.
+
+| Entry → exit | Dispatch 0 → 1 | Row 1 wrapper → guarded draw | Row 2 wrapper → guarded draw | Other visits | Exit after capture |
+| --- | --- | --- | --- | --- | --- |
+| 466 → 475 | 467 → 468 | 469 → 471 | 472 → 474 | 470, 473 | 1,002.6 ms |
+| 477 → 486 | 478 → 479 | 480 → 482 | 483 → 485 | 481, 484 | 1,019.8 ms |
+
+The guarded draws anchored byte spans `[1,31)` and `[32,74)`. Saved cursor offsets 32 and 75 accounted for the newline and final delimiter through returns `3021df` and `301fc2`. Each pass matched 10/10 and 14/14 font keys with terminated glyph lists, valid metric records, finite advances and untransformed geometry. The measured mapper and host projection with zero invisible spans returned identical in-bounds cells for captured indices 0–9 and 11–24. Index 10 is the authored newline. The two layouts were identical. No retained read reported an unreadable operand, drop or callback error. Of 62 relevant invocations only the first two and the two terminal passes were retained. Layout agreement covers the two complete observations.
+
+**Why the existing comparator reports `joint=false`.** Both terminal passes gave `binding=true`, `prefix=true`, `projection=true` and 24 cells. Two stricter checks failed. [Unmodified comparator](compare.py) · [Pinned live checks](live_checks.py)
+
+- The display check requires a saved owner on the initial display. Only the manager and exact page cursor were established then, giving `display=false`. The existing measured sampler already permits a later qualified bind and checks a known display owner for conflicts. [Binding and display handling](../../../shizuru/sen3_active.js)
+- The body check counts all four low-level visits against two wrappers and expects command locals on every visit, giving `body=false`. Each wrapper contained one visit explicitly rejected by the native caller guard followed by one accepted draw. Each rejected visit shared the recorded registers, scratch address and length of its paired draw. Its return addresses, text and metrics were never retained, so its precise role is unknown. The installed helper has several calls to `29e890`, including a shifted call at `305c5f` before the unshifted call at `305dd8`. The wrapper count equals the **guarded** draw count in each pass. Both the #36 comparator and production sampler use the unshifted caller pair `29e9e3/305ddd`. Only those guarded draws supplied the reconstructed cells. [#36 comparison](../cs3-renderer-research/system_window_evidence.py) · [Production caller filter](../../../shizuru/sen3_sample.js)
+
+**Dismissal.** At about 18.038 s after capture, pre-write 488 (reported at 489) observed the bound RCX object still typed, active, nonclosing and on the exact source. At `489280` the 32-bit EAX operand equaled `(old & 0xffffffe5) | 4`. Same-thread readback at `489286` (retirement 490, `post-close`) matched the full operand and changed `flags & 5` from 1 to 5. The manager, vtable, command owner, source and cursor still matched. The closing bit invalidated the binding even with the active bit set. No sampled pass was in flight. The observer stopped at this transition. The separate reset store remains unobserved.
+
+**Production control.** P1 received `unsupported-controls` at zero production visits, zero published cells and `execution-conflict` for script identity. Official English was unavailable for p1. The production log later invalidated p1 without a reason. The private write pair establishes the close independently. P2 had a qualified character-Talk identity (`0x24`) and 19 bound native cells. Physical system lookup and native publication remain untested.
 
 ## What the observer measures
 
@@ -28,17 +54,18 @@ For an admitted occurrence, the offline comparison checks the manager, saved and
 
 ## Implementation boundary
 
-**Defer a Sol production assignment for this surface.** The inherited evidence supports body reconstruction on retained system rows. This run supplies a control for the ordinary path and no evidence to change the system ownership or lifetime decision. The report makes no estimate of system-message frequency.
+**Proposed scope for Sol.** Review the initial-display and guarded-draw distinctions above before authorizing implementation. The evidence supports this limited policy on the fingerprinted image.
 
-Before enabling publication, require one naturally encountered occurrence linking preparation generation, displayed page, exact bytes, typed current system slot and command state to the two prefix dispatches and all complete measured rows **in one exited invocation**. Require the same bound system owner on a real close/reset transition. If observed retirement is replacement, focus/viewport loss, source/slot loss or detach, record that outcome and keep native dismissal unqualified.
+1. Admit only system preparation `3d96e1`, exact displayed `0b` entry, distinct ordinary rows and final `02`. Keep the occurrence pending until a fresh guarded mode-3 pass proves the saved and entry owner, manager slot, type, command state, active flags, exact source, cursor and generation. Reject a conflicting known display owner or manager. Use a separate system predicate and preserve the popup type check.
+2. Reuse the measured sampler's enabled dispatch, empty scratch, wrapper and unshifted caller guards, byte anchors, font keys, metrics and identity projection. Require exactly one qualified draw per wrapper in order, complete rows in one exited invocation and no conflicting layout, later failed relevant pass or outstanding work at publication. Recheck owner, prepared bytes, command and viewport through publication. Wrapper-time state, draw scratch termination and publication-time rereads are production requirements beyond this recording.
+3. Retire on the bound system close using RCX and the 32-bit closing operand. Treat the statically identified RBX/64-bit reset as a separate conservative invalidation with a modeled fixture. Also retire on binding, generation, focus or viewport loss and shutdown. Revoke pending results immediately. Keep dictionary OCR and official localization independent.
+4. Use passes 466 and 477 separately as evidence fixtures. Include the absent initial owner, rejected visits, actual bound close and a late result. Reject a different manager or object, conflicting display owner, missing or extra guarded draw, missing dispatch, changed source, bad metric or incomplete reveal. Require a separately authorized live first/later-character mouse and keyboard Yomitan check, native attribution, and clearing on dismissal before accepting production lookup.
 
-Given that evidence, Sol could reuse occurrence IDs, exact prepared bytes, the measured body mapper, scalar projection, viewport checks and stale-result retirement. System admission must have its own preparation/type/slot/source/flag binding and its own verified close/reset operands. Keep the popup checks intact. Withhold conflicting, partial or in-flight results and retire pending work on the first binding loss. Physical first/later-character lookup remains a separate implementation acceptance check.
-
-The accepted Chapter 2 controls remain p153/pass 104665 for body and slot only, p22 for the ordinary popup, p161 for separator entry, p163 for a retained prefix, p336 for an inline flush and p340 for a trailing control. Incomplete reveal also stays outside the boundary. The controls are cited from #36. The fresh checks below use invented operands, including a positive with two rows, stale or wrong owners, missing dispatch, nonempty scratch, incomplete rows, wrong glyph keys, late exit, wrong store width/value and page replacement. Modeled successes supply no runtime receipt. [Pinned #36 controls](../cs3-renderer-research/system_window_checks.py) · [Source fixtures](source-checks.cjs) · [Receipt fixtures](checks.py)
+The accepted Chapter 2 controls remain p153/pass 104665 for body and slot only, p22 for the ordinary popup, p161 for separator entry, p163 for a retained prefix, p336 for an inline flush and p340 for a trailing control. Incomplete reveal also stays outside the boundary. The synthetic fixtures cover a two-row positive, stale or wrong owners, missing dispatch, nonempty scratch, incomplete rows, wrong glyph keys, late exit, wrong store width/value and page replacement. [Pinned #36 controls](../cs3-renderer-research/system_window_checks.py) · [Source fixtures](source-checks.cjs) · [Receipt fixtures](checks.py)
 
 ## Reproduction
 
-Run from the repository root on the fingerprinted Japanese build. For an explicitly assigned live check, have the owner operate CS3 and use a fresh stop-file name. The launch below writes terminal output privately and leaves the ordinary log under `.local/logs/`. Wait for the terminal ready line before advancing the game.
+Run from the repository root on the fingerprinted Japanese build. For an explicitly assigned live check, have the owner pause before the target and use a fresh stop-file name. The launch below writes terminal output privately and leaves the ordinary log under `.local/logs/`. Wait for the terminal ready line, then have the owner advance and hold through reveal. Monitor the pass events before requesting normal dismissal and confirm retirement before stopping.
 
 ```powershell
 $dir = (New-Item -ItemType Directory -Force .local/i37).FullName
@@ -56,11 +83,15 @@ $run37.WaitForExit()
 ```powershell
 $study = 'docs/investigations/cs3-system-window'
 .venv/Scripts/python.exe "$study/compare.py" --log .local/logs/2026-12-12_01-57-20_full.log
-# When a target was observed, use its .local/i37/<session-id>.jsonl with compare.py --receipt.
+$log37 = '.local/logs/2026-12-12_10-39-50_full.log'
+$receipt37 = '.local/i37/6fd140ab76f342fa8e7e796e8d4bf7f7.jsonl'
+.venv/Scripts/python.exe "$study/compare.py" --log $log37
+.venv/Scripts/python.exe "$study/compare.py" --receipt $receipt37
+.venv/Scripts/python.exe "$study/live_checks.py" $receipt37 $log37
 node "$study/source-checks.cjs"
 .venv/Scripts/python.exe "$study/checks.py"
 node --test tests/sen3.test.cjs tests/sen3-specimens.test.cjs
 .venv/Scripts/python.exe -m unittest tests.test_sen3_active tests.test_sen3_positioning tests.test_capture
 ```
 
-Both focused fixture programs passed, along with 46 Node and 22 Python regression tests. The log comparison reproduced the 21 qualified ordinary identities. For the installed store widths and owner registers, run x64 Visual Studio `dumpbin /disasm` on `bin/x64/ed8_3_PC_JP.exe` with `/range:0x140489270,0x14048928e` and `/range:0x14048a348,0x14048a354`. The focused investigation is complete. Positive system qualification was not achieved, and #37 remains open for Kagari review and owner acceptance.
+The pinned live checks, both synthetic fixture programs, 46 Node tests and 22 Python tests passed. The live checks explicitly require the strict negative verdict and compare the underlying guarded layouts and close separately. For the installed store widths and owner registers, run x64 Visual Studio `dumpbin /disasm` on `bin/x64/ed8_3_PC_JP.exe` with `/range:0x140489270,0x14048928e` and `/range:0x14048a348,0x14048a354`. Inspect the draw calls with `/range:0x140305aa0,0x140305def`. #37 remains open for Kagari review and owner acceptance.
