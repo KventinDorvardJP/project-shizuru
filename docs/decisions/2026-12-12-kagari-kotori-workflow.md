@@ -21,6 +21,5 @@ Sol, Astra, Terra and Luna perform scoped engineering, research, testing or docu
 
 ## Authoritative instructions
 
-- Shared repository rules and roles: [AGENTS.md](../../AGENTS.md).
-- Local technical-lead process and owner bootstrap: [Kagari instructions](../agents/kagari.md).
-- Copy-ready ChatGPT Project role instructions: [Kotori project instructions](../agents/kotori-project-instructions.md).
+- Shared rules, role-selection convention and complete role directory: [AGENTS.md](../../AGENTS.md).
+- Role-specific responsibilities: [Kotori](../agents/kotori-project-instructions.md), [Kagari](../agents/kagari.md), [Sol](../agents/sol.md), [Astra](../agents/astra.md), [Terra](../agents/terra.md), [Luna](../agents/luna.md), [independent reviewers](../agents/reviewers.md).

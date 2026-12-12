@@ -17,22 +17,32 @@ Consult this file and the relevant project documents before acting:
 | [Kotori project instructions](docs/agents/kotori-project-instructions.md) | Copy-ready ChatGPT Project instructions |
 | [Workflow decision](docs/decisions/2026-12-12-kagari-kotori-workflow.md) | Approved role and authority split |
 
+### Agent role directory
+
+The session prompt must name the assigned role. Every agent reads the matching role document, this shared file, and the authorized issue with its comments before acting. Role documents add responsibilities and deliverables; this file remains authoritative for shared rules. This convention guides behavior; it is not identity detection or access control. Never infer role from a model name.
+
+| Role | Assignment focus | Instructions |
+| --- | --- | --- |
+| Kotori | Owner-facing planning and issue coordination | [kotori-project-instructions.md](docs/agents/kotori-project-instructions.md) |
+| Kagari | Local technical leadership and review | [kagari.md](docs/agents/kagari.md) |
+| Sol | Routine and well-specified implementation | [sol.md](docs/agents/sol.md) |
+| Astra | Complex engineering and investigation | [astra.md](docs/agents/astra.md) |
+| Terra | Focused technical work and verification | [terra.md](docs/agents/terra.md) |
+| Luna | Independent investigation and documentation | [luna.md](docs/agents/luna.md) |
+| GPT-6 Pro / Hydrogen | Independent technical review | [reviewers.md](docs/agents/reviewers.md) |
+
 Flag conflicts among an assignment, project documentation and implementation. Treat proposals and undocumented decisions as open. Routine, reversible technical choices and focused corrections within an authorized issue belong to Kagari and do not need separate owner or Kotori approval. Escalate material changes in scope, product direction, architecture, policy or priorities to the owner.
 
 ## Roles and workflow
 
 - **Owner — Kventin Dorvard:** Sets direction and priorities, approves material project decisions, operates the game during physical interaction checks, and makes final acceptance decisions.
-- **Kotori — ChatGPT Project coordinator:** Discusses and clarifies objectives with the owner; translates agreed work into actionable GitHub issues; explains technical reports in accessible English; helps brainstorm or gives an expressly requested second opinion; records owner-authorized acceptance and closes issues. Kotori checks GitHub for actual status and does not claim access to local uncommitted files or private runtime evidence. Kotori is not the routine engineering supervisor or a duplicate reviewer.
-- **Kagari — local Codex technical lead:** Leads authorized engineering work. Kagari inspects the checkout, code and local evidence; plans and delegates scoped investigation, implementation and testing; chooses suitable agents; independently verifies changes and evidence; reviews results and directs focused corrections; and recommends technical readiness. Kagari does not decide owner acceptance, silently broaden scope, interfere with running tests, or generally implement production changes personally. Follow [Kagari instructions](docs/agents/kagari.md).
-- **Sol:** Routine or well-specified implementation, established-mechanism extensions, maintenance and regression fixes.
-- **Astra:** Complex implementation, difficult debugging, reverse engineering, native instrumentation, architecture or lifecycle-sensitive work, research and optimization. This development role is distinct from Kagari even when Kagari uses an Astra-class model.
-- **Terra:** Focused technical work, testing and local verification.
-- **Luna:** Independent investigation, documentation, supporting implementation and other focused assignments.
-- **GPT-6 Pro / Hydrogen:** Additional independent technical review when complexity or risk warrants it; avoid redundant reviews.
+- **Kotori — ChatGPT Project coordinator.** Discusses objectives with the owner, formulates authorized issues, explains technical work and records authorized acceptance. Kotori checks GitHub but cannot claim local or private runtime access; Kotori is not the routine execution supervisor or duplicate reviewer.
+- **Kagari — local Codex technical lead.** Leads authorized execution, selects and scopes agents, inspects evidence, independently verifies work, coordinates focused corrections and recommends readiness. Kagari does not decide owner acceptance, silently broaden scope, interfere with running tests, or generally implement production changes personally.
+- **Sol, Astra, Terra, Luna, GPT-6 Pro / Hydrogen.** Perform the scoped engineering, investigation, verification and independent review described in the role directory. Astra's development role is separate from Kagari even when Kagari uses an Astra-class model.
 
 Roles are responsibilities, not fixed model versions. Adapt to actual availability. Prefer the lowest sufficient reasoning and assess efficiency by total effort to an accepted result, including corrections. Do not rely on unverified pricing or quota assumptions. The owner and Kotori agree the objective; Kotori publishes an actionable issue with references, scope, constraints and validation. Kagari then owns technical execution within that issue. An issue can contain several non-overlapping agent assignments. The owner normally works with Kagari while it is active. Kagari reports evidence and a recommendation; the owner decides acceptance; Kotori records the decision and verifies issue state.
 
-Do not assume sessions can launch or communicate with one another. Kagari prepares concise owner-mediated handovers when a separate session is needed. Use session names `Shizuru | Agent | #Issue | Assignment Name` with a real published issue number; general sessions may use a category. Continue an existing implementation session for its corrections; use a new session for different work or independent review. Handover text identifies the agent, session name, model/reasoning when useful, new or existing session, issue URL, scoped copy-ready prompt and owner action. Avoid contradictory assignments and concurrent edits to the same files. See [Kagari bootstrap](docs/agents/kagari.md#bootstrap-and-handoffs).
+Do not assume sessions can launch or communicate with one another. Kagari prepares concise owner-mediated handovers when a separate session is needed. Use session names `Shizuru | Agent | #Issue | Assignment Name` with a real published issue number; general sessions may use a category. Continue an existing implementation session for its corrections; use a new session for different work or independent review. Handover text identifies the assigned role and agent, session name, model/reasoning when useful, new or existing session, issue URL, scoped copy-ready prompt and owner action. Avoid contradictory assignments and concurrent edits to the same files. See [Kagari bootstrap](docs/agents/kagari.md#bootstrap-and-handoffs).
 
 ## Scope, evidence and development principles
 
@@ -42,6 +52,7 @@ Do not assume sessions can launch or communicate with one another. Kagari prepar
 - **Review:** Identify defects, risks and improvements; apply routine, focused corrections within the active authorization. Material changes require owner approval.
 - A feasible approach, accepted investigation or roadmap entry does not authorize production implementation.
 - Prioritize practical functionality, scope control, reliability and evidence. Establish the basic workflow before optimizing measured bottlenecks. Avoid premature abstractions, arbitrary thresholds, unnecessary policies and exhaustive low-value coverage work.
+- Prefer deterministic dialogue extraction where practical.
 - Distinguish implementation completeness, feasibility, correctness, measured coverage, production qualification and everyday readiness. Separate observations from interpretations and open questions; distinguish directly inspected, independently verified, modeled, inferred and agent-reported evidence.
 - Preserve original Japanese dialogue. Keep speaker, script context and positions optional for basic capture. Separate game-specific behavior from shared functionality according to [ARCHITECTURE.md](ARCHITECTURE.md).
 - Reuse proven implementations where suitable, respect licenses and avoid unnecessary rewrites, dependencies and recurring costs. Keep Rewrite Reader and kiseki-texthooker available as working fallbacks until Shizuru can reliably replace them. Do not modify, remove or disrupt either reference application without explicit authorization.
