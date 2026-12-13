@@ -74,6 +74,23 @@ class PageTranslationsTests(unittest.TestCase):
         self.assertEqual(self.read()["session_id"], "new")
         self.assertEqual(self.read()["reason"], "page-unmapped")
 
+    def test_late_identity_supersedes_inflight_result_for_same_page(self):
+        entered, release, wait = self.gate()
+
+        def lookup(identity):
+            if identity == "provisional":
+                wait()
+            return {"state": "available", "text": identity}
+
+        self.translations.attach("session", lambda: lookup)
+        self.assertEqual(self.read()["state"], "ready")
+        self.translations.page("session", 1, "provisional", None)
+        self.assertTrue(entered.wait(2))
+        self.translations.page("session", 1, "qualified", "qualified")
+        release.set()
+        self.assertEqual(self.read()["text"], "qualified")
+        self.assertTrue(self.events.empty())
+
     def test_setup_and_lookup_errors_leave_the_worker_usable(self):
         def missing():
             raise ProviderUnavailable("index-missing")

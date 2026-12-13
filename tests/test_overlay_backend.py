@@ -61,6 +61,8 @@ class OverlayBackendTests(unittest.TestCase):
         image = Path("game/bin/x64") / overlay_backend.sen3.IMAGE_NAME
         first = {"pc": 64, "page_start": 0, "page_end": 12}
         continuation = {"pc": 64, "page_start": 13, "page_end": 25}
+        system = {"pc": 128, "opcode": 0x22, "page_start": 0, "page_end": 12, "page_boundary": 2}
+        system_plan = {"family": "system-color", "entry": "exact-start"}
         provider = Mock(side_effect=lambda identity: {"state": "available", "text": "Official English",
                                                      "source": identity})
 
@@ -81,6 +83,15 @@ class OverlayBackendTests(unittest.TestCase):
                 diagnostics.clear("native-close")
                 display(diagnostics, 3, script_identity=first)
                 self.assertEqual(translated.get(timeout=2)["source"], first)
+                display(diagnostics, 4, nativePlan=system_plan, script_identity_status="awaiting-textbox")
+                self.assertEqual(translated.get(timeout=2)["reason"], "identity-unavailable")
+                diagnostics.publish_position("unavailable", detail="fixture")
+                late = {"type": "script-identity", "game": adapter.GAME_ID, "pageId": 4,
+                        "script_identity_status": "qualified", "script_identity": system}
+                diagnostics.handle(late)
+                self.assertEqual(translated.get(timeout=2)["source"], system)
+                diagnostics.clear("native-close")
+                diagnostics.handle(late)
 
         with (
             patch.object(overlay_backend.sys, "stdout", protocol),
@@ -92,8 +103,19 @@ class OverlayBackendTests(unittest.TestCase):
             overlay_backend.run_overlay_backend(Mock(), logging=True, official_index="index")
 
         open_provider.assert_called_once_with(image, "index")
-        self.assertEqual([call.args[0] for call in provider.call_args_list], [first, continuation, first])
-        self.assertEqual([row["type"] for row in map(json.loads, protocol.getvalue().splitlines())
+        self.assertEqual([call.args[0] for call in provider.call_args_list], [first, continuation, first, system])
+        rows = list(map(json.loads, protocol.getvalue().splitlines()))
+        system_events = [row for row in rows if row.get("page_id") == 4 and
+                         row["type"] in ("active-page", "script-identity")]
+        self.assertEqual([(row["type"], row["state"]) for row in system_events], [
+            ("active-page", "pending"), ("active-page", "unavailable"),
+            ("script-identity", "qualified"), ("active-page", "invalidated"),
+        ])
+        self.assertEqual(system_events[0]["presentation"], system_plan)
+        self.assertEqual(system_events[0]["native_admission"], "system-color")
+        self.assertEqual(system_events[2]["script_identity"], system)
+        self.assertEqual(system_events[3]["reason"], "native-close")
+        self.assertEqual([row["type"] for row in rows
                           if row["type"].startswith("session")], ["session-start", "session-end"])
 
     def test_lookup_mode_sends_original_text_only_with_a_bound_sample(self):

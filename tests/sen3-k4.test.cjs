@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
@@ -11,9 +12,10 @@ const { OverlayState } = require("../overlay/state.cjs");
 const { LookupState } = require("../overlay/lookup-state.cjs");
 const prefixCompositions = require("../shizuru/sen3_prefix_compositions.json");
 
-const source = ["sen3_sample", "sen3_active", "sen3"].map(name =>
+const source = ["sen3_sample", "sen3_active", "sen3_identity", "sen3"].map(name =>
     fs.readFileSync(require.resolve("../shizuru/" + name + ".js"), "utf8")).join("\n");
 const parser = 0x301b20, wrapper = 0x305970, draw = 0x29d8b6;
+const popupPrepare = 0x3e0408, displaySite = 0x301e76;
 const systemPrepare = 0x3d96e1, systemClose = 0x489280, systemReset = 0x48a348;
 const calls = [
     [0x3019c5, parser], [0x29e9e3, 0x29d830], [0x305ddd, 0x29e890],
@@ -61,6 +63,7 @@ function harness(ocr = false, capturedNs = null) {
             readS64: () => read(address, 8).readBigInt64LE(),
             readPointer: () => ptr(read(address, 8).readBigUInt64LE()),
             readByteArray: length => Uint8Array.from(read(address, length)).buffer,
+            readVolatile: length => Uint8Array.from(read(address, length)).buffer,
             readUtf8String: length => new TextDecoder("utf-8", { fatal: true }).decode(read(address, length)),
         };
     }
@@ -89,10 +92,12 @@ function harness(ocr = false, capturedNs = null) {
             getModuleByName: () => ({ getExportByName: name => qpc[name] }),
         },
         Instruction: { parse: site => ({ mnemonic: site.address === at(parser) ? "mov" : "movss" }) },
+        Checksum: { compute: (algorithm, data) => createHash(algorithm).update(Buffer.from(data)).digest("hex") },
         Memory: {
             alloc: () => ptr(0x38ff00),
             scanSync: (_, __, pattern) => [{
-                address: pattern.startsWith("0f b6") ? "display" : pattern.endsWith("2b") ? ptr(at(systemPrepare)) : "prepare",
+                address: ptr(at(pattern.startsWith("0f b6") ? displaySite :
+                    pattern.endsWith("2b") ? systemPrepare : popupPrepare)),
             }],
         },
         NativeFunction: function (value) {
@@ -139,17 +144,18 @@ function harness(ocr = false, capturedNs = null) {
         int(frame + 0x478, invocation.binding?.object ?? 0);
     }
     function display(invocation, cursor, frame = invocation.parser_base, threadId = invocation.thread_id) {
-        callbacks.get("display").call({ threadId, context: { rsi: ptr(cursor), rbp: ptr(frame) } });
+        callbacks.get(at(displaySite)).call({ threadId, context: { rsi: ptr(cursor), rbp: ptr(frame) } });
     }
     function begin(record, initial, cursor = record.display.cursor, afterPrepare) {
         const prep = record.preparation;
         const system = record.system === true;
         if (record.sourceHead) write(prep.source, record.sourceHead);
         write(record.prepared.address, Buffer.concat([Buffer.from(record.prepared.hex, "hex"), Buffer.from([0])]));
-        callbacks.get(system ? at(systemPrepare) : "prepare").call({
+        callbacks.get(at(system ? systemPrepare : popupPrepare)).call({
             threadId: prep?.thread_id ?? prep?.thread ?? -1,
             context: { r8: ptr(system ? prep.source : record.prepared.address),
-                rdi: ptr(prep?.manager ?? 0), rip: ptr(at(prep?.site_rva ?? 0)) },
+                rdi: ptr(prep?.manager ?? 0), rip: ptr(at(prep?.site_rva ?? 0)),
+                ...Object.fromEntries(Object.entries(prep?.execution ?? {}).map(([reg, value]) => [reg, ptr(value)])) },
         });
         afterPrepare?.();
         if (initial) {
@@ -283,7 +289,7 @@ function harness(ocr = false, capturedNs = null) {
         int(command + 0x2452, invocation.exit_command_flag ?? 0xff, 1);
         handler?.onLeave.call(state);
     }
-    return { events, timers, intervals, callbacks, int, begin, invoke, tick,
+    return { events, timers, intervals, callbacks, int, write, textbox, begin, display, invoke, tick,
         noise(count) {
             for (let i = 0; i < count; i++) callbacks.get(at(draw))?.call({ threadId: 99, context: {} });
         },
@@ -1605,6 +1611,44 @@ function systemExample() {
     return { record, pass };
 }
 
+// The #37 recorder did not observe VM registers or loaded-resource provenance.
+// Model those inputs explicitly, with the same operand at two different PCs.
+function modelSystemScript(h, record, pass, pc = 0x40) {
+    const source = number(record.preparation.source);
+    const script = source - pc - 3;
+    const scriptVM = 0x700000, loader = 0x710000;
+    const operand = Buffer.concat([record.sourceHead ?? Buffer.alloc(0),
+        Buffer.from(record.prepared.hex, "hex"), Buffer.from([0])]);
+    const data = Buffer.alloc(0x240);
+    data.writeUInt32LE(32, 0);
+    data.writeUInt32LE(32, 24);
+    data.writeUInt32LE(0xabcdef00, 28);
+    for (const offset of [0x40, 0x140]) {
+        data.set([0x22, 0xff, 0xff], offset);
+        data.set(operand, offset + 3);
+    }
+    h.write(script, data);
+    h.int(script - 0x28, at(0x80d2e0));
+    h.int(script - 0x20, 0x2c2, 4);
+    h.int(script - 0x10, data.length + 1);
+    h.int(script - 8, script - 0x38);
+    h.int(scriptVM + 0x68, loader);
+    h.int(scriptVM + 0x70, script);
+    h.int(scriptVM + 0x78, pc, 4);
+    h.int(scriptVM + 0x84, 0x22, 1);
+    h.int(loader + 0x6b8, script);
+    h.int(loader + 0x6c0, script);
+    h.textbox(pass.entry_owner);
+    record.preparation.execution = { rbp: scriptVM, r15: script + pc, rsi: source + operand.length };
+    const evidence = { pc, opcode: 0x22, size: data.length, sha256: createHash("sha256").update(data).digest("hex"),
+        start: record.sourceHead?.length ?? 0, end: operand.length - 1, boundary: 2 };
+    return { script, scriptVM, loader, evidence };
+}
+
+function identityUpdates(h) {
+    return h.events.filter(e => e.type === "script-identity").map(e => [e.pageId, e.scriptEvidence]);
+}
+
 function sampledPage(h, pageId = 1) {
     return h.events.find(e => e.type === "page-runs" && e.pageId === pageId && e.error === null);
 }
@@ -1625,18 +1669,130 @@ test("system color permits a missing initial guarded owner and rejects conflicti
     for (const display of ["missing", "matching", "wrong-owner", "wrong-manager", "late-cursor"]) {
         const { record, pass } = systemExample();
         const h = harness(true);
+        const { evidence } = modelSystemScript(h, record, pass);
         const conflicting = display === "wrong-owner" ? { ...pass.binding, object: pass.binding.object + 0x10000 } : pass.binding;
         if (display === "wrong-manager") record.display.manager += 8;
         const initial = ["matching", "wrong-owner"].includes(display) ? { ...pass, binding: conflicting } : null;
         h.begin(record, initial, record.display.cursor + Number(display === "late-cursor"));
+        const admitted = ["missing", "matching"].includes(display);
+        assert.equal(h.events.find(e => e.type === "dialogue").scriptEvidence.status,
+            admitted ? "awaiting-textbox" : "textbox-conflict", display);
+        h.display(pass, pass.source); // A display retry cannot substitute for a fresh parser bind.
+        assert.deepEqual(identityUpdates(h), [], display);
         h.invoke(record, pass);
         h.finish();
-        if (["missing", "matching"].includes(display)) {
+        assert.deepEqual(identityUpdates(h), admitted ? [[1, evidence]] : [], display);
+        if (admitted) {
             const result = requireSystemRuns(h);
             assert.equal(result.visits, 4, "include rejected visits in the budget");
             assert.deepEqual(result.runs.map(run => run.advances), [[31, 34], [31]]);
             assert.equal(h.events.filter(e => e.type === "page-lookup-bound").length, 1);
         } else assert.equal(sampledPage(h), undefined, display);
+    }
+});
+
+test("system script identity uses the executed PC and fresh parser return without draws or OCR", () => {
+    const h = harness();
+    const expected = [];
+    for (const pc of [0x40, 0x140]) {
+        const { record, pass } = systemExample();
+        const { evidence } = modelSystemScript(h, record, pass, pc);
+        h.begin(record, null);
+        const noDraw = { ...pass, wrappers: [], draws: [] };
+        const leave = h.invoke(record, { ...noDraw, exit: null });
+        assert.deepEqual(identityUpdates(h), expected);
+        leave();
+        expected.push([expected.length + 1, evidence]);
+        assert.deepEqual(identityUpdates(h), expected);
+        h.invoke(record, noDraw);
+        h.finish();
+        assert.deepEqual(identityUpdates(h), expected);
+        assert.equal(sampledPage(h, expected.length), undefined);
+        h.systemWrite("close", pass.binding.object, 5);
+    }
+    assert.equal(expected[0][1].sha256, expected[1][1].sha256);
+    assert.equal(h.events.some(e => e.type === "page-lookup-bound"), false);
+    assert.deepEqual(h.events.filter(e => e.type === "page-invalidated").map(e => e.pageId), [1, 2]);
+});
+
+test("system VM, opcode, walker and script provenance failures withhold identity independently of native rows", () => {
+    for (const [label, mutate, late = false] of [
+        ["same bytes at a different PC", (h, s) => h.int(s.scriptVM + 0x78, 0x140, 4)],
+        ["VM opcode", (h, s) => h.int(s.scriptVM + 0x84, 0x24, 1)],
+        ["loaded opcode", (h, s) => h.int(s.script + 0x40, 0x24, 1)],
+        ["opcode pointer", (_, __, r) => { r.preparation.execution.r15++; }],
+        ["walker", (_, __, r) => { r.preparation.execution.rsi--; }],
+        ["wrong type", (h, _, __, p) => h.int(p.binding.object, at(0x814de8))],
+        ["preparation source", (h, _, __, p) => h.int(p.binding.object + 0x7b8, p.source + 1)],
+        ["allocation tag", (h, s) => h.int(s.script - 0x20, 0, 4)],
+        ["current loader", (h, s) => h.int(s.loader + 0x6b8, 0)],
+        ["successful load", (h, s) => h.int(s.loader + 0x6c0, 0), true],
+        ["resource length", (h, s) => h.int(s.script - 0x10, 0x220), true],
+        ["digest outside the command", (h, s) => h.int(s.script + 0x230, 1, 1), true],
+    ]) {
+        const { record, pass } = systemExample();
+        const h = harness();
+        const script = modelSystemScript(h, record, pass);
+        if (!late) mutate(h, script, record, pass);
+        h.begin(record, null);
+        if (late) mutate(h, script, record, pass);
+        h.invoke(record, pass);
+        h.finish();
+        requireSystemRuns(h);
+        const first = h.events.find(e => e.type === "dialogue").scriptEvidence;
+        if (late) assert.equal(first.status, "awaiting-textbox", label);
+        else assert.ok(["execution-conflict", "unproven-resource"].includes(first.status), label);
+        assert.deepEqual(identityUpdates(h), late ? [[1, { status: "resource-changed" }]] : [], label);
+    }
+});
+
+test("system identity rejects conflicting and unqualified parser bindings", () => {
+    for (const [label, mutate] of [
+        ["wrong caller", p => { p.caller_rva++; }],
+        ["wrong mode", p => { p.mode = 2; }],
+        ["wrong entry RBX", p => { p.entry_object = p.binding.object + 8; }],
+        ["wrong saved owner", p => { p.dispatch[0].saved_owner += 8; }],
+        ["wrong command manager", p => { p.entry_owner.manager += 8; }],
+        ["wrong saved manager", p => { p.dispatch[1].parser_locals_hex = parserLocals(p.command_owner, 0); }],
+        ["wrong saved command", p => { p.dispatch[0].parser_locals_hex = parserLocals(0, p.binding.manager); }],
+        ["equal effective cursor", p => { p.source--; p.input_offset++; }],
+        ["wrong exit RBX", p => { p.exit_object = p.binding.object + 8; }],
+        ["changed exit source", p => { p.exit_owner.source++; }],
+    ]) {
+        const { record, pass } = systemExample();
+        const h = harness();
+        modelSystemScript(h, record, pass);
+        h.begin(record, null);
+        mutate(pass);
+        h.invoke(record, pass);
+        h.finish();
+        assert.deepEqual(identityUpdates(h), [], label);
+    }
+});
+
+test("a geometry miss cannot hide a contradictory system owner on the second dispatch", () => {
+    for (const miss of ["scratch", "cursor"]) {
+        for (const conflict of [null, "owner", "manager", "command"]) {
+            const { record, pass } = systemExample();
+            const h = harness(true);
+            const { evidence } = modelSystemScript(h, record, pass);
+            h.begin(record, null);
+            const [color, body] = pass.dispatch;
+            if (miss === "scratch") color.scratch_prefix_hex = "41";
+            else body.cursor++;
+            if (conflict === "owner") body.saved_owner += 8;
+            if (conflict === "manager") body.parser_locals_hex = parserLocals(pass.command_owner, pass.binding.manager + 8);
+            if (conflict === "command") body.parser_locals_hex = parserLocals(pass.command_owner + 8, pass.binding.manager);
+            h.invoke(record, { ...pass, wrappers: [], draws: [] });
+            h.finish();
+            const label = `${miss} / ${conflict ?? "geometry only"}`;
+            assert.equal(sampledPage(h), undefined, label);
+            assert.equal(h.events.filter(e => e.type === "page-lookup-bound").length, 1, label);
+            assert.deepEqual(identityUpdates(h), conflict ? [] : [[1, evidence]], label);
+            assert.deepEqual(h.events.filter(e => e.type === "page-invalidated").map(e => e.reason),
+                conflict ? ["textbox-binding-changed"] : [], label);
+            assert.equal(h.intervals.size, conflict ? 0 : 1, label);
+        }
     }
 });
 
@@ -1647,7 +1803,7 @@ test("system source gate excludes the wrong preparation, separator and extra bod
         ["trailing control", "\x0b字\x06\x02"], ["duplicate rows", "\x0b字\x01字\x02"],
         ["blank row", "\x0b字\x01 \x02"], ["unterminated", "\x0b字"],
     ]) {
-        const { record } = systemExample();
+        const { record, pass } = systemExample();
         const h = harness();
         record.prepared.hex = Buffer.from(bytes).toString("hex");
         if (label === "ordinary preparation") {
@@ -1660,12 +1816,15 @@ test("system source gate excludes the wrong preparation, separator and extra bod
             record.sourceHead = Buffer.from("A");
             record.display.cursor++;
         }
+        modelSystemScript(h, record, pass);
         h.begin(record, null);
         h.finish();
         const expected = preparedCapture(record).text;
         const dialogue = h.events.find(e => e.type === "dialogue");
         assert.equal(dialogue?.text, expected, label);
         assert.notDeepEqual(dialogue?.nativePlan, systemPlan, label);
+        assert.ok(dialogue?.scriptEvidence.status, label);
+        assert.deepEqual(identityUpdates(h), [], label);
         assert.equal(sampledPage(h), undefined, label);
     }
 });
@@ -1681,10 +1840,12 @@ test("system color after a terminal page uses the original source and nonzero ex
         owner.input_offset = pass.input_offset;
     }
     const h = harness();
+    const { evidence } = modelSystemScript(h, record, pass);
     h.begin(record, null);
     h.invoke(record, pass);
     h.finish();
     requireSystemRuns(h);
+    assert.deepEqual(identityUpdates(h), [[1, evidence]]);
 });
 
 test("a later incomplete or stale system invocation withholds a prior candidate", () => {
@@ -1767,7 +1928,9 @@ test("system close, modeled wide reset, binding loss and replacement retire pend
     for (const kind of ["close", "reset", "binding loss", "replacement"]) {
         const { record, pass } = systemExample();
         const h = harness(true);
+        modelSystemScript(h, record, pass);
         h.begin(record, null);
+        assert.equal(h.events.find(e => e.type === "dialogue").scriptEvidence.status, "awaiting-textbox");
         const late = h.invoke(record, { ...pass, exit: null });
         if (kind === "binding loss") {
             h.int(pass.binding.object + 0x7b8, pass.source + 8);
@@ -1784,10 +1947,41 @@ test("system close, modeled wide reset, binding loss and replacement retire pend
         const count = h.events.length;
         late();
         assert.equal(h.events.length, count, kind);
+        assert.deepEqual(identityUpdates(h), [], kind);
         const retired = h.events.filter(e => e.type === "page-invalidated" && e.pageId === 1);
         assert.equal(retired.length, 1, kind);
         if (kind === "close" || kind === "reset") assert.equal(retired[0].reason, `native-${kind}`);
         assert.equal(sampledPage(h), undefined, kind);
+    }
+});
+
+test("a retired system preparation cannot identify another page in the old operand", () => {
+    for (const kind of ["close", "reset", "binding loss", "continuation"]) {
+        const { record, pass } = systemExample();
+        const firstSize = record.prepared.hex.length / 2;
+        record.prepared.hex += record.prepared.hex;
+        const h = harness();
+        const { evidence } = modelSystemScript(h, record, pass);
+        h.begin(record, null);
+        h.invoke(record, pass);
+        const expected = [[1, { ...evidence, end: firstSize }]];
+        assert.deepEqual(identityUpdates(h), expected, kind);
+        if (kind === "binding loss") {
+            h.int(pass.binding.object + 0x7b8, 0);
+            for (const check of h.intervals.values()) check();
+        } else if (kind !== "continuation") h.systemWrite(kind, pass.binding.object, kind === "reset" ? 0 : 5);
+        h.display(pass, pass.source + firstSize);
+        h.tick();
+        pass.input_offset = firstSize;
+        for (const owner of [pass.binding, pass.exit_owner, ...pass.dispatch.map(step => step.owner)]) {
+            owner.input_offset = firstSize;
+        }
+        for (const step of pass.dispatch) step.cursor += firstSize;
+        h.invoke(record, { ...pass, wrappers: [], draws: [] });
+        h.finish();
+        if (kind === "continuation") expected.push([2, { ...evidence, start: firstSize }]);
+        assert.deepEqual(identityUpdates(h), expected, kind);
+        assert.deepEqual(h.events.filter(e => e.type === "page-invalidated").map(e => e.pageId), [1]);
     }
 });
 
@@ -1828,6 +2022,32 @@ function liveSystemPass(inv) {
         entry_owner: owner(inv.entry_owner), binding: owner(inv.binding), exit_owner: owner(inv.exit_owner),
         dispatch: inv.dispatch.map(step => ({ ...step, owner: owner(step.owner) })) };
 }
+
+test("#37 first no-draw invocation binds a system identity with modeled execution and loader inputs", {
+    skip: !systemReceipt,
+}, () => {
+    const receipts = fs.readFileSync(systemReceipt, "utf8").trimEnd().split(/\r?\n/).map(line => JSON.parse(line));
+    const candidate = receipts.find(e => e.event === "candidate");
+    const record = { ...candidate.record, system: true };
+    const { inv } = receipts.find(e => e.event === "pass");
+    assert.equal(inv.entry.seq, 4);
+    assert.equal(inv.result, "observed-no-draw");
+    assert.deepEqual([inv.draw_visits, inv.wrapper_visits, inv.dropped, inv.errors], [0, 0, 0, 0]);
+    const pass = liveSystemPass(inv);
+    const h = harness(false, record.display.captured_ns);
+    const { evidence } = modelSystemScript(h, record, pass);
+    h.begin(record, null);
+    assert.equal(h.events.find(e => e.type === "dialogue").scriptEvidence.status, "awaiting-textbox");
+    h.invoke(record, pass);
+    assert.deepEqual(identityUpdates(h), [[1, evidence]]);
+    assert.equal(sampledPage(h), undefined);
+    const { pre } = receipts.find(e => e.event === "pre-write");
+    // The actual close occurred after additional passes and flag changes.
+    assert.equal(pre.owner.object, inv.exit_owner.object);
+    h.int(number(pre.owner.object) + 0xb0, Number(pre.old), 4);
+    h.systemWrite(pre.kind, pre.owner.object, Number(pre.operand));
+    assert.equal(h.events.at(-1).reason, "native-close");
+});
 
 test("independent #37 passes and observed close through production hooks and the host", {
     skip: !systemReceipt || !hostPython,

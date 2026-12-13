@@ -134,8 +134,11 @@ if (!process.versions.electron) {
   async function check() {
     open('101');
     const start = records.length;
-    position(1, 120, 'sampled', true);
     official('The subtitle stays across targets.');
+    await delay(100);
+    assert.equal(records.slice(start).some(record => record.kind === 8), false,
+      'Auto keeps a late official result hidden until placement evidence exists');
+    position(1, 120, 'sampled', true);
     const [gate, english] = await Promise.all([waitFor(3, start, record => record.id > 0), waitFor(8, start)]);
     assert.ok(english.pixels.bottom);
     assert.equal(english.pixels.top, 0);
@@ -226,6 +229,11 @@ if (!process.versions.electron) {
     page_id++;
     open('102');
     await waitFor(7, nextPage);
+    backend.send({ type: 'translation-page', session_id, page_id: page_id - 1, output: 'official-en',
+      state: 'available', text: 'Stale occurrence' });
+    await delay(100);
+    assert.equal(records.slice(nextPage).some(record => record.kind === 8), false,
+      'a retired page cannot restore its subtitle');
     official('New occurrence');
     position(1, 120, 'sampled', composition);
     await waitFor(8, nextPage);
