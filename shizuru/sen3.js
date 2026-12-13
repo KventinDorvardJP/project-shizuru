@@ -165,6 +165,31 @@ function preparedTextMatches(bytes, start, text) {
     return decodeURIComponent(encoded) === text;
 }
 
+function prepareSystemColor(page, source, manager, image) {
+    const { start, end, boundary, separator, sourceControl } = page.sourceSpan;
+    if (separator !== null || boundary !== 2 || sourceControl !== "unsupported" || page.geometryDetail ||
+        !manager || manager.isNull() || source.isNull()) return;
+    try {
+        const bytes = new Uint8Array(page.start.readByteArray(end - start));
+        if (bytes.length !== end - start || bytes[0] !== 0x0b || bytes.at(-1) !== 2 ||
+            !preparedTextMatches(bytes, 1, page.text) || page.text.includes("#") || page.text.includes("\\")) return;
+        const rows = page.text.split("\n");
+        if (rows.some(row => !row.trim()) || new Set(rows).size !== rows.length) return;
+        let rowStart = 1;
+        for (let i = 1; i < bytes.length; i++) {
+            if (bytes[i] !== 1 && bytes[i] !== 2) continue;
+            if (i - rowStart > NATIVE_MAX_RUN_BYTES) return;
+            rowStart = i + 1;
+        }
+        page.system = { manager, source, start, owner: manager.add(0x42870), vtable: image.base.add(0x7f7e90) };
+        page.preparedEntry = { cursor: page.start, bytes, measuredAdvances: true,
+            presentation: { family: "system-color", entry: "exact-start" },
+            measuredBody: { start: 1, capturePrefix: 0, dispatchOffsets: [1], emptyPrefixScratch: true } };
+    } catch (_) {
+        // Optional correspondence evidence cannot prevent Japanese capture.
+    }
+}
+
 function matchesLeadingVoice(bytes, start, body) {
     const key = bytes[start + 1] | (bytes[start + 2] << 8);
     return bytes[start] === VOICE_CONTROL && key !== 0 && bytes[start + 3] === 0 && bytes[start + 4] === 0 &&
@@ -494,12 +519,17 @@ function installHooks() {
         preparedIdentity = null;
         pendingIdentity = null;
         const preparation = specimens?.prepare(this.context.r8, this.context.rip, this.threadId);
-        const trace = preparation ?? (identity ? {} : null);
+        const system = positioning && this.context.rip?.equals(image.base.add(0x3d96e1)) &&
+            this.context.rip.equals(systemPrepare);
+        const trace = preparation ?? (identity || system ? {} : null);
         pages = [];
         let failure = null;
         try {
             pages = decodePages(this.context.r8, typeof SHIZURU_NATIVE_SHADOW !== "undefined" && SHIZURU_NATIVE_SHADOW,
                 trace);
+            if (system) {
+                for (const page of pages) prepareSystemColor(page, this.context.r8, this.context.rdi, image);
+            }
         } catch (error) {
             failure = error.message;
             send({ type: "decode-error", detail: failure });

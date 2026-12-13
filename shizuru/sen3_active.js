@@ -82,7 +82,49 @@ function rubyDrawRoles(image) {
     };
 }
 
-function measuredParserEntry({ rsp, rcx, rbx }, sample, frame) {
+// The embedded MsgWindow and PopupMsgWindow share their body renderer. Only
+// the embedded window uses this slot, vtable and system lifetime policy.
+function currentSystemWindow({ owner, vtable, manager, source, start }, commandOwner) {
+    return !commandOwner.isNull() && commandOwner.add(0x1ce8).readPointer().equals(manager) &&
+        owner.readPointer().equals(vtable) && (owner.add(0xb0).readU32() & 5) === 1 &&
+        owner.add(0x7b8).readPointer().equals(source) && owner.add(0x7c8).readU64().toNumber() === start &&
+        (start === 0 || source.add(start - 1).readU8() === 2);
+}
+
+function watchSystemWindow(image, { owner, vtable }, retire) {
+    const listeners = [];
+    function watch(rva, bytes, register, writesState, reason) {
+        const site = image.base.add(rva);
+        const actual = new Uint8Array(site.readByteArray(bytes.length));
+        if (!bytes.every((byte, index) => actual[index] === byte)) throw new Error("system lifetime site mismatch");
+        listeners.push(Interceptor.attach(site, function () {
+            const c = this.context;
+            if (!owner.equals(c[register])) return;
+            try {
+                if (!owner.readPointer().equals(vtable)) return retire("textbox-binding-lost");
+                if (writesState(c)) retire(reason);
+            } catch (_) {
+                retire("textbox-binding-lost");
+            }
+        }));
+    }
+    function detach() {
+        for (const listener of listeners) listener.detach();
+    }
+    try {
+        // Invalidate before the write. The close was observed in #37. Reset
+        // can already have cleared the source and is a separate 64-bit store.
+        watch(0x489280, [0x89, 0x81, 0xb0, 0, 0, 0], "rcx", c =>
+            c.rax.toUInt32() === (((owner.add(0xb0).readU32() & 0xffffffe5) | 4) >>> 0), "native-close");
+        watch(0x48a348, [0x48, 0x89, 0xbb, 0xb0, 0, 0, 0], "rbx", c => c.rdi.isNull(), "native-reset");
+        return detach;
+    } catch (error) {
+        detach();
+        throw error;
+    }
+}
+
+function measuredParserEntry({ rsp, rcx, rbx }, sample, frame, qualifiedCaller) {
     frame.parserFrame = rsp.sub(0x488);
     try {
         const source = rsp.add(0x28).readPointer();
@@ -92,14 +134,23 @@ function measuredParserEntry({ rsp, rcx, rbx }, sample, frame) {
             throw new Error("unreadable parser source");
         }
         const exact = source.add(index).equals(sample.page.preparedEntry.cursor);
-        frame.relevant = exact || Boolean(sample.textbox?.equals(rbx));
+        const system = sample.page.system;
+        frame.relevant = exact || Boolean((system?.owner ?? sample.textbox)?.equals(rbx));
         if (!frame.relevant) return;
         frame.entryOwner = rbx;
         frame.command = rcx.add(0x2452);
-        frame.valid = exact && rsp.add(0xd0).readS32() === 3 && frame.command.readU8() === 0;
+        frame.qualified = qualifiedCaller && exact && rsp.add(0xd0).readS32() === 3;
+        if (system) {
+            frame.commandOwner = rcx;
+            frame.systemConflict = frame.qualified && (!system.owner.equals(rbx) || !system.source.equals(source) ||
+                index !== system.start || (sample.commandOwner && !sample.commandOwner.equals(rcx)));
+            frame.qualified = frame.qualified && !frame.systemConflict && currentSystemWindow(system, rcx);
+        }
+        frame.valid = frame.qualified && frame.command.readU8() === 0;
     } catch (_) {
         // Unknown entry evidence cannot allow a previously complete pass through.
         frame.relevant = true;
+        frame.qualified = frame.valid = false;
     }
 }
 
@@ -119,7 +170,7 @@ function readMeasuredBodyRun(context, text, frame, sample, sites) {
     return run;
 }
 
-function samplePageWindow(image, sites, sample, bind, bindLookup, currentMeasured, observe, finish) {
+function samplePageWindow(image, sites, sample, bind, bindMeasured, currentMeasured, clear, observe, finish) {
     // The observed body caller enters this parser synchronously. At its first
     // display callback RSI is the source cursor after applying the page offset.
     const frames = new Map();
@@ -138,6 +189,11 @@ function samplePageWindow(image, sites, sample, bind, bindLookup, currentMeasure
     let candidate = null;
     let completeFrames = 0;
     let stop;
+    function currentCommand(frame) {
+        // The system binding includes the saved command owner and manager.
+        if (sample.page.system) return currentMeasured(sample, frame) && commandEnabled(frame);
+        return commandEnabled(frame, true) && currentMeasured(sample, frame);
+    }
     function cleanup() {
         closed = true;
         observe(null);
@@ -154,18 +210,19 @@ function samplePageWindow(image, sites, sample, bind, bindLookup, currentMeasure
                     return stop(null);
                 }
                 this.previous = frames.get(this.threadId);
-                if (this.returnAddress.equals(sites.parserCaller)) {
+                const qualifiedCaller = this.returnAddress.equals(sites.parserCaller);
+                if (qualifiedCaller || sample.page.system) {
                     this.frame = { seenCursor: false, matches: false, runs: [] };
                     frames.set(this.threadId, this.frame);
                     if (flushSites) {
                         const frame = this.frame;
                         frame.rowStart = measuredBody.start;
                         frame.prefixStep = 0;
-                        measuredParserEntry(this.context, sample, frame);
+                        measuredParserEntry(this.context, sample, frame, qualifiedCaller);
                         if (frame.relevant) {
                             pending.add(frame);
                             latestRelevant = frame;
-                            frame.valid = frame.valid && currentMeasured(sample);
+                            if ((frame.valid || sample.page.system) && !currentMeasured(sample)) frame.valid = false;
                         }
                     }
                 } else {
@@ -180,6 +237,12 @@ function samplePageWindow(image, sites, sample, bind, bindLookup, currentMeasure
                 if (flushSites) {
                     if (!pending.delete(frame)) return;
                     if (!currentMeasured(sample)) return;
+                    // The parser frame is gone. Compare the restored nonvolatile
+                    // RBX to the bound owner independently of the draw outcome.
+                    if (sample.page.system && frame.qualified && sample.textbox &&
+                        !sample.textbox.equals(this.context.rbx)) {
+                        return clear("textbox-binding-changed");
+                    }
                     if (frame !== latestRelevant || !frame.matches || frame.wrapperStack ||
                         frame.prefixStep !== measuredBody.dispatchOffsets.length ||
                         frame.runs.length !== sample.lines.length ||
@@ -228,8 +291,7 @@ function samplePageWindow(image, sites, sample, bind, bindLookup, currentMeasure
                     throw new Error(`${family} prefix dispatch incomplete`);
                 }
                 if (!frame.matches || frame.wrapperStack || frame.runs.length >= sample.lines.length ||
-                    !stack.readPointer().equals(flushSites.wrapperCaller) || !commandEnabled(frame, true) ||
-                    !currentMeasured(sample, frame)) {
+                    !stack.readPointer().equals(flushSites.wrapperCaller) || !currentCommand(frame)) {
                     throw new Error(`unqualified ${family} wrapper or command state`);
                 }
                 if (emptyPrefixScratch && (!r9.equals(frame.parserFrame.add(0x190)) || !rbp.equals(stack.add(0x108)))) {
@@ -241,19 +303,22 @@ function samplePageWindow(image, sites, sample, bind, bindLookup, currentMeasure
                 frame.valid = frame.matches = false;
             }
         }));
-        stop = watchNativeRuns(sites, threadId => frames.get(threadId)?.matches,
+        stop = watchNativeRuns(sites, threadId => {
+            const frame = frames.get(threadId);
+            return sample.page.system ? frame?.relevant : frame?.matches;
+        },
             (threadId, context, text, visits) => {
                 const frame = frames.get(threadId);
                 if (flushSites) {
                     try {
-                        if (!commandEnabled(frame, true) || !currentMeasured(sample, frame)) {
+                        if (!frame.matches || !currentCommand(frame)) {
                             throw new Error(`unqualified ${family} draw owner, source or command state`);
                         }
                         frame.runs.push(readMeasuredBodyRun(context, text, frame, sample, flushSites));
                         frame.lastVisit = visits;
                     } catch (error) {
                         frame.error = error.message;
-                        frame.matches = false;
+                        frame.valid = frame.matches = false;
                     }
                     return;
                 }
@@ -305,12 +370,9 @@ function samplePageWindow(image, sites, sample, bind, bindLookup, currentMeasure
                         pending.add(frame);
                         latestRelevant = frame;
                     }
-                    if (emptyPrefixScratch && context.rbp.equals(frame.parserFrame)) {
-                        bindLookup(sample, context, true);
-                    }
-                    frame.matches = Boolean(frame.valid && context.rbp.equals(frame.parserFrame) &&
-                        commandEnabled(frame, true) && bind(sample, context, true, verifyEntryOwner ? frame.entryOwner : null) &&
-                        currentMeasured(sample, frame) && (!emptyPrefixScratch || emptyBodyScratch(frame)));
+                    frame.matches = Boolean(context.rbp.equals(frame.parserFrame) &&
+                        bindMeasured(sample, context, frame, verifyEntryOwner) &&
+                        (!emptyPrefixScratch || emptyBodyScratch(frame)));
                     if (verifyEntryOwner && !frame.matches) {
                         const checks = emptyPrefixScratch ? "initial dispatch, owner or scratch" : "initial dispatch or owner";
                         frame.error = `unqualified ${family} ${checks}`;
@@ -326,7 +388,7 @@ function samplePageWindow(image, sites, sample, bind, bindLookup, currentMeasure
                 // Observe only the first dispatch after each admitted command.
                 // Later glyph dispatches use the existing wrapper/draw checks.
                 const next = sample.page.preparedEntry.cursor.add(measuredBody.dispatchOffsets[frame.prefixStep]);
-                if (!context.rsi.equals(next) || !commandEnabled(frame, true) || !currentMeasured(sample, frame) ||
+                if (!context.rsi.equals(next) || !currentCommand(frame) ||
                     (emptyPrefixScratch && !emptyBodyScratch(frame))) {
                     frame.error = `unqualified ${family} prefix dispatch`;
                     frame.matches = false;
@@ -402,6 +464,7 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
             clearTimeout(previous.timer);
             if (previous.lookupTimer !== undefined) clearInterval(previous.lookupTimer);
             if (previous.bindingTimer !== undefined) clearInterval(previous.bindingTimer);
+            previous.stopSystem?.();
             previous.stop?.(null);
         }
         return previous;
@@ -438,6 +501,8 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
 
     function stillBound(sample) {
         try {
+            if (sample.page.system) return sample.page.system.owner.equals(sample.textbox) &&
+                currentSystemWindow(sample.page.system, sample.commandOwner);
             return dismissal.matchesTextbox(sample.textbox, sample.page);
         } catch (_) {
             return false;
@@ -445,6 +510,8 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
     }
 
     function currentMeasured(sample, frame) {
+        // Every preparation and every displayed replacement retires the old
+        // sample, even if the manager, addresses and text are reused.
         if (active !== sample) return false;
         if (!stillPrepared(sample.page.preparedEntry) || (sample.textbox && !stillBound(sample))) {
             clear("textbox-binding-lost");
@@ -452,6 +519,21 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
         }
         if (!frame) return true;
         try {
+            const system = sample.page.system;
+            if (system) {
+                // The saved RBX guard is shared. Its caller returns must still
+                // agree even though the popup's type predicate cannot apply.
+                const saved = dismissal.textboxObject(frame.parserFrame, true);
+                if (!saved) return false;
+                if (!saved.equals(system.owner) || !frame.entryOwner.equals(saved) ||
+                    !frame.parserFrame.sub(0x20).readPointer().equals(system.manager) ||
+                    !frame.parserFrame.sub(0x30).readPointer().equals(frame.commandOwner) ||
+                    (sample.commandOwner && !sample.commandOwner.equals(frame.commandOwner))) {
+                    if (sample.textbox) clear("textbox-binding-changed");
+                    return false;
+                }
+                return Boolean(sample.textbox) || currentSystemWindow(system, frame.commandOwner);
+            }
             const object = dismissal.textbox({ rbp: frame.parserFrame }, sample.page, true);
             if (!object || !frame.entryOwner.equals(object)) return false;
             if (!sample.textbox.equals(object) || (sample.lookupOwner && !sample.lookupOwner.equals(object))) {
@@ -465,6 +547,26 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
         } catch (_) {
             return false;
         }
+    }
+
+    function bindMeasured(sample, context, frame, verifyEntryOwner) {
+        const entry = sample.page.preparedEntry;
+        if (sample.page.system) {
+            if (sample.textbox && frame.systemConflict) clear("textbox-binding-changed");
+            if (!frame.qualified || !context.rsi.equals(entry.cursor) || !currentMeasured(sample, frame)) return false;
+            if (!sample.textbox) {
+                // A fresh mode-3 invocation establishes lifetime independently
+                // of native geometry. OCR may still qualify on a failed draw.
+                sample.textbox = frame.entryOwner;
+                sample.commandOwner = frame.commandOwner;
+                sample.bindingTimer = setInterval(() => currentMeasured(sample), 75);
+                if (ocr) send({ type: "page-lookup-bound", pageId: sample.id, boundNs: captureTime() });
+            }
+            return frame.valid && commandEnabled(frame);
+        }
+        if (entry.measuredBody.emptyPrefixScratch) bindLookup(sample, context, true);
+        return frame.valid && commandEnabled(frame, true) &&
+            bind(sample, context, true, verifyEntryOwner ? frame.entryOwner : null) && currentMeasured(sample, frame);
     }
 
     function bind(sample, context, parserQualified = false, entryOwner = null) {
@@ -533,7 +635,7 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
     function schedule(sample, attempt) {
         sample.timer = setTimeout(() => {
             if (active !== sample) return;
-            sample.stop = samplePageWindow(image, sites, sample, bind, bindLookup, currentMeasured,
+            sample.stop = samplePageWindow(image, sites, sample, bind, bindMeasured, currentMeasured, clear,
                 handler => { observeCursor = handler; },
                 (error, candidate, visits) => {
                     if (active !== sample) return;
@@ -576,7 +678,7 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
             observeCursor?.(threadId, context);
         },
         replaceShadow() {
-            if (ocr) clear("page-replaced");
+            if (ocr || active?.page.system) clear("page-replaced");
             else shadow?.clear("page-replaced");
         },
         clear,
@@ -599,7 +701,7 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
             if (page.preparedEntry?.trailingEmptyLine) lines.pop();
             if (setupError) {
                 active = { id, page };
-                if (ocr) bindLookup(active, context);
+                if (ocr && !page.system) bindLookup(active, context);
                 report(active, setupError);
                 return;
             }
@@ -614,7 +716,8 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
                 }
             }
             const composition = measuredBody?.emptyPrefixScratch === true;
-            const measuredFamily = composition ? "prefix composition" : capturePrefix ? "exact-start P" :
+            const measuredFamily = page.system ? "system color" : composition ? "prefix composition" :
+                capturePrefix ? "exact-start P" :
                 measuredBody?.displayOffset === 1 ? "separator-entry presentation" : "exact-start K";
             let entryError;
             if (measuredBody) {
@@ -642,6 +745,29 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
             const geometry = detail === null;
             active = { id, page, lines, visits: 0, geometry, classifyRuby, measuredFamily,
                 measuredSites: measuredBody && geometry ? measuredSites : null };
+            if (page.system) {
+                if (!geometry) return report(active, detail, [], 0, false);
+                const sample = active;
+                try {
+                    if (!context.rbp.sub(0x20).readPointer().equals(page.system.manager)) {
+                        throw new Error("system display manager mismatch");
+                    }
+                    // A missing guarded owner at display is provisional. Never
+                    // discard a known conflict by applying the popup type test.
+                    let displayed;
+                    try { displayed = dismissal.textboxObject(context.rbp, false); }
+                    catch (_) { /* A fresh guarded parser bind is still required. */ }
+                    if (displayed && !displayed.equals(page.system.owner)) {
+                        throw new Error("system display owner mismatch");
+                    }
+                    sample.stopSystem = watchSystemWindow(image, page.system, reason => {
+                        if (active === sample) clear(reason);
+                    });
+                } catch (error) {
+                    return report(sample, error.message, [], 0, false);
+                }
+                return schedule(sample, 0);
+            }
             if ((composition || capturePrefix) && geometry) {
                 try {
                     active.displayOwner = dismissal.textbox(context, page, false);

@@ -242,6 +242,50 @@ test('geometry revision recovery, replacement and retirement invalidate input an
   assert.equal(state.lookupPage(), null);
 });
 
+test('system-color identity lookup crosses a newline and retires stale input', () => {
+  const state = new OverlayState({ fullClient: true, lookup: true, boundaries: true, status: false,
+    subtitlePosition: 'top' });
+  const lookup = new LookupState();
+  const view = { pid: 123, revision: 1, epoch: 1, epoch_ns: '100', State: 'fullscreen-window', Width: 1920, Height: 1080 };
+  const send = fields => state.backend({ type: 'active-page', session_id: 'session', page_id: 1, ...fields });
+  const result = { state: 'sampled', position_revision: 2, position_source: 'native-qualified',
+    presentation: { family: 'system-color', entry: 'exact-start' }, dismissal_bound: true,
+    lookup_text: '𠮷文\n次', cells: [0, 1, 3].map((char_index, i) => ({
+      char_index, left: 90 + (i % 2) * 30, right: 120 + (i % 2) * 30,
+      top: i === 2 ? 70 : 30, bottom: i === 2 ? 100 : 60,
+    })) };
+  state.backend({ type: 'session-start', session_id: 'session', pid: view.pid });
+  state.viewport(view);
+  send({ state: 'pending', received_ns: '101' });
+  state.backend({ type: 'translation-page', output: 'official-en', state: 'available',
+    session_id: 'session', page_id: 1, text: 'Official', method: 'conservative' });
+  send({ ...result, position_revision: 1, position_source: 'ocr', viewport_epoch: 1 });
+  const subtitleKey = state.scene().subtitleKey;
+  send(result);
+  assert.equal(state.scene().subtitleKey, subtitleKey);
+  lookup.setPage(state.lookupPage());
+  input(lookup);
+  assert.equal(lookup.selection().box.index, 0);
+  input(lookup, ['right']);
+  input(lookup, ['right']);
+  assert.equal(lookup.selection().box.index, 3);
+  assert.equal(lookup.selection().box.lookupIndex, undefined);
+  assert.equal(lookup.selection().text, '𠮷文\n次');
+  lookup.input({ lookupInput: lookup.gate, shift: true, keys: [], pointerActive: true, pointer: [95, 35] });
+  assert.equal(lookup.selection().box.index, 0);
+  lookup.input({ lookupInput: lookup.gate, shift: true, keys: [], pointerActive: true, pointer: [95, 75] });
+  const selected = lookup.selection();
+  assert.equal(selected.box.index, 3);
+  const gate = lookup.gate;
+  send({ state: 'invalidated', reason: 'native-close' });
+  lookup.setPage(state.lookupPage());
+  send({ ...result, position_revision: 3 });
+  assert.equal(state.lookupPage(), null);
+  assert.equal(lookup.setPopup(selected.id, true), false);
+  input(lookup, [], true, gate);
+  assert.equal(lookup.selection(), null);
+});
+
 test('malformed projection cannot select cells or revive a popup', () => {
   const lookup = new LookupState();
   const native = { key: 'p:1', text: '𠮷字\n次', indices: [3, 4, 5, 6],

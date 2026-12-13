@@ -14,6 +14,7 @@ const prefixCompositions = require("../shizuru/sen3_prefix_compositions.json");
 const source = ["sen3_sample", "sen3_active", "sen3"].map(name =>
     fs.readFileSync(require.resolve("../shizuru/" + name + ".js"), "utf8")).join("\n");
 const parser = 0x301b20, wrapper = 0x305970, draw = 0x29d8b6;
+const systemPrepare = 0x3d96e1, systemClose = 0x489280, systemReset = 0x48a348;
 const calls = [
     [0x3019c5, parser], [0x29e9e3, 0x29d830], [0x305ddd, 0x29e890],
     [0x305a94, 0x305aa0], [0x304fc5, wrapper], [0x3021df, 0x304ef0], [0x301fc2, 0x304ef0],
@@ -27,7 +28,7 @@ const number = value => {
 
 // Sparse process memory lets the real hooks and metric reader consume the
 // recorded operands. Unrecorded values throw unless modeled explicitly below.
-function harness(ocr = false) {
+function harness(ocr = false, capturedNs = null) {
     const memory = new Map();
     function write(address, bytes) {
         for (const [offset, byte] of bytes.entries()) memory.set(number(address) + offset, byte);
@@ -48,10 +49,16 @@ function harness(ocr = false) {
             address, add: n => ptr(address + n), sub: other => ptr(address - (other.address ?? other)),
             equals: other => address === other?.address, compare: other => address - other.address,
             isNull: () => address === 0, toInt32: () => address | 0, toUInt32: () => address >>> 0,
+            toString: (radix = 16) => radix === 16 ? `0x${address.toString(16)}` : address.toString(radix),
             readU8: () => read(address, 1)[0], readU16: () => read(address, 2).readUInt16LE(),
             readU32: () => read(address, 4).readUInt32LE(), readS16: () => read(address, 2).readInt16LE(),
             readS32: () => read(address, 4).readInt32LE(), readFloat: () => read(address, 4).readFloatLE(),
-            readU64: () => ({ toNumber: () => Number(read(address, 8).readBigUInt64LE()) }),
+            readU64: () => {
+                const value = read(address, 8).readBigUInt64LE();
+                return { toNumber: () => Number(value), compare: other => Math.sign(Number(value - BigInt(other))),
+                    toString: () => value.toString() };
+            },
+            readS64: () => read(address, 8).readBigInt64LE(),
             readPointer: () => ptr(read(address, 8).readBigUInt64LE()),
             readByteArray: length => Uint8Array.from(read(address, length)).buffer,
             readUtf8String: length => new TextDecoder("utf-8", { fatal: true }).decode(read(address, length)),
@@ -63,9 +70,15 @@ function harness(ocr = false) {
     }
     write(at(0x489239), [0x89, 0x83, 0xb0, 0, 0, 0]);
     write(at(0x48a2a0), [0x89, 0xbb, 0xb0, 0, 0, 0]);
+    write(at(systemClose), [0x89, 0x81, 0xb0, 0, 0, 0]);
+    write(at(systemReset), [0x48, 0x89, 0xbb, 0xb0, 0, 0, 0]);
     const callbacks = new Map(), timers = new Map(), intervals = new Map(), events = [];
     let timerId = 0;
     const timer = (collection, callback) => { collection.set(++timerId, callback); return timerId; };
+    // Use the recorded display stamp in a modeled 1 GHz QPC when one is supplied.
+    const qpc = {
+        QueryPerformanceFrequency: 1000000000n, QueryPerformanceCounter: capturedNs,
+    };
     vm.runInNewContext(source, {
         SHIZURU_PREFIX_COMPOSITIONS: prefixCompositions,
         SHIZURU_OCR: ocr,
@@ -73,11 +86,22 @@ function harness(ocr = false) {
             arch: "x64",
             mainModule: { name: "ed8_3_pc_jp.exe", base: ptr(base), enumerateRanges: () => [{ base, size: 1 }] },
             findRangeByAddress: stack => ({ base: stack, size: 0x10000, protection: "rw-" }),
+            getModuleByName: () => ({ getExportByName: name => qpc[name] }),
         },
         Instruction: { parse: site => ({ mnemonic: site.address === at(parser) ? "mov" : "movss" }) },
-        Memory: { scanSync: (_, __, pattern) => [{
-            address: pattern.startsWith("0f b6") ? "display" : pattern.endsWith("2b") ? "system" : "prepare",
-        }] },
+        Memory: {
+            alloc: () => ptr(0x38ff00),
+            scanSync: (_, __, pattern) => [{
+                address: pattern.startsWith("0f b6") ? "display" : pattern.endsWith("2b") ? ptr(at(systemPrepare)) : "prepare",
+            }],
+        },
+        NativeFunction: function (value) {
+            return target => {
+                if (capturedNs === null) return 0;
+                int(target.address, value);
+                return 1;
+            };
+        },
         Interceptor: {
             attach(address, callback) {
                 const key = address.address ?? address;
@@ -101,7 +125,7 @@ function harness(ocr = false) {
         const object = number(owner.object);
         int(object, owner.vtable ?? 0);
         int(object + 0xb0, owner.flags ?? 0, 4);
-        int(object + 0x7b8, owner.source ?? 0);
+        int(object + 0x7b8, owner.external_source ?? owner.source ?? 0);
         int(object + 0x7c8, owner.input_offset ?? 0);
     }
     function parserMemory(invocation) {
@@ -118,24 +142,37 @@ function harness(ocr = false) {
         callbacks.get("display").call({ threadId, context: { rsi: ptr(cursor), rbp: ptr(frame) } });
     }
     function begin(record, initial, cursor = record.display.cursor, afterPrepare) {
+        const prep = record.preparation;
+        const system = record.system === true;
+        if (record.sourceHead) write(prep.source, record.sourceHead);
         write(record.prepared.address, Buffer.concat([Buffer.from(record.prepared.hex, "hex"), Buffer.from([0])]));
-        callbacks.get("prepare").call({ context: { r8: ptr(record.prepared.address) } });
+        callbacks.get(system ? at(systemPrepare) : "prepare").call({
+            threadId: prep?.thread_id ?? prep?.thread ?? -1,
+            context: { r8: ptr(system ? prep.source : record.prepared.address),
+                rdi: ptr(prep?.manager ?? 0), rip: ptr(at(prep?.site_rva ?? 0)) },
+        });
         afterPrepare?.();
         if (initial) {
             parserMemory(initial);
+            if (system) int(number(initial.parser_base) - 0x20, record.display.manager);
             display(initial, cursor);
         } else {
-            // Separator packets can retain the display cursor without its frame.
-            // Model an unreadable display stack. Only a later recorded pass can bind.
-            display({ parser_base: 0x380800, thread_id: -1 }, cursor);
+            // The recorder retained no display frame. For system pages, the
+            // saved manager was read even though no owner passed the caller guard.
+            const frame = 0x380800;
+            if (system) {
+                int(frame + 0x488, 0);
+                int(frame - 0x20, record.display.manager);
+            }
+            display({ parser_base: frame, thread_id: -1 }, cursor);
         }
         if (timers.size) tick();
     }
     function drawContext(d, invocation) {
         const c = Object.fromEntries(Object.entries(d.registers).map(([name, value]) => [name, ptr(value)]));
         const stack = c.r11.address;
-        int(stack, d.native_callers ? at(0x29e9e3) : 0);
-        int(stack + 0x4c0, at(0x305ddd));
+        int(stack, d.native_callers || d.rejectOuter ? at(0x29e9e3) : 0);
+        int(stack + 0x4c0, d.rejectOuter ? 0 : at(0x305ddd));
         if (!d.native_callers) return c;
         const route = d.route ?? {};
         if (route.shared_return_rva !== undefined) int(stack + 0x6a0, at(route.shared_return_rva));
@@ -149,7 +186,7 @@ function harness(ocr = false) {
         if (d.scratch?.state !== "observed") return c;
         const scratch = Buffer.from(d.scratch.hex, "hex");
         write(c.rdi.address, scratch);
-        int(c.rdi.address + scratch.length, 0, 1); // Scratch's trailing NUL is modeled.
+        int(c.rdi.address + scratch.length, d.terminatedScratch === false ? 1 : 0, 1); // Trailing NUL is modeled.
         const m = d.metrics;
         for (const [field, offset] of [["height_bits", 0x190], ["stretch_bits", 0x198],
             ["x_bits", -0x60], ["y_bits", -0x68]]) int(c.rbp.address + offset, m[field], 4);
@@ -174,7 +211,7 @@ function harness(ocr = false) {
         return c;
     }
     function invoke(record, invocation, beforeExit, {
-        modelFirstCursor = false, recordedPrefixOwner = false, recordedPrefixScratch = false,
+        modelFirstCursor = false, recordedPrefixOwner = false, recordedPrefixScratch = false, beforeWrapper,
     } = {}) {
         const frame = number(invocation.parser_base);
         const command = number(invocation.command_owner);
@@ -189,11 +226,16 @@ function harness(ocr = false) {
         int(commandFlag, invocation.entry_command_flag ?? 0xff, 1);
         int(frame - 0x30, command); // Before first draw, reconstruct the saved RCX.
         parserMemory(invocation);
+        if (invocation.system) {
+            textbox(invocation.entry_owner);
+            int(command + 0x1ce8, invocation.entry_owner?.manager);
+        }
         const observed = invocation.active_source;
         if (observed?.state === "observed") write(invocation.effective_source, Buffer.from(observed.hex, "hex"));
         const handler = callbacks.get(at(parser));
         const state = { returnAddress: ptr(at(invocation.caller_rva)), threadId,
-            context: { rsp: ptr(rsp), rcx: ptr(command), rbx: ptr(invocation.entry_object ?? invocation.binding?.object ?? 0) } };
+            context: { rsp: ptr(rsp), rcx: ptr(command),
+                rbx: ptr(invocation.entry_object ?? invocation.entry_owner?.object ?? invocation.binding?.object ?? 0) } };
         handler?.onEnter.call(state);
         const dispatch = invocation.dispatch ?? [];
         if (!dispatch.length && modelFirstCursor) display(invocation, invocation.effective_source);
@@ -202,19 +244,27 @@ function harness(ocr = false) {
                 // The recorder retains no wrapper-time command byte. The VM
                 // leaves the last observed byte in place until another observation.
                 int(commandFlag, event.command_flag ?? 0xff, 1);
-                if (recordedPrefixOwner) {
+                if (invocation.system) {
+                    textbox(event.owner);
+                    const locals = Buffer.from(event.parser_locals_hex ?? "", "hex");
+                    int(frame - 0x30, 0);
+                    int(frame - 0x20, 0);
+                    write(frame - 0x80, locals);
+                    int(frame + 0x478, event.saved_owner ?? 0);
+                } else if (recordedPrefixOwner) {
                     const locals = Buffer.from(event.parser_locals_hex ?? "", "hex");
                     // Missing owner bytes must not inherit the previous callback's value.
                     int(frame - 0x30, 0);
                     write(frame - 0x30, locals.subarray(0x50, 0x58));
                 }
-                if (recordedPrefixScratch) {
+                if (recordedPrefixScratch || invocation.system) {
                     memory.delete(frame + 0x190);
                     write(frame + 0x190, Buffer.from(event.scratch_prefix_hex ?? "", "hex"));
                 }
                 display(invocation, event.cursor, event.frame, event.threadId);
             } })),
             ...invocation.wrappers.map(w => ({ seq: w.seq, run() {
+                beforeWrapper?.(w);
                 const rsp = ptr(w.registers.rsp);
                 int(rsp.address, at(w.return_rva));
                 const context = Object.fromEntries(Object.entries(w.registers).map(([name, value]) => [name, ptr(value)]));
@@ -229,6 +279,7 @@ function harness(ocr = false) {
         if (!invocation.exit) return () => handler?.onLeave.call(state);
         if (invocation.exit_owner) textbox(invocation.exit_owner);
         else if (invocation.binding) int(number(invocation.binding.object), 0);
+        if (invocation.system) state.context.rbx = ptr(invocation.exit_object ?? invocation.exit_owner?.object ?? 0);
         int(command + 0x2452, invocation.exit_command_flag ?? 0xff, 1);
         handler?.onLeave.call(state);
     }
@@ -242,6 +293,15 @@ function harness(ocr = false) {
             callbacks.get(at(reset ? 0x48a2a0 : 0x489239)).call({ context: {
                 rbx: ptr(invocation.binding.object), rax: ptr(4), rdi: ptr(0),
             } });
+        },
+        systemWrite(kind, owner, operand, after = operand) {
+            const reset = kind === "reset";
+            const site = reset ? systemReset : systemClose;
+            const width = reset ? 8 : 4;
+            const context = reset ? { rbx: ptr(owner), rdi: ptr(operand) } : { rcx: ptr(owner), rax: ptr(operand) };
+            callbacks.get(at(site))?.call({ context, threadId: 1 });
+            int(number(owner) + 0xb0, Number(after), width);
+            callbacks.get(at(site + (reset ? 7 : 6)))?.call({ context, threadId: 1 });
         },
     };
 }
@@ -1513,5 +1573,369 @@ test('retained split, missing, capped, unfinished, alternate-owner and long-oper
         assert.deepEqual(h.result().runs, [], receipt);
         assert.equal(h.result().invisibleSpans, undefined, receipt);
         t.diagnostic(`${receipt}: ${h.result().error}`);
+    }
+});
+
+const systemPlan = { family: "system-color", entry: "exact-start" };
+
+function parserLocals(command, manager) {
+    const locals = Buffer.alloc(128);
+    locals.writeBigUInt64LE(BigInt(command), 0x50);
+    locals.writeBigUInt64LE(BigInt(manager), 0x60);
+    return locals.toString("hex");
+}
+
+function systemExample() {
+    const { record, pass } = example("\x0b", [0, 1]);
+    const manager = 0x400000;
+    const owner = { ...pass.binding, object: manager + 0x42870, manager, vtable: at(0x7f7e90) };
+    const locals = parserLocals(pass.command_owner, manager);
+    Object.assign(record, { system: true, preparation: { source: pass.source, manager, site_rva: systemPrepare } });
+    record.display.manager = manager;
+    Object.assign(pass, { system: true, entry_owner: owner, binding: owner, exit_owner: { ...owner } });
+    for (const dispatch of pass.dispatch) {
+        Object.assign(dispatch, { owner: { ...owner }, saved_owner: owner.object,
+            parser_locals_hex: locals, scratch_prefix_hex: "00" });
+    }
+    pass.wrappers.forEach(w => { w.seq *= 2; });
+    pass.draws = pass.draws.flatMap(d => [
+        { seq: d.seq * 2 - 1, registers: d.registers, native_callers: false, rejectOuter: true },
+        { ...d, seq: d.seq * 2, parser_locals_hex: locals },
+    ]);
+    return { record, pass };
+}
+
+function sampledPage(h, pageId = 1) {
+    return h.events.find(e => e.type === "page-runs" && e.pageId === pageId && e.error === null);
+}
+
+function requireSystemRuns(h) {
+    const dialogue = h.events.find(e => e.type === "dialogue");
+    assert.deepEqual(dialogue?.nativePlan, systemPlan);
+    const result = sampledPage(h);
+    assert.ok(result, h.result()?.error ?? "missing native result");
+    assert.deepEqual(result.presentation, systemPlan);
+    assert.deepEqual(result.invisibleSpans, []);
+    assert.equal(result.dismissalBound, true);
+    assert.equal(result.measuredAdvances, true);
+    return result;
+}
+
+test("system color permits a missing initial guarded owner and rejects conflicting display evidence", () => {
+    for (const display of ["missing", "matching", "wrong-owner", "wrong-manager", "late-cursor"]) {
+        const { record, pass } = systemExample();
+        const h = harness(true);
+        const conflicting = display === "wrong-owner" ? { ...pass.binding, object: pass.binding.object + 0x10000 } : pass.binding;
+        if (display === "wrong-manager") record.display.manager += 8;
+        const initial = ["matching", "wrong-owner"].includes(display) ? { ...pass, binding: conflicting } : null;
+        h.begin(record, initial, record.display.cursor + Number(display === "late-cursor"));
+        h.invoke(record, pass);
+        h.finish();
+        if (["missing", "matching"].includes(display)) {
+            const result = requireSystemRuns(h);
+            assert.equal(result.visits, 4, "include rejected visits in the budget");
+            assert.deepEqual(result.runs.map(run => run.advances), [[31, 34], [31]]);
+            assert.equal(h.events.filter(e => e.type === "page-lookup-bound").length, 1);
+        } else assert.equal(sampledPage(h), undefined, display);
+    }
+});
+
+test("system source gate excludes the wrong preparation, separator and extra body controls", () => {
+    for (const [label, bytes] of [
+        ["ordinary preparation", "\x0b字\x02"], ["wrong site", "\x0b字\x02"], ["separator", "\x03\x0b字\x02"],
+        ["retained prefix", "\x0b#0T字\x02"], ["inline flush", "\x0b字\x0b次\x02"],
+        ["trailing control", "\x0b字\x06\x02"], ["duplicate rows", "\x0b字\x01字\x02"],
+        ["blank row", "\x0b字\x01 \x02"], ["unterminated", "\x0b字"],
+    ]) {
+        const { record } = systemExample();
+        const h = harness();
+        record.prepared.hex = Buffer.from(bytes).toString("hex");
+        if (label === "ordinary preparation") {
+            record.system = false;
+            record.preparation.site_rva = 0x3e0408;
+        }
+        if (label === "wrong site") record.preparation.site_rva++;
+        if (label === "separator") {
+            record.preparation.source--;
+            record.sourceHead = Buffer.from("A");
+            record.display.cursor++;
+        }
+        h.begin(record, null);
+        h.finish();
+        const expected = preparedCapture(record).text;
+        const dialogue = h.events.find(e => e.type === "dialogue");
+        assert.equal(dialogue?.text, expected, label);
+        assert.notDeepEqual(dialogue?.nativePlan, systemPlan, label);
+        assert.equal(sampledPage(h), undefined, label);
+    }
+});
+
+test("system color after a terminal page uses the original source and nonzero exact offset", () => {
+    const { record, pass } = systemExample();
+    record.sourceHead = Buffer.from("前\x02");
+    record.preparation.source -= record.sourceHead.length;
+    pass.source = record.preparation.source;
+    pass.input_offset = record.sourceHead.length;
+    for (const owner of [pass.binding, pass.exit_owner, ...pass.dispatch.map(step => step.owner)]) {
+        owner.source = pass.source;
+        owner.input_offset = pass.input_offset;
+    }
+    const h = harness();
+    h.begin(record, null);
+    h.invoke(record, pass);
+    h.finish();
+    requireSystemRuns(h);
+});
+
+test("a later incomplete or stale system invocation withholds a prior candidate", () => {
+    for (const [label, mutate] of [
+        ["wrong mode", p => { p.mode = 2; }],
+        ["wrong entry object", p => { p.entry_owner = { ...p.entry_owner, object: p.entry_owner.object + 8 }; }],
+        ["wrong saved object", p => { p.dispatch[1].saved_owner += 8; }],
+        ["wrong command manager", p => { p.entry_owner = { ...p.entry_owner, manager: p.entry_owner.manager + 8 }; }],
+        ["wrong parser manager", p => { p.dispatch[0].parser_locals_hex = parserLocals(p.command_owner, p.binding.manager + 8); }],
+        ["wrong saved command owner", p => { p.dispatch[1].parser_locals_hex = parserLocals(p.command_owner + 8, p.binding.manager); }],
+        ["changed raw source with equal effective cursor", p => { p.source--; p.input_offset++; }],
+        ["changed external source", p => { p.dispatch[1].owner.external_source = p.source + 8; }],
+        ["wrong exit RBX", p => { p.exit_object = p.exit_owner.object + 8; }],
+        ["missing first dispatch", p => { p.dispatch.shift(); }],
+        ["missing body dispatch", p => { p.dispatch.pop(); }],
+        ["nonempty color scratch", p => { p.dispatch[0].scratch_prefix_hex = "41"; }],
+        ["unreadable body scratch", p => { delete p.dispatch[1].scratch_prefix_hex; }],
+        ["disabled body dispatch", p => { p.dispatch[1].command_flag = 1; }],
+        ["disabled draw", p => { p.draws[1].command_flag = 1; }],
+        ["disabled exit", p => { p.exit_command_flag = 1; }],
+        ["incomplete reveal", p => { p.wrappers.pop(); p.draws.splice(2); }],
+        ["missing qualified draw", p => { p.draws.pop(); }],
+        ["extra qualified draw", p => { p.draws.push({ ...p.draws[1], seq: 9 }); }],
+        ["mismatched wrapper", p => { p.wrappers[0].registers.r9++; }],
+        ["unterminated scratch", p => { p.draws[1].terminatedScratch = false; }],
+        ["unanchored body", p => { p.draws[1].route.saved_cursor--; }],
+        ["wrong glyph", p => { p.draws[1].glyphs[0].key++; }],
+        ["nonfinite metric", p => { p.draws[1].metrics.x_bits = 0x7f800000; }],
+        ["conflicting layout", p => { p.draws[1].metrics.x_bits++; }],
+        ["in-flight invocation", p => { p.exit = null; }],
+    ]) {
+        const { record, pass } = systemExample();
+        const h = harness();
+        h.begin(record, null);
+        h.invoke(record, pass);
+        const bad = structuredClone(pass);
+        mutate(bad);
+        const late = h.invoke(record, bad);
+        h.finish();
+        const count = h.events.length;
+        late?.();
+        assert.equal(h.events.length, count, label);
+        assert.equal(sampledPage(h), undefined, label);
+    }
+});
+
+test("system publication rechecks operands and withholds at the draw visit cutoff", () => {
+    for (const [label, interrupt] of [
+        ["command", (h, p) => h.int(p.command_owner + 0x2452, 1, 1)],
+        ["command manager", (h, p) => h.int(p.command_owner + 0x1ce8, p.binding.manager + 8)],
+        ["owner type", (h, p) => h.int(p.binding.object, at(0x814de8))],
+        ["external source", (h, p) => h.int(p.binding.object + 0x7b8, p.source + 8)],
+        ["prepared bytes", (h, p) => h.int(p.source, 0x0c, 1)],
+    ]) {
+        const { record, pass } = systemExample();
+        const h = harness();
+        h.begin(record, null);
+        h.invoke(record, pass);
+        interrupt(h, pass);
+        h.finish();
+        assert.equal(sampledPage(h), undefined, label);
+    }
+    for (const change of ["wrapper command", "cutoff"]) {
+        const { record, pass } = systemExample();
+        const h = harness();
+        h.begin(record, null);
+        if (change === "cutoff") h.noise(124);
+        h.invoke(record, pass, undefined, {
+            beforeWrapper: () => {
+                if (change === "wrapper command") h.int(pass.command_owner + 0x2452, 1, 1);
+            },
+        });
+        h.finish();
+        assert.equal(sampledPage(h), undefined, change);
+        if (change === "cutoff") assert.equal(h.result()?.visits, 128);
+    }
+});
+
+test("system close, modeled wide reset, binding loss and replacement retire pending work", () => {
+    for (const kind of ["close", "reset", "binding loss", "replacement"]) {
+        const { record, pass } = systemExample();
+        const h = harness(true);
+        h.begin(record, null);
+        const late = h.invoke(record, { ...pass, exit: null });
+        if (kind === "binding loss") {
+            h.int(pass.binding.object + 0x7b8, pass.source + 8);
+            for (const check of h.intervals.values()) check();
+        } else if (kind === "replacement") h.begin(record, null);
+        else {
+            h.dismiss(pass, kind === "reset"); // Ordinary stores cannot dismiss a system owner.
+            h.systemWrite(kind, pass.binding.object + 8, kind === "reset" ? 0 : 5);
+            h.systemWrite(kind, pass.binding.object, kind === "reset" ? 0x100000000 : 4, pass.binding.flags);
+            assert.equal(h.events.filter(e => e.type === "page-invalidated").length, 0, kind);
+            h.systemWrite(kind, pass.binding.object, kind === "reset" ? 0 : 5);
+        }
+        h.finish();
+        const count = h.events.length;
+        late();
+        assert.equal(h.events.length, count, kind);
+        const retired = h.events.filter(e => e.type === "page-invalidated" && e.pageId === 1);
+        assert.equal(retired.length, 1, kind);
+        if (kind === "close" || kind === "reset") assert.equal(retired[0].reason, `native-${kind}`);
+        assert.equal(sampledPage(h), undefined, kind);
+    }
+});
+
+test("a conflicting system exit owner revokes OCR binding while a missing draw retains it until close", () => {
+    for (const conflictingOwner of [true, false]) {
+        const { record, pass } = systemExample();
+        const h = harness(true);
+        h.begin(record, null);
+        h.invoke(record, pass);
+        assert.equal(h.events.filter(e => e.type === "page-lookup-bound").length, 1);
+        assert.equal(h.intervals.size, 1);
+        const later = structuredClone(pass);
+        if (conflictingOwner) later.exit_object = pass.binding.object + 8;
+        else later.draws.pop();
+        h.invoke(record, later);
+        const retirements = () => h.events.filter(e => e.type === "page-invalidated").map(e => e.reason);
+        assert.deepEqual(retirements(), conflictingOwner ? ["textbox-binding-changed"] : []);
+        h.finish();
+        assert.equal(sampledPage(h), undefined);
+        assert.equal(h.intervals.size, conflictingOwner ? 0 : 1);
+        if (!conflictingOwner) {
+            for (const poll of h.intervals.values()) poll();
+            assert.deepEqual(retirements(), []);
+            h.systemWrite("close", pass.binding.object, 5);
+            assert.deepEqual(retirements(), ["native-close"]);
+            assert.equal(h.intervals.size, 0);
+        }
+    }
+});
+
+const systemReceipt = process.env.SHIZURU_SYSTEM_RECEIPT;
+
+function liveSystemPass(inv) {
+    const owner = receipt => ({ ...receipt, vtable: at(receipt.vtable_rva), typed: true });
+    // The private record does not store parser thread IDs. Each retained pass
+    // is a synchronous, unnested callback sequence, modeled on one VM thread.
+    return { ...inv, system: true, thread_id: 1, entry_object: inv.entry_owner.object,
+        entry_owner: owner(inv.entry_owner), binding: owner(inv.binding), exit_owner: owner(inv.exit_owner),
+        dispatch: inv.dispatch.map(step => ({ ...step, owner: owner(step.owner) })) };
+}
+
+test("independent #37 passes and observed close through production hooks and the host", {
+    skip: !systemReceipt || !hostPython,
+}, t => {
+    const receipts = fs.readFileSync(systemReceipt, "utf8").trimEnd().split(/\r?\n/).map(line => JSON.parse(line));
+    const candidate = receipts.find(e => e.event === "candidate");
+    const record = { ...candidate.record, system: true };
+    const { pre } = receipts.find(e => e.event === "pre-write");
+    const retired = receipts.find(e => e.event === "retired");
+    assert.equal(record.display.saved_owner, "null");
+    assert.equal(pre.kind, "close");
+    assert.equal(pre.width, 4);
+    assert.equal(retired.after, pre.operand);
+    assert.deepEqual(retired.pre, pre);
+    assert.equal(retired.reason, "post-close");
+    assert.equal(retired.inflight, 0);
+    assert.equal(pre.owner.flags & 5, 1);
+    assert.equal(retired.owner.flags & 5, 5);
+    assert.ok(receipts.every(e => e.session_id === candidate.session_id && e.generation === candidate.generation &&
+        e.host_page_id === candidate.host_page_id && e.viewport.epoch === candidate.viewport.epoch));
+
+    let previousCells;
+    for (const seq of [466, 477]) {
+        const event = receipts.find(e => e.event === "pass" && e.inv.entry.seq === seq);
+        const { inv } = event;
+        assert.ok(candidate.seq < seq && seq < inv.exit.seq && inv.exit.seq < event.seq && event.seq < pre.seq);
+        assert.equal(inv.entry_owner.object, pre.owner.object);
+        assert.equal(inv.nested_under, null);
+        assert.deepEqual(inv.dispatch.map(step => step.offset), [0, 1]);
+        assert.deepEqual(inv.draws.map(d => d.native_callers), [false, true, false, true]);
+        assert.deepEqual([inv.dropped, inv.errors, inv.wrapper_visits, inv.draw_visits], [0, 0, 2, 4]);
+
+        const h = harness(false, record.display.captured_ns);
+        h.begin(record, null);
+        assert.equal(sampledPage(h), undefined);
+        h.invoke(record, liveSystemPass(inv));
+        h.finish();
+        const result = requireSystemRuns(h);
+        assert.equal(result.visits, 4);
+        assert.deepEqual(result.runs.map(run => run.advances.length), [10, 14]);
+        h.int(number(pre.owner.object) + 0xb0, Number(pre.old), 4);
+        h.systemWrite(pre.kind, pre.owner.object, Number(pre.operand), Number(retired.after));
+        const positions = hostPositions(h.events);
+        assert.deepEqual(positions.map(e => e.state), ["pending", "sampled", "invalidated"]);
+        const [pending, sampled, invalidated] = positions;
+        assert.equal(pending.captured_ns, record.display.captured_ns);
+        assert.ok(positions.every(e => e.text === record.capture_text), "captured text changed");
+        assert.ok((sampled.lookup_text ?? sampled.text) === record.capture_text, "lookup text changed");
+        assert.equal(sampled.lookup_indices, undefined);
+        assert.equal(sampled.position_source, "native-qualified");
+        assert.equal(sampled.dismissal_bound, true);
+        assert.deepEqual(sampled.cells.map(cell => cell.char_index), Array.from({ length: 25 }, (_, i) => i).filter(i => i !== 10));
+        assert.ok(sampled.cells.every(({ left, top, right, bottom }) =>
+            0 <= left && left < right && right <= 1920 && 0 <= top && top < bottom && bottom <= 1080));
+        assert.equal(invalidated.reason, "native-close");
+        assert.deepEqual(invalidated.cells, []);
+        if (previousCells) assert.deepEqual(sampled.cells, previousCells);
+        previousCells = sampled.cells;
+        t.diagnostic(`Pass ${seq} alone produced 24 identity cells from two guarded draws; the recorded close retired the page.`);
+    }
+    t.diagnostic("Modeled sparse memory, verified caller stack relationships, a failed immediate return for the observed null display guard, parser thread, " +
+        "wrapper-time state from last read, draw NUL, readable ranges, QPC, timer scheduling and publication-time persistence. " +
+        "The paired low-level visits retained only their rejected guard outcome. The original strict comparator is unchanged.");
+});
+
+test("#36 archived system exclusions and ordinary popup control through production hooks", { skip: !chapter2 }, t => {
+    for (const [page, seq] of [[22, 14969], [153, 104665], [161, 112098], [163], [336], [340]]) {
+        const [file, ...duplicates] = fs.readdirSync(chapter2).filter(name =>
+            name.includes(`-b9b6c976`) && name.endsWith(`-${String(page).padStart(6, "0")}-failure.json.gz`));
+        assert.ok(file && !duplicates.length, `p${page} receipt`);
+        const { native: record } = JSON.parse(gunzipSync(fs.readFileSync(path.join(chapter2, file))));
+        const h = harness(page === 22);
+        const pass = record.invocations.find(inv => inv.entry.seq === seq);
+        if (seq) assert.ok(pass, `p${page} pass ${seq}`);
+        if (page !== 22) {
+            record.system = true;
+            // Where the body/slot pass is absent, model a non-null agreeing
+            // manager so source exclusion cannot be caused by missing context.
+            record.preparation.manager = record.display.manager = 0x400000;
+            if (record.prepared.start) {
+                // Archived separator pages retain the displayed slice, not the
+                // preceding page. Fill the preceding bytes with invented text.
+                record.sourceHead = Buffer.alloc(record.prepared.start, "A");
+            }
+            if (pass) {
+                const guarded = pass.draws.find(d => d.native_callers);
+                const manager = Number(Buffer.from(guarded.parser_locals_hex, "hex").readBigUInt64LE(0x60));
+                assert.equal(number(pass.binding.object) - manager, 0x42870);
+                assert.equal(pass.binding.typed, false);
+                record.preparation.manager = record.display.manager = manager;
+            }
+        }
+        h.begin(record, page === 22 ? pass : null);
+        if (pass) h.invoke(record, page === 22 ? pass : { ...pass, system: true, entry_object: 0 });
+        h.finish();
+        const capture = h.events.find(e => e.type === "dialogue");
+        assert.ok(capture?.text === record.capture_text, `p${page} capture`);
+        if (page === 22) {
+            assert.notDeepEqual(capture.nativePlan, systemPlan);
+            assert.equal(h.events.filter(e => e.type === "page-lookup-bound").length, 1);
+            assert.equal(sampledPage(h), undefined, "retained size directive stays outside native geometry");
+            h.dismiss(pass);
+            assert.equal(h.events.at(-1).reason, "native-close");
+        } else {
+            if (page === 153) assert.deepEqual(capture.nativePlan, systemPlan, "body shape can be admitted pending owner proof");
+            else assert.notDeepEqual(capture.nativePlan, systemPlan, `p${page} unexpectedly admitted as system color`);
+            assert.equal(sampledPage(h), undefined, `p${page} unexpectedly published geometry`);
+        }
+        t.diagnostic(`p${page} ${page === 22 ? "retained popup binding and close" : "withheld system geometry"}`);
     }
 });

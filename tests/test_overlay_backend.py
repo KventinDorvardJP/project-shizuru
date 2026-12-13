@@ -228,6 +228,42 @@ class OverlayBackendTests(unittest.TestCase):
         self.assertNotIn("lookup_text", shadow)
         self.assertNotIn("𠮷", terminal.getvalue())
 
+    def test_system_color_measured_body_preserves_capture_indices_and_rejects_late_results(self):
+        protocol = io.StringIO()
+        text = "𠮷文\n次"
+        runs = [{"text": "𠮷文", "x": 10, "y": 500, "height": 30, "advances": [20, 30]},
+                {"text": "次", "x": 10, "y": 540, "height": 30, "advances": [25]}]
+
+        def capture(frida, adapter, *, source, overlay, stop):
+            with overlay(123, None) as diagnostics:
+                for page, reason in ((1, "native-close"), (2, "native-reset")):
+                    diagnostics.handle({"type": "dialogue", "game": adapter.GAME_ID,
+                                        "text": text, "pageId": page,
+                                        "nativePlan": {"family": "system-color", "entry": "exact-start"}})
+                    result = {"type": "page-runs", "pageId": page, "measuredAdvances": True,
+                              "dismissalBound": True, "invisibleSpans": [],
+                              "presentation": {"family": "system-color", "entry": "exact-start"},
+                              "runs": runs}
+                    diagnostics.handle(result)
+                    diagnostics.clear(reason)
+                    diagnostics.handle(result)
+
+        with (patch.object(overlay_backend.sys, "stdout", protocol),
+              patch.object(overlay_backend.sys, "stderr", io.StringIO()),
+              patch.object(overlay_backend, "Thread"),
+              patch.object(overlay_backend, "run_capture", side_effect=capture)):
+            overlay_backend.run_overlay_backend(Mock(), lookup=True)
+
+        active = [row for row in map(json.loads, protocol.getvalue().splitlines())
+                  if row["type"] == "active-page"]
+        self.assertEqual([row["state"] for row in active],
+                         ["pending", "sampled", "invalidated"] * 2)
+        for row in (active[1], active[4]):
+            self.assertEqual(row["lookup_text"], text)
+            self.assertNotIn("lookup_indices", row)
+            self.assertEqual(row["presentation"], {"family": "system-color", "entry": "exact-start"})
+            self.assertEqual([cell["char_index"] for cell in row["cells"]], [0, 1, 3])
+
     def test_eof_requests_managed_cleanup(self):
         protocol = io.StringIO()
         thread = Mock()

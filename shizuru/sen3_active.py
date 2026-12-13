@@ -12,6 +12,13 @@ from .capture import status
 from .sen3_positioning import map_page, map_ruby_page, map_trailing_empty_page
 
 
+SYSTEM_COLOR = {"family": "system-color", "entry": "exact-start"}
+
+
+def native_cells_in_bounds(cells):
+    return all(0 <= cell.left < cell.right <= 1920 and 0 <= cell.top < cell.bottom <= 1080 for cell in cells)
+
+
 def positioning_source(*, shadow=False, specimens=False, ocr=False, mouse_lookup=None):
     names = ("sen3_sample.js", "sen3_active.js")
     if shadow:
@@ -82,6 +89,7 @@ class ActivePageDiagnostics:
         self.projection = None
         self.script_identity = None
         self.composition_plan = None
+        self.system_plan = False
 
     def for_specimen_drain(self):
         diagnostics = copy(self)
@@ -109,8 +117,7 @@ class ActivePageDiagnostics:
             detail.update(lookup_text=text, lookup_indices=indices)
         if self.ocr is not None:
             native_eligible = (state == "sampled" and detail.get("dismissal_bound") is True and cells and
-                               all(0 <= cell.left < cell.right <= 1920 and 0 <= cell.top < cell.bottom <= 1080
-                                   for cell in cells))
+                               native_cells_in_bounds(cells))
             if not native_eligible and (self.ocr.native == "qualified" or self.ocr.should_preserve_position()):
                 if self.ocr.native != "qualified":
                     self.ocr.native = "failed"
@@ -152,6 +159,7 @@ class ActivePageDiagnostics:
         if self.page_id is not None:
             self.script_identity = None
             self.composition_plan = None
+            self.system_plan = False
             if self.ocr is not None:
                 self.ocr.retire(retired_ns or perf_counter_ns())
             self.publish_shadow({"outcome": "interrupted", "reason": reason or "occurrence-retired"})
@@ -187,7 +195,10 @@ class ActivePageDiagnostics:
                 identity = {key: payload[key] for key in ("script_identity", "script_identity_status") if key in payload}
                 plan, voice = payload.get("nativePlan"), payload.get("voiceEntry")
                 admission = {}
-                if (isinstance(plan, dict) and plan.get("family") == "prefix-composition"
+                self.system_plan = plan == SYSTEM_COLOR and voice is None
+                if self.system_plan:
+                    admission = {"native_admission": "system-color", "presentation": plan}
+                elif (isinstance(plan, dict) and plan.get("family") == "prefix-composition"
                         and composition_capture_prefix(plan, voice) is not None):
                     self.composition_plan = (plan["entry"], voice, plan["prefix"])
                     admission = {"native_admission": "prefix-composition", "presentation": plan}
@@ -228,7 +239,12 @@ class ActivePageDiagnostics:
             presentation = payload.get("presentation")
             measured_prefix = False
             retained = None
-            if isinstance(presentation, dict):
+            if self.system_plan or (isinstance(presentation, dict) and presentation.get("family") == "system-color"):
+                measured_prefix = True
+                if self.system_plan and presentation == SYSTEM_COLOR and voice_entry is None:
+                    metadata["presentation"] = presentation
+                    retained = ""  # The binary command contributes no captured scalars.
+            elif isinstance(presentation, dict):
                 family, entry = presentation.get("family"), presentation.get("entry")
                 value = presentation.get("value")
                 measured_prefix = family in ("P", "prefix-composition")
@@ -266,11 +282,13 @@ class ActivePageDiagnostics:
                     if measured_prefix or "invisibleSpans" in payload:
                         if retained is None or not measured_advances or segmented_ruby or trailing_empty_line:
                             raise ValueError("invalid measured prefix projection")
-                        if metadata["presentation"]["family"] == "prefix-composition" and (
+                        if metadata["presentation"]["family"] in ("prefix-composition", "system-color") and (
                                 "\\" in self.text or any("role" in run or "charIndex" in run for run in runs)):
-                            raise ValueError("invalid composition body")
+                            raise ValueError("invalid measured prefix body")
                         cells, projection = map_measured_projection(
                             self.text, runs, retained, payload.get("invisibleSpans"))
+                        if self.system_plan and not native_cells_in_bounds(cells):
+                            raise ValueError("system message outside native viewport")
                         metadata.update(projection)
                         if metadata["presentation"]["family"] == "prefix-composition":
                             metadata["presentation"]["capture_prefix"] = len(retained)
