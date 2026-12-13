@@ -206,7 +206,10 @@ function samplePageWindow(image, sites, sample, bind, bindMeasured, currentMeasu
     let stop;
     function currentCommand(frame) {
         // The system binding includes the saved command owner and manager.
-        if (sample.page.system) return currentMeasured(sample, frame) && commandEnabled(frame);
+        if (sample.page.system) {
+            if (!currentMeasured(sample, frame)) frame.bound = false;
+            return frame.bound && commandEnabled(frame);
+        }
         return commandEnabled(frame, true) && currentMeasured(sample, frame);
     }
     function cleanup() {
@@ -406,17 +409,22 @@ function samplePageWindow(image, sites, sample, bind, bindMeasured, currentMeasu
                 frame.matches = sample.geometry && (sample.page.preparedEntry
                     ? frame.bound
                     : context.rsi.equals(sample.page.start) && (frame.bound || !sample.textbox));
-            } else if (flushSites && frame.matches && frame.prefixStep < measuredBody.dispatchOffsets.length) {
+            } else if (flushSites && frame.prefixStep < measuredBody.dispatchOffsets.length) {
+                const systemBind = sample.page.system && sample.textbox && frame.qualified;
+                if (!frame.matches && !systemBind) return;
                 // Observe only the first dispatch after each admitted command.
                 // Later glyph dispatches use the existing wrapper/draw checks.
                 const next = sample.page.preparedEntry.cursor.add(measuredBody.dispatchOffsets[frame.prefixStep]);
-                if (!context.rsi.equals(next) || !currentCommand(frame) ||
+                const exact = context.rsi.equals(next);
+                // A bad scratch buffer or unexpected cursor invalidates geometry
+                // but cannot hide a conflicting saved system owner or manager.
+                const enabled = (systemBind || exact) && currentCommand(frame);
+                if (!frame.matches || !exact || !enabled ||
                     (emptyPrefixScratch && !emptyBodyScratch(frame))) {
-                    frame.error = `unqualified ${family} prefix dispatch`;
+                    frame.error ??= `unqualified ${family} prefix dispatch`;
                     frame.matches = false;
-                    return;
                 }
-                frame.prefixStep++;
+                if (systemBind || frame.matches) frame.prefixStep++;
             }
         });
         return stop;
