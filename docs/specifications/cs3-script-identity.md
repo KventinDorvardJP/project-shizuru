@@ -17,6 +17,8 @@ Python's CS3 active-page diagnostics key each occurrence by `session_id` and `pa
 
 A continuation gets a fresh page ID and span. A fresh preparation can reuse the PC, textbox, bytes or printed text. None of those fields serves as the occurrence key. Replacement, the matching textbox's observed native close/reset and detachment retire the old identity. As with positioning results, the host rejects updates for an older or retired page ID. For a future indexed lookup, recheck the current page key before using a result and require the expected resource digests and exact PC and span from the index.
 
+A [first-page ChrTalk walk](cs3-positioning-contract.md#ordinary-continuation-timing) can reach the first ordinary E/M/B continuation before display. While the adapter defers those cursor visits, the first occurrence remains current for binding retries, English and lookup. The continuation acquires its own ID on subsequent admission and must independently qualify its page span. Timing detection works without a script identity. The resource, PC, digest and page checks below still apply to both pages.
+
 ## Qualification
 
 1. At the existing `ChrTalk` and generic `Talk` preparation sites (`0x3e0408`, `0x3d96e1`), bind VM base and PC to the opcode, original text operand, typed textbox source and native walker's end pointer. Require the decoder to reach the same record end. The VM script owner must name this same base in its current and successful-load pointer fields (`+0x6b8`, `+0x6c0`). [VM and loader research](../investigations/cs3-script-identity/README.md#from-resource-loading-to-display)

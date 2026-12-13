@@ -79,7 +79,7 @@ Press Ctrl+C to detach. Run the same command again to reattach to the running ga
 
 CS3 capture can attach a verified Japanese script file, instruction offset and page byte span to a displayed occurrence. Use `--native-positioning` to inspect this optional metadata. [CS3 execution identity contract](docs/specifications/cs3-script-identity.md)
 
-Text capture omits the verified leading `#E[I]` expression, line-leading `#4S` size command and inline `#18W` and `#1000W` waits. Japanese literals such as `㈱` and authored line breaks are preserved. Pages cleaned by these rules remain outside qualified presentation geometry. [Exact rules and fixture coverage](docs/investigations/cs3-control-family-coverage.md#verified-text-projection-checkpoint-c3)
+Text capture omits the verified leading `#E[I]` expression, line-leading `#4S` size command and inline `#18W` and `#1000W` waits. Japanese literals such as `㈱` and authored line breaks are preserved. Of these cleanups, only a single leading `#4S` in an [admitted popup composition](docs/investigations/cs3-native-recovery/README.md) can qualify for measured lookup. A size token after K stays in capture. The overlay skips retained command characters and reports positions in the captured text. [Capture rules](docs/investigations/cs3-control-family-coverage.md#verified-text-projection-checkpoint-c3)
 
 Run the host tests with the project Python and the decoder fixtures with Node.js:
 
@@ -291,7 +291,7 @@ The native and OCR paths share the border and index renderer. Only currently acc
 
 Add `--test-target p-prefix` with `--full-client --indices --yomitan` and the default borders and status enabled to flag a current native P page ready for lookup. The banner shows the form and page number before Shift. While Shift is held, the status panel retains the form, source and session/page details. The cue identifies a candidate for the interaction check.
 
-For the #35 prefix compositions, use the prepared local index and run this command from the repository root.
+For the #35 and #41 prefix compositions, use the prepared local index and run this command from the repository root.
 
 ```powershell
 npm.cmd --prefix overlay start -- --full-client --indices --yomitan --mouse-lookup --hybrid-ocr --official-english --official-index .local/i20-index.json.gz --test-target prefix-composition --log

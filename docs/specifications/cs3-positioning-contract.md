@@ -26,6 +26,23 @@ A later relevant failed pass or a relevant invocation still in flight at cutoff 
 
 Supported physical clients are framed 1280 × 720 and 1920 × 1080 inside one monitor, plus an unframed 1920 × 1080 client exactly covering a monitor in CS3's native borderless mode. `fullscreen-window` describes measured geometry. The game setting and live desktop presentation establish whether the mode is borderless. An HWND, size and style alone cannot establish a swap chain's mode. The monitor, physical size, DPI, foreground state, HWND and framed/fullscreen classification participate in viewport retirement.
 
+### Exact-start popup additions
+
+[#41](../investigations/cs3-native-recovery/README.md) adds twelve spellings to the #35 composition plan. Only these voice combinations qualify.
+
+| Entry at the first byte | Ordered commands |
+| --- | --- |
+| Unvoiced | `#0T`, `#T`, `#0T#2C`, `#4K#4S`, `#4S#T`, `#2K#F` |
+| Qualified voice | `#T`, `#T#3C`, `#3C#1P`, `#4K#F`, `#4S`, `#4S#0T` |
+
+A single leading size removal may enter this policy. Capture removes that `#4S` before numeric command cleanup. Thus `#4K#4S` retains three captured scalars, `#4S#T` retains two and voiced `#4S` retains none. The measured source offset includes all commands and any voice bytes. The first visible scalar keeps its captured index. Lookup omits the retained prefix. A failed preparation snapshot cannot fall back to literal command geometry. The host requires matching plan metadata even at zero retained length, complete captured-body correspondence and in-bounds cells. The original typed popup, single-invocation prefix and draw checks apply to all twelve forms.
+
+### Ordinary continuation timing
+
+At the qualified ChrTalk preparation and display sites (`3e0408`, `301e76`), the first two decoded pages can share a layout walk. Only consider the first adjacent `02 03` pair with the predecessor at the original source and the second page under the existing E/M/B separator policy without a measured-body plan. Require the typed popup, same external source, saved bytes through the second `02` and an already emitted predecessor.
+
+Skip continuation cursors while a mode-3 frame has that source, a zero input offset (including a null offset pointer) and the traversal byte set. This keeps the predecessor current and leaves all five sampling windows available for the continuation. An unknown frame alone cannot initiate deferral. On resumption check the pair bytes, type, ownership and source again. Conflicting guarded ownership, loss of observed activity, close, reset or replacement prevents stale resumption. A genuine later entry still needs its own normal capture, binding, identity and renderer evidence. OCR remains independently eligible. No display timer or extra sampling allowance applies.
+
 ### System messages with leading color
 
 On Japanese Steam build 16668702, only system preparation at RVA `3d96e1` can supply the `system-color` plan. Display must start at the leading binary `0b` of the decoded page. A later page in the same buffer can start immediately after `02`. Separator entry, additional controls, printable commands, blank or repeated rows and missing final `02` are excluded. Each ordinary row is at most 96 UTF-8 bytes. The complete body must reproduce capture, with `01` as newline. The color byte contributes no captured scalar. Mouse and keyboard use captured indices directly, skipping newline cells.
