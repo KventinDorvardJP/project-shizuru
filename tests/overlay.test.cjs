@@ -161,6 +161,43 @@ test('composition cue requires current qualified native lookup, including identi
   assert.equal(lookup.selection(), null);
 });
 
+test('new popup projection selects first and later cells, preserves English and retires stale results', () => {
+  const { LookupState } = require('../overlay/lookup-state.cjs');
+  for (const [prefix, capturePrefix, voice] of [['#4K#4S', 3, undefined], ['#4S', 0, 'exact-start']]) {
+    const state = started({ testTarget: 'prefix-composition', indices: true, lookup: true, subtitlePosition: 'top' });
+    const presentation = { family: 'prefix-composition', entry: 'exact-start', prefix, capture_prefix: capturePrefix };
+    const target = { state: 'sampled', dismissal_bound: true, position_source: 'native-qualified', presentation,
+      voice_entry: voice, lookup_text: '𠮷\n次', lookup_indices: capturePrefix ? [3, 4, 5] : undefined,
+      cells: [capturePrefix, capturePrefix + 2].map(char_index => ({ ...cell, char_index })) };
+    event(state, 1, { state: 'pending', received_ns: '101' });
+    official(state, 1);
+    event(state, 1, { ...target, position_source: 'ocr', viewport_epoch: 3, position_revision: 1 });
+    const subtitle = state.scene().subtitleKey;
+    assert.ok(subtitle);
+    event(state, 1, { ...target, position_revision: 2 });
+    assert.ok(state.scene().target);
+    assert.equal(state.scene().subtitleKey, subtitle);
+    const lookup = new LookupState();
+    lookup.setPage(state.lookupPage());
+    lookup.input({ lookupInput: lookup.gate, shift: true, keys: [] });
+    assert.equal(lookup.selection().box.index, capturePrefix);
+    lookup.input({ lookupInput: lookup.gate, shift: true, keys: ['right'] });
+    assert.equal(lookup.selection().box.index, capturePrefix + 2);
+    assert.equal(lookup.selection().box.lookupIndex, capturePrefix ? 2 : undefined);
+    event(state, 1, { ...target, position_source: 'ocr', viewport_epoch: 3, position_revision: 3 });
+    assert.ok(state.scene().target);
+    event(state, 2, { state: 'pending', received_ns: '102' });
+    event(state, 1, { ...target, position_revision: 4 });
+    assert.equal(state.scene().target, null);
+    event(state, 2, { ...target, position_revision: 1 });
+    assert.ok(state.scene().target);
+    state.viewport({ ...layout, epoch: 4, State: 'background', epoch_ns: '103' });
+    assert.equal(state.scene(), null);
+    lookup.setPage(state.lookupPage());
+    assert.equal(lookup.selection(), null);
+  }
+});
+
 test('official subtitles are opt-in with an optional index and top or bottom placement', () => {
   assert.equal(parseOptions(['--full-client'])['official-english'], undefined);
   const options = parseOptions(['--full-client', '--official-english', '--official-index', 'my index',

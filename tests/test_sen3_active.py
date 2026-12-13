@@ -31,6 +31,61 @@ def reports(stream):
 
 
 class ActivePageTests(unittest.TestCase):
+    def test_popup_plan_cannot_be_bypassed_by_missing_or_invalid_result_metadata(self):
+        form = {"family": "prefix-composition", "entry": "exact-start", "prefix": "#4S"}
+        valid = {**sample(1), "presentation": form, "voiceEntry": "exact-start",
+                 "dismissalBound": True, "measuredAdvances": True, "invisibleSpans": []}
+        for bad in (
+            {key: value for key, value in valid.items() if key not in ("presentation", "invisibleSpans")},
+            {**{key: value for key, value in valid.items() if key != "invisibleSpans"},
+             "presentation": {"family": "K", "entry": "exact-start", "value": "4"}},
+            {**valid, "runs": sample(1, x=1910)["runs"]},
+        ):
+            with self.subTest(bad=bad):
+                updates = []
+                active = ActivePageDiagnostics(emit=updates.append)
+                active.handle({**dialogue(1), "nativePlan": form, "voiceEntry": "exact-start"})
+                active.handle(bad)
+                self.assertEqual((updates[-1]["state"], updates[-1]["cells"]), ("unavailable", []))
+                active.handle(valid)
+                self.assertEqual(updates[-1]["state"], "sampled")
+
+        updates = []
+        active = ActivePageDiagnostics(emit=updates.append)
+        active.handle({**dialogue(1), "nativePlan": {**form, "prefix": "#5S"}, "voiceEntry": "exact-start"})
+        active.handle({key: value for key, value in valid.items() if key not in ("presentation", "invisibleSpans")})
+        self.assertEqual((updates[-1]["state"], updates[-1]["cells"]), ("unavailable", []))
+
+    def test_selected_popup_compositions_project_capture_indices(self):
+        cases = [
+            ("#0T", None, "#0T"), ("#T", None, "#T"),
+            ("#0T#2C", None, "#0T#2C"), ("#4K#4S", None, "#4S"),
+            ("#4S#T", None, "#T"), ("#2K#F", None, "#F"),
+            ("#4S#0T", "exact-start", "#0T"), ("#T", "exact-start", "#T"),
+            ("#T#3C", "exact-start", "#T#3C"), ("#3C#1P", "exact-start", "#3C#1P"),
+            ("#4K#F", "exact-start", "#F"), ("#4S", "exact-start", ""),
+        ]
+        for prefix, voice, retained in cases:
+            with self.subTest(prefix=prefix, voice=voice):
+                updates = []
+                active = ActivePageDiagnostics(emit=updates.append)
+                form = {"family": "prefix-composition", "entry": "exact-start", "prefix": prefix}
+                active.handle({**dialogue(1), "text": retained + TEXT, "nativePlan": form, "voiceEntry": voice})
+                result = {**sample(1), "presentation": form, "voiceEntry": voice,
+                          "dismissalBound": True, "measuredAdvances": True,
+                          "invisibleSpans": [[0, len(retained)]] if retained else []}
+                active.handle(result)
+                position = updates[-1]
+                self.assertEqual((position["state"], position["text"], position["lookup_text"]),
+                                 ("sampled", retained + TEXT, TEXT))
+                self.assertEqual([c["char_index"] for c in position["cells"]],
+                                 [len(retained) + i for i in (0, 1, 3)])
+                self.assertEqual(position.get("lookup_indices"),
+                                 list(range(len(retained), len(retained) + len(TEXT))) if retained else None)
+                active.handle({"type": "page-invalidated", "pageId": 1, "reason": "native-close"})
+                active.handle(result)
+                self.assertEqual(updates[-1]["state"], "invalidated")
+
     def test_measured_prefix_runs_publish_native_capture_indices_and_retire_on_replacement(self):
         cases = [
             ({"family": "K", "entry": "exact-start", "value": value}, voiced)

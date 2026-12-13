@@ -53,8 +53,9 @@ def composition_capture_prefix(presentation, voice_entry):
     key = f"{entry}:{'voiced' if voice_entry else 'unvoiced'}"
     if prefix not in sen3.PREFIX_COMPOSITIONS[key]:
         return None
-    # The allowlist contains only ASCII commands. Mirror capture cleanup for
-    # those spellings, including the one exposed leading motion command.
+    # Capture removes a leading size before numeric cleanup, so #4K#4S
+    # retains #4S. An exposed leading motion command disappears afterwards.
+    prefix = prefix.removeprefix("#4S")
     return re.sub(r"#(?:E\[[0-9]+\]|[EMB]_[0-9]+|[0-9]*[KU])", "", prefix).removeprefix("#M_A")
 
 
@@ -198,12 +199,13 @@ class ActivePageDiagnostics:
                 self.system_plan = plan == SYSTEM_COLOR and voice is None
                 if self.system_plan:
                     admission = {"native_admission": "system-color", "presentation": plan}
-                elif (isinstance(plan, dict) and plan.get("family") == "prefix-composition"
-                        and composition_capture_prefix(plan, voice) is not None):
-                    self.composition_plan = (plan["entry"], voice, plan["prefix"])
-                    admission = {"native_admission": "prefix-composition", "presentation": plan}
-                    if voice is not None:
-                        admission["voice_entry"] = voice
+                elif isinstance(plan, dict) and plan.get("family") == "prefix-composition":
+                    # Even a malformed declaration must not fall back to ordinary rows.
+                    self.composition_plan = (plan.get("entry"), voice, plan.get("prefix"))
+                    if composition_capture_prefix(plan, voice) is not None:
+                        admission = {"native_admission": "prefix-composition", "presentation": plan}
+                        if voice is not None:
+                            admission["voice_entry"] = voice
                 self.publish("pending", **timing, **identity, **admission)
             return
         if page_id != self.page_id:
@@ -237,30 +239,32 @@ class ActivePageDiagnostics:
             if voice_entry in ("exact-start", "separator"):
                 metadata["voice_entry"] = voice_entry
             presentation = payload.get("presentation")
+            family = presentation.get("family") if isinstance(presentation, dict) else None
             measured_prefix = False
             retained = None
-            if self.system_plan or (isinstance(presentation, dict) and presentation.get("family") == "system-color"):
+            if self.system_plan or family == "system-color":
                 measured_prefix = True
                 if self.system_plan and presentation == SYSTEM_COLOR and voice_entry is None:
                     metadata["presentation"] = presentation
                     retained = ""  # The binary command contributes no captured scalars.
+            elif self.composition_plan is not None or family == "prefix-composition":
+                measured_prefix = True
+                if family == "prefix-composition" and self.composition_plan == (
+                        presentation.get("entry"), voice_entry, presentation.get("prefix")):
+                    retained = composition_capture_prefix(presentation, voice_entry)
+                    if retained is not None:
+                        metadata["presentation"] = {key: presentation[key] for key in ("family", "entry", "prefix")}
             elif isinstance(presentation, dict):
-                family, entry = presentation.get("family"), presentation.get("entry")
+                entry = presentation.get("entry")
                 value = presentation.get("value")
-                measured_prefix = family in ("P", "prefix-composition")
                 if family == "P":
+                    measured_prefix = True
                     values = ("1", "2") if voice_entry is None else ("1", "2", "4", "7")
                     if entry == "exact-start" and voice_entry in (None, "exact-start") and value in values:
                         metadata["presentation"] = {"family": family, "entry": entry, "value": value}
                         prefix = re.match(r"^#([1247])P(?![A-Za-z0-9_])", self.text)
                         if prefix and prefix[1] == value:
                             retained = prefix[0]
-                elif family == "prefix-composition":
-                    retained = composition_capture_prefix(presentation, voice_entry)
-                    if retained is not None:
-                        metadata["presentation"] = {"family": family, "entry": entry, "prefix": presentation["prefix"]}
-                        if self.composition_plan != (entry, voice_entry, presentation["prefix"]):
-                            retained = None
                 elif family in ("E/M/B", "E[]", "K") and entry in ("exact-start", "separator"):
                     metadata["presentation"] = {"family": family, "entry": entry}
                     if family == "K" and entry == "exact-start" and value in ("", "1", "2", "4"):
@@ -287,8 +291,9 @@ class ActivePageDiagnostics:
                             raise ValueError("invalid measured prefix body")
                         cells, projection = map_measured_projection(
                             self.text, runs, retained, payload.get("invisibleSpans"))
-                        if self.system_plan and not native_cells_in_bounds(cells):
-                            raise ValueError("system message outside native viewport")
+                        if (self.system_plan or self.composition_plan is not None) and not native_cells_in_bounds(cells):
+                            kind = "system message" if self.system_plan else "prefix composition"
+                            raise ValueError(f"{kind} outside native viewport")
                         metadata.update(projection)
                         if metadata["presentation"]["family"] == "prefix-composition":
                             metadata["presentation"]["capture_prefix"] = len(retained)

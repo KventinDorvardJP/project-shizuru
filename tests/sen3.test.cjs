@@ -705,7 +705,7 @@ test("unsupported voice layouts keep text capture and fail geometry qualificatio
         [[0x11, 1, 0, 0, 1], "文", [2]], [voice(), voice(1), "文", [2]],
         ["文", voice(), [2]], [voice(), "#k文", [2]], [voice(), "#3K文", [2]],
         [voice(), "#E_0#M_0#B_0文", [2]], [voice(), "文#4R読み#", [2]],
-        [voice(), "文#18W", [2]], [voice(), "#4S文", [2]], [voice(), "#1U文", [2]],
+        [voice(), "文#18W", [2]], [voice(), "#4S#4S文", [2]], [voice(), "#1U文", [2]],
         [voice(), "#未知 文", [2]], [voice(), [0x0b], "文", [2]],
         [voice(), [0x0e, 0, 3], "文", [2]], [voice(), "文", [3]], [voice(), "文"],
         [voice(), "文\\n次", [2]],
@@ -904,10 +904,43 @@ test("presentation rules reject unqualified values, placements, compositions and
         "#3K_name文#4S#18W_name#E[I]");
 });
 
+test("only the measured size spellings admit leading #4S cleanup, including after voice", () => {
+    const key = voice(0x72, 0x7d);
+    const [page] = decodePages(pointer([key, "#4S㈱の文字", [2, 0]]));
+    assert.equal(page.text, "㈱の文字");
+    assert.equal(page.ordinary, false);
+    assert.equal(page.preparedEntry.voiceEntry, "exact-start");
+    assert.deepEqual(page.preparedEntry.measuredBody, {
+        start: 8, capturePrefix: 0, dispatchOffsets: [5, 8], displayOffset: 0, emptyPrefixScratch: true,
+    });
+    for (const parts of [
+        ["#4S文"], ["#4S#0T文"], [key, "#4S#T文"], [key, "#4K#4S文"],
+        [[3], "#4S#T文"], [[3], key, "#4S文"], [key, "#4S#0T文#18W次"],
+        [key, "#4S文", [1], "#4S次"], [key, "#4S", [0x0b], "文"], [key, "#4S[1]文"],
+        [key, "#4S#0T文", [1], "文"], [key, "#4S#0T文", [1], " "],
+        [voice(0, 0), "#4S文"], [[0x11, 1, 0, 1, 0], "#4S#0T文"], [key, key, "#4S文"],
+        [key, "#4S文", [3]], [key, "#4S文", [0]],
+    ]) {
+        assert.equal(decodePages(pointer([...parts, [2, 0]]))[0].preparedEntry, undefined, JSON.stringify(parts));
+    }
+});
+
+test("a failed composition snapshot cannot admit a literal command as ordinary text", () => {
+    for (const prefix of ["#T", "#0T", "#0T#2C"]) {
+        for (const options of [{ snapshotReadable: false }, { mutateSnapshot: bytes => { bytes[1] ^= 1; } }]) {
+            const [page] = decodePages(pointer([prefix + "文", [2, 0]], options));
+            assert.equal(page.text, prefix + "文");
+            assert.equal(page.ordinary, false);
+            assert.equal(page.preparedEntry, undefined);
+            assert.match(page.geometryDetail, /prepared page entry/);
+        }
+    }
+});
+
 test("capture-only commands project verified dialogue without qualifying geometry or changing source bytes", () => {
     for (const [source, expected] of [
         [["#E[I]#M_0#B_0……クク、今日も", [1], "次の行"], "……クク、今日も\n次の行"],
-        [[voice(0x72, 0x7d), "#4S㈱の文字"], "㈱の文字"],
+        [["#4S㈱の文字"], "㈱の文字"],
         [[voice(0x72, 0x7d), "上等だ…#18W…#1000W", [1], "#4Sかかって来いや小娘ども！"],
             "上等だ……\nかかって来いや小娘ども！"],
         [["#4S𠮷㈱", [1], "#4S日本語#18W。"], "𠮷㈱\n日本語。"],

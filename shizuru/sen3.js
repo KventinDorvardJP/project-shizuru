@@ -117,7 +117,8 @@ function prefixCompositionPolicy(text, capture, boundary, entry, voiced) {
     const body = text.slice(prefix.length);
     const rows = body.split("\n");
     if (body.includes("\\") || rows.some(row => !row.trim()) || new Set(rows).size !== rows.length) return null;
-    const retained = cleanDialogue(prefix).replace(MA_PREFIX, "$1");
+    // Capture drops #4S only at line start, before numeric K cleanup.
+    const retained = cleanDialogue(prefix.replace(/^#4S/, "")).replace(MA_PREFIX, "$1");
     if (retained + body !== capture) return null;
 
     const displayOffset = Number(entry === "separator");
@@ -255,7 +256,8 @@ function decodePages(address, shadow = false, trace = null) {
                     page.shadowEntries = null;
                 }
             }
-            const voiced = !captureOnly && sourceControl === "leading-voice";
+            const voiceControl = sourceControl === "leading-voice";
+            const voiced = !captureOnly && voiceControl;
             const tokens = (ordinary || voiced) && text.startsWith("#") ? leadingPresentation(text) : [];
             const sourceBody = text.slice(tokens.at(-1)?.end ?? 0);
             const ruby = ordinary && tokens.length && boundary === 0x02
@@ -273,12 +275,20 @@ function decodePages(address, shadow = false, trace = null) {
                         (!policy.expression || new Set(rows).size === rows.length)) presentation = policy;
                 }
             }
-            if (!presentation && !ruby && (ordinary || voiced)) {
-                presentation = prefixCompositionPolicy(text, body, boundary, entry, voiced);
-                if (presentation) page.geometryDetail = "could not verify the prepared page entry";
+            // Only a single leading size removal can enter the composition
+            // allowlist from capture-only cleanup, including after a voice.
+            const leadingSize = captureOnly && separator === null && (sourceControl === null || voiceControl) &&
+                text === "#4S" + projected;
+            if (!presentation && !ruby && (ordinary || voiced || leadingSize)) {
+                presentation = prefixCompositionPolicy(text, body, boundary, entry, voiceControl);
+                if (presentation) {
+                    // A failed snapshot must not fall back to drawing literal T commands.
+                    page.ordinary = false;
+                    page.geometryDetail = "could not verify the prepared page entry";
+                }
             }
             const leadingVoice = voiced && boundary === 0x02 && text === body && !body.includes("#");
-            const voiceEntry = leadingVoice || (voiced && Boolean(presentation?.measuredBody));
+            const voiceEntry = leadingVoice || (voiceControl && Boolean(presentation?.measuredBody));
             const trailingEmptyLine = page.ordinary && tokens.length === 1 && tokens[0].family === "k" &&
                 entry === "exact-start" && boundary === 0x02 && sourceBody === body && !body.includes("#") &&
                 body.endsWith("\n") && body.indexOf("\n") === body.length - 1;

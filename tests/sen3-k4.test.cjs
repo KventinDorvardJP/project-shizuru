@@ -1163,7 +1163,9 @@ function checkProjectedLookup({ record, pass }, prefix, options) {
     const [pending, sampled, retired] = hostPositions(h.events);
     const start = prefix.length;
     assert.deepEqual([pending.text, sampled.text, retired.text], Array(3).fill(prefix + "𠮷字\n次"));
-    assert.deepEqual(sampled.lookup_indices, [start, start + 1, start + 2, start + 3]);
+    assert.deepEqual(sampled.lookup_indices, start ? [start, start + 1, start + 2, start + 3] : undefined);
+    assert.equal(sampled.lookup_text, "𠮷字\n次");
+    assert.equal(sampled.dismissal_bound, true);
     assert.deepEqual(sampled.cells.map(cell => cell.char_index), [start, start + 1, start + 3]);
     assert.equal(sampled.position_source, "native-qualified");
 
@@ -1177,16 +1179,17 @@ function checkProjectedLookup({ record, pass }, prefix, options) {
     lookup.setPage(state.lookupPage());
     const select = (keys = [], pointer) => lookup.input({ lookupInput: lookup.gate, shift: true, keys,
         pointer, pointerActive: Boolean(pointer) });
+    const indices = ({ box }) => [box.index, box.lookupIndex ?? box.index];
     select([], [641, 897]); // Client-local physical point from the presenter's pointer path.
     const first = lookup.selection();
     assert.equal(first.text, "𠮷字\n次");
-    assert.deepEqual([first.box.index, first.box.lookupIndex], [start, 0]);
+    assert.deepEqual(indices(first), [start, 0]);
     select(["right"]);
-    assert.deepEqual([lookup.selection().box.index, lookup.selection().box.lookupIndex], [start + 1, 1]);
+    assert.deepEqual(indices(lookup.selection()), [start + 1, 1]);
     select(["right"]);
-    assert.deepEqual([lookup.selection().box.index, lookup.selection().box.lookupIndex], [start + 3, 3]);
+    assert.deepEqual(indices(lookup.selection()), [start + 3, 3]);
     select([], [641, 945]);
-    assert.equal(lookup.selection().box.lookupIndex, 3);
+    assert.deepEqual(indices(lookup.selection()), [start + 3, 3]);
     assert.equal(lookup.setPopup(first.id, true), false);
     state.backend(retired);
     lookup.setPage(state.lookupPage());
@@ -1289,6 +1292,85 @@ function compositionExample(prefix = '#E_8#M_2#B[7]#H[2]', { separator = true, v
 }
 
 const compositionScratch = { recordedPrefixScratch: true };
+
+// The two IDs in each #41 split receipt are a no-draw prefix observation
+// and a separate terminal invocation which retains only the first dispatch.
+const splitPopups = [
+    [false, "#2K#F", "#F", [["b9b6c976", 286, 196257, 196406], ["b9b6c976", 287, 196808, 196963]]],
+    [true, "#T", "#T", [["b9b6c976", 1, 23, 204], ["aa8c0e77", 1, 23, 207]]],
+    [true, "#T#3C", "#T#3C", [["b9b6c976", 105, 70453, 70709], ["aa8c0e77", 105, 69784, 70035]]],
+    [true, "#3C#1P", "#3C#1P", [
+        ["b9b6c976", 28, 18717, 18956], ["aa8c0e77", 28, 18155, 18389], ["fed2ed38", 1, 6, 246],
+    ]],
+    [true, "#4K#F", "#F", [["b9b6c976", 229, 158930, 159084]]],
+    [true, "#4S", "", [["b9b6c976", 152, 103265, 103518], ["1164cce1", 15, 10439, 10702]]],
+];
+
+const addedPopups = [
+    [false, "#0T", "#0T"], [false, "#T", "#T"], [false, "#0T#2C", "#0T#2C"],
+    [false, "#4K#4S", "#4S"], [false, "#4S#T", "#T"], [true, "#4S#0T", "#0T"],
+    ...splitPopups,
+];
+
+test("#41 exact popup plans keep source and capture starts independent", () => {
+    for (const [voiced, prefix, retained] of addedPopups) {
+        const { record, pass } = compositionExample(prefix, { separator: false, voiced });
+        const page = preparedCapture(record);
+        assert.equal(page.text, retained + "𠮷字\n次");
+        assert.equal(page.ordinary, false);
+        assert.deepEqual(page.preparedEntry.presentation, { family: "prefix-composition", entry: "exact-start", prefix });
+        assert.equal(page.preparedEntry.voiceEntry, voiced ? "exact-start" : undefined);
+        assert.deepEqual(page.preparedEntry.measuredBody, {
+            start: (voiced ? 5 : 0) + prefix.length, capturePrefix: retained.length,
+            dispatchOffsets: pass.dispatch.slice(1).map(d => d.cursor - record.prepared.address),
+            displayOffset: 0, emptyPrefixScratch: true,
+        });
+    }
+    for (const raw of ["#T_name", "#0T1", "#00T", "#T#3C", "#3C#1P", "#2K#F#T",
+        voice + "#0T", voice + "#0T#2C", voice + "#2K#F", voice + "#T#3C#1P",
+        "\x03#T", "\x03#0T#2C", "\x03" + voice + "#3C#1P"]) {
+        assert.equal(preparedCapture(example(raw).record).preparedEntry, undefined, raw);
+    }
+});
+
+test("#41 modeled complete popup passes project through the host and mouse and keyboard lookup", {
+    skip: !hostPython,
+}, () => {
+    // Synthetic callbacks and rows throughout, including the six split forms.
+    for (const [voiced, prefix, retained] of addedPopups) {
+        checkProjectedLookup(compositionExample(prefix, { separator: false, voiced }), retained, compositionScratch);
+    }
+});
+
+test("#41 voiced size requires fresh enabled dispatches and preserves independent OCR binding", () => {
+    const { record, pass } = compositionExample("#4S#0T", { separator: false });
+    for (const condition of ["missing flag", "nonempty scratch", "reset", "source change"]) {
+        const h = harness(true);
+        h.begin(record, pass);
+        h.invoke(record, pass, undefined, compositionScratch);
+        const late = [...h.timers.values()][0];
+        if (condition === "reset") h.dismiss(pass, true);
+        else if (condition === "source change") h.int(record.prepared.address + 5, 0, 1);
+        else {
+            const failed = structuredClone(pass);
+            if (condition === "missing flag") delete failed.dispatch[1].command_flag;
+            else failed.dispatch[2].scratch_prefix_hex = "23";
+            h.invoke(record, failed, undefined, compositionScratch);
+        }
+        h.finish();
+        assert.equal(h.events.filter(e => e.type === "page-lookup-bound").length, 1);
+        if (condition === "reset") {
+            late();
+            assert.equal(h.events.at(-1).reason, "native-reset");
+        } else if (condition !== "source change") {
+            assert.match(h.result().error, /prefix dispatch/);
+            assert.equal(h.result().invisibleSpans, undefined);
+            h.dismiss(pass);
+            assert.equal(h.events.at(-1).reason, "native-close");
+        }
+        assert.equal(sampledPage(h), undefined, condition);
+    }
+});
 
 test('composition admission is bounded by framing, voice, exact ordered tokens and ordinary body rows', () => {
     const { record } = compositionExample();
@@ -1466,6 +1548,17 @@ const compositionReceipts = [
     ["b9b6c976", 46, 30670, 24, 10, 23], // separator voiced #E_8#M_2#B[7]#H[2]
     ["aa8c0e77", 104, 69342, 18, 0, 23], // separator voiced #E_8#M_A#B_0
     ["fed2ed38", 13, 7751, 24, 5, 28], // separator voiced #e[4]#E[5]#M_0#B_0
+
+    // #41 retains nine joint occurrences of six additional exact popup forms.
+    ["aa8c0e77", 22, 14451, 6, 3, 19], // #4K#4S
+    ["aa8c0e77", 75, 50337, 6, 6, 22], // #0T#2C
+    ["aa8c0e77", 79, 52355, 2, 2, 4], // #T
+    ["b9b6c976", 22, 14969, 6, 3, 19], // #4K#4S
+    ["b9b6c976", 75, 50680, 6, 6, 22], // #0T#2C
+    ["b9b6c976", 79, 52718, 2, 2, 4], // #T
+    ["b9b6c976", 166, 115706, 11, 3, 4], // voice + #4S#0T
+    ["b9b6c976", 212, 147817, 3, 3, 4], // #0T
+    ["b9b6c976", 279, 191719, 5, 2, 4], // #4S#T
 ];
 
 function readCompositionArchive() {
@@ -1496,7 +1589,7 @@ function replayCompositionPasses(record, passes) {
     return h;
 }
 
-test('one retained joint CS3 invocation per #35 composition through source, production hooks and host', {
+test('joint #35 and #41 composition receipts through source, production hooks and host', {
     skip: !store || !hostPython,
 }, t => {
     const records = readCompositionArchive();
@@ -1507,7 +1600,8 @@ test('one retained joint CS3 invocation per #35 composition through source, prod
         admitted += Number(Boolean(decoded.ordinary || decoded.preparedEntry));
         compositions += Number(decoded.preparedEntry?.presentation?.family === 'prefix-composition');
     }
-    assert.deepEqual([records.size, admitted, compositions], [492, 440, 107]);
+    // decodePages runs before the separate #40 system preparation gate.
+    assert.deepEqual([records.size, admitted, compositions], [492, 456, 128]);
     const expectedForms = Object.entries(prefixCompositions).flatMap(([group, forms]) => forms.map(form => `${group}:${form}`));
     const replays = [];
     const testedForms = [];
@@ -1532,10 +1626,14 @@ test('one retained joint CS3 invocation per #35 composition through source, prod
         assert.equal(result.dismissalBound, true, receipt);
         assert.equal(result.measuredAdvances, true, receipt);
         assert.deepEqual(result.presentation, presentation, receipt);
+        if (presentation.prefix.includes('#4S')) {
+            assert.ok(result.runs.every(run => run.height === 48), receipt);
+        }
         h.dismiss(pass);
         replays.push({ receipt, events: h.events, cells, prefixLength, capture: record.capture_text });
     }
-    assert.deepEqual(testedForms.sort(), expectedForms.sort());
+    const splitForms = splitPopups.map(([voiced, prefix]) => `exact-start:${voiced ? 'voiced' : 'unvoiced'}:${prefix}`);
+    assert.deepEqual([...new Set(testedForms), ...splitForms].sort(), expectedForms.sort());
     const host = hostPositions(replays.flatMap(({ events }, i) => events.map(e => ({ ...e, pageId: i + 1 }))));
     const sampled = host.filter(event => event.state === 'sampled');
     assert.equal(sampled.length, replays.length);
@@ -1554,8 +1652,37 @@ test('one retained joint CS3 invocation per #35 composition through source, prod
             assert.equal(position.lookup_indices[11], 21);
         }
     }
-    t.diagnostic(`${records.size} unchanged captures, ${admitted} admitted including ${compositions} new occurrences; ` +
+    t.diagnostic(`${records.size} unchanged captures, ${admitted} before system preparation including ${compositions} compositions; ` +
         `${replays.length} selected joint passes emitted bound runs and host cells (${replays.reduce((sum, row) => sum + row.cells, 0)} cells)`);
+});
+
+test('#41 split popup receipts never combine prefix and rows across invocations', { skip: !store }, t => {
+    const records = readCompositionArchive();
+    for (const [voiced, prefix, retained, receipts] of splitPopups) {
+        for (const [session, page, noDrawSeq, terminalSeq] of receipts) {
+            const receipt = `${session}:${page}`;
+            const record = records.get(receipt);
+            const { preparedEntry: entry } = preparedCapture(record);
+            assert.equal(entry.presentation.prefix, prefix, receipt);
+            assert.equal(entry.voiceEntry, voiced ? 'exact-start' : undefined, receipt);
+            assert.equal(entry.measuredBody.capturePrefix, retained.length, receipt);
+            const offsets = [0, ...entry.measuredBody.dispatchOffsets];
+            const before = record.invocations.find(p => p.entry.seq === noDrawSeq);
+            const terminal = record.invocations.find(p => p.entry.seq === terminalSeq);
+            assert.equal(before.draw_visits, 0, receipt);
+            const steps = before.dispatch.slice(0, offsets.length);
+            assert.deepEqual(steps.map(e => e.offset), offsets, receipt);
+            assert.ok(steps.every(e => e.scratch_prefix_hex.startsWith('00')), receipt);
+            assert.ok(steps.every(e => prefix === '#3C#1P' ? e.command_flag == null : e.command_flag === 0), receipt);
+            assert.equal(terminal.result, 'terminal-body-draw', receipt);
+            assert.deepEqual(terminal.dispatch.map(e => e.offset), [0], receipt);
+            const h = replayCompositionPasses(record, [before, terminal]);
+            assert.ok(h.result().error, receipt);
+            assert.deepEqual(h.result().runs, [], receipt);
+            assert.equal(h.result().invisibleSpans, undefined, receipt);
+            t.diagnostic(`${receipt} ${noDrawSeq}/${terminalSeq}: ${h.result().error}`);
+        }
+    }
 });
 
 test('retained split, missing, capped, unfinished, alternate-owner and long-operand controls withhold geometry', {
@@ -1563,7 +1690,6 @@ test('retained split, missing, capped, unfinished, alternate-owner and long-oper
 }, t => {
     const records = readCompositionArchive();
     for (const [receipt, ids, admitted] of [
-        ['b9b6c976:28', [18717, 18956], false], ['b9b6c976:229', [159084], false],
         ['b9b6c976:95', [63203], true], ['b9b6c976:371', [252433], false],
         ['b9b6c976:336', [229911], false], ['b9b6c976:165', [115147], false],
         ['b9b6c976:178', [123467, 123712, 123721], true],
@@ -2140,15 +2266,17 @@ test("#36 archived system exclusions and ordinary popup control through producti
                 record.preparation.manager = record.display.manager = manager;
             }
         }
-        h.begin(record, page === 22 ? pass : null);
-        if (pass) h.invoke(record, page === 22 ? pass : { ...pass, system: true, entry_object: 0 });
+        h.begin(record, null);
+        if (page === 22) h.invoke(record, pass, undefined, { recordedPrefixOwner: true, recordedPrefixScratch: true });
+        else if (pass) h.invoke(record, { ...pass, system: true, entry_object: 0 });
         h.finish();
         const capture = h.events.find(e => e.type === "dialogue");
         assert.ok(capture?.text === record.capture_text, `p${page} capture`);
         if (page === 22) {
-            assert.notDeepEqual(capture.nativePlan, systemPlan);
+            assert.deepEqual(capture.nativePlan, { family: "prefix-composition", entry: "exact-start", prefix: "#4K#4S" });
             assert.equal(h.events.filter(e => e.type === "page-lookup-bound").length, 1);
-            assert.equal(sampledPage(h), undefined, "retained size directive stays outside native geometry");
+            assert.equal(sampledPage(h).dismissalBound, true);
+            assert.deepEqual(sampledPage(h).invisibleSpans, [[0, 3]]);
             h.dismiss(pass);
             assert.equal(h.events.at(-1).reason, "native-close");
         } else {
