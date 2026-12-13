@@ -68,6 +68,10 @@ Provider readiness and page outcome travel in `translation-provider` and `transl
 
 The click-through presenter applies foreground, full-client and fresh-page gates. English has its own offscreen bitmap and native window. Yomitan lookup transitions and Shift release can clear the lookup window while the current English stays visible. The subtitle wraps as plain text and preserves authored line breaks. The renderer omits recognized ruby annotations and presentation markup such as leading expression/motion/balloon groups, numeric `#B[…]` and the observed `#0T#2F` pair. Unknown markup stays literal. Unsupported byte controls, unmapped pages and pagination conflicts remain unavailable. Equal-count inference can miss text moved between pages. [Launch options](../../README.md#official-english-subtitles) · [Issue #21](https://github.com/KventinDorvardJP/project-shizuru/issues/21) · [Issue #26 correction](https://github.com/KventinDorvardJP/project-shizuru/issues/26#issuecomment-7584895815)
 
+### Green system pages
+
+For [qualified green system messages](cs3-script-identity.md#embedded-green-system-messages), the initial unavailable result can be superseded by late execution identity on the same page. The existing reader verifies the JP resource, executed PC and displayed span and selects the corresponding installed English page under the same policy as ordinary dialogue. Only that page goes to the subtitle layer. The lookup can finish before character geometry is available. Auto still waits for safe placement, and the manual settings retain their existing behavior. [Paired resources and live evidence](../investigations/cs3-system-english/README.md)
+
 ### Automatic placement
 
 Auto measures the actual wrapped subtitle against a protected Japanese text area. It prefers top center, then tries bottom center. When evidence is pending or unavailable, or both positions intersect the protected area, English stays hidden until useful evidence or a new page arrives. Manual Top and Bottom overrides place English at the selected edge.

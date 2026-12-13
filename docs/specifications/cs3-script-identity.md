@@ -26,6 +26,16 @@ A continuation gets a fresh page ID and span. A fresh preparation can reuse the 
 
 The larger native reads and hashes occur only at preparation and at successful textbox binding. The catalog retains only lengths, digests and names. There is no file access per parser visit. The production adapter uses Frida's bounded `readVolatile` and SHA-256 facilities and the existing Japanese decoder. [Frida JavaScript API](https://frida.re/docs/javascript-api/)
 
+### Embedded green system messages
+
+The [#40 follow-up](https://github.com/KventinDorvardJP/project-shizuru/issues/40#issuecomment-7666340571) adds a separate qualification path for the [exact-start system-color plan](cs3-positioning-contract.md#system-messages-with-leading-color). The original popup checks remain in force for popups. A byte match in the script catalog cannot select an execution. Identical Japanese bytes can have different official English counterparts.
+
+For the system plan at `0x3d96e1`, VM + `0x84` and the instruction at the observed base + PC must both give opcode `0x22`. R15 identifies that instruction. The operand at R15 + 3 must agree with R8 and the external source of the embedded `MsgWindow` at RDI + `0x42870`, vtable RVA `0x7f7e90`. The walker must consume the same record through its final zero. The normal loader and complete resource checks apply.
+
+The display must start at the exact page cursor with the same manager and no known owner conflict. The page starts with `awaiting-textbox`, even when the first guarded owner is available. The popup retry path cannot qualify it. A fresh mode-3 parser invocation must bind the same window and source. The saved owner, manager and command owner and the restored owner must agree. A geometry miss cannot bypass ownership checks at the next observed prefix dispatch. Return from the current bound invocation permits a single late update after rechecking the allocation, full digest and exact slice through `02`. A successful glyph draw and dictionary OCR are independent of identity.
+
+The system lifetime retires pending and published work on close, reset, binding loss, replacement and detachment. The host and overlay discard stale updates using the same session, page and viewport rules as ordinary dialogue. [Execution evidence and tests](../investigations/cs3-system-english/README.md)
+
 ## Validation on 2026-12-09
 
 Windows 11 x64, Python 3.12.10, Frida 17.30.1 and the fingerprinted Japanese Steam executable. The owner advanced naturally available dialogue at 1920 × 1080 borderless with the Yomitan and Windows OCR overlay. There was no historical replay.
