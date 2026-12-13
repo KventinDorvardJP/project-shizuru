@@ -393,9 +393,69 @@ function decodePages(address, shadow = false, trace = null) {
     throw new Error(`dialogue has no terminator within ${BUFFER_LIMIT} bytes`);
 }
 
-function takeDisplayedPage(pages, address) {
+// A ChrTalk layout walk can cross 02 03 before the next page is displayed.
+// Keep this check local to the first ordinary E/M/B continuation. Its popup
+// lifetime is independent of whether the script resource can be identified.
+function popupContinuation(pages, { r8: source, rdi: owner }, dismissal) {
+    const [previous, page] = pages;
+    const entry = page?.preparedEntry;
+    if (!dismissal || entry?.presentation?.family !== "E/M/B" || entry.presentation.entry !== "separator" ||
+        entry.measuredBody || entry.bytes.at(-1) !== 2 || !previous.start.equals(source) ||
+        !previous.end.add(1).equals(entry.cursor) || !entry.cursor.add(1).equals(page.start)) return null;
+    try {
+        if (!dismissal.retainsType(owner) || !owner.add(0x7b8).readPointer().equals(source)) return null;
+        const separator = entry.cursor.sub(source).toInt32();
+        const bytes = new Uint8Array(source.readByteArray(separator + entry.bytes.length));
+        if (bytes[separator - 1] !== 2 || !entry.bytes.every((b, i) => b === bytes[separator + i])) return null;
+        return { page, owner, source, bytes, dismissal, deferred: false, active: false };
+    } catch (_) {
+        return null;
+    }
+}
+
+function walksFromFirstPage(frame, source) {
+    // Parser entry RSP is RBP + 488h. At 302048 and 3020d5 the traversal
+    // byte determines whether the parser can pass the terminator and separator.
+    try {
+        if (frame.add(0x558).readS32() !== 3 || frame.add(0x4f8).readU8() === 0 ||
+            !frame.add(0x4b0).readPointer().equals(source)) return false;
+        const offset = frame.add(0x510).readPointer();
+        return offset.isNull() || offset.readU64().toNumber() === 0;
+    } catch (_) {
+        return false; // An unknown parser frame cannot establish traversal.
+    }
+}
+
+function deferContinuation(next, frame) {
+    const { page, owner, source, bytes, dismissal } = next;
+    const walking = walksFromFirstPage(frame, source);
+    if (!walking && !next.deferred) return false;
+    let displayed;
+    try { displayed = dismissal.textboxObject(frame, true); } catch (_) { /* No guarded owner yet. */ }
+    try {
+        const active = (owner.add(0xb0).readU32() & 5) === 1;
+        if ((!displayed || displayed.equals(owner)) && dismissal.retainsType(owner) &&
+            owner.add(0x7b8).readPointer().equals(source) && (!next.active || active)) {
+            next.active ||= active;
+            // Do not copy the operand for every glyph in the same walk.
+            if (walking && next.deferred) return true;
+            const current = new Uint8Array(source.readByteArray(bytes.length));
+            if (bytes.every((b, i) => b === current[i])) {
+                next.deferred = walking;
+                return walking;
+            }
+        }
+    } catch (_) {
+        if (!next.deferred) return false;
+    }
+    page.sent = true; // A stale deferred page cannot resume in a later walk.
+    return true;
+}
+
+function takeDisplayedPage(pages, address, continuation, frame) {
     for (const page of pages) {
         if (!page.sent && address.compare(page.start) >= 0 && address.compare(page.end) < 0) {
+            if (page === continuation?.page && pages[0].sent && deferContinuation(continuation, frame)) return null;
             page.sent = true;
             return page;
         }
@@ -493,6 +553,7 @@ function installHooks() {
     const display = findHook(ranges, "textbox display", DISPLAY, Memory.scanSync);
 
     let pages = [];
+    let continuation = null;
     let pageId = 0;
     let preparedIdentity = null;
     let pendingIdentity = null;
@@ -511,6 +572,7 @@ function installHooks() {
     }
     try {
         dismissal = installTextboxDismissal(image, (object, reason, retainsType, nextFlags) => {
+            if (continuation?.deferred && continuation.owner.equals(object)) continuation.page.sent = true;
             positioning?.dismiss(object, reason, retainsType, nextFlags);
             if (!preparedIdentity?.system && preparedIdentity?.textbox?.equals(object)) {
                 preparedIdentity = null;
@@ -527,6 +589,7 @@ function installHooks() {
         ? createScriptIdentity(image, prepare, systemPrepare, display, dismissal) : null;
     const specimens = positioning?.specimens;
     function collectPages() {
+        continuation = null;
         positioning?.clear();
         if (displayedIdentity) invalidatePage(displayedIdentity.id, "preparation-replaced");
         preparedIdentity = null;
@@ -542,6 +605,9 @@ function installHooks() {
                 trace);
             if (system) {
                 for (const page of pages) prepareSystemColor(page, this.context.r8, this.context.rdi, image);
+            } else if (pages.length > 1 && this.context.rip?.equals(prepare) &&
+                prepare.equals(image.base.add(0x3e0408)) && display.equals(image.base.add(0x301e76))) {
+                continuation = popupContinuation(pages, this.context, dismissal);
             }
         } catch (error) {
             failure = error.message;
@@ -584,7 +650,7 @@ function installHooks() {
         listeners.push(Interceptor.attach(display, function () {
             const cursor = this.context.rsi;
             positioning?.observeCursor(this.threadId, this.context);
-            const page = takeDisplayedPage(pages, cursor);
+            const page = takeDisplayedPage(pages, cursor, continuation, this.context.rbp);
             if (page !== null) {
                 positioning?.replaceShadow();
                 const id = ++pageId;

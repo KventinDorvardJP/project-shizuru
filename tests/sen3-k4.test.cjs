@@ -12,8 +12,9 @@ const { OverlayState } = require("../overlay/state.cjs");
 const { LookupState } = require("../overlay/lookup-state.cjs");
 const prefixCompositions = require("../shizuru/sen3_prefix_compositions.json");
 
-const source = ["sen3_sample", "sen3_active", "sen3_identity", "sen3"].map(name =>
-    fs.readFileSync(require.resolve("../shizuru/" + name + ".js"), "utf8")).join("\n");
+const readScript = name => fs.readFileSync(require.resolve("../shizuru/" + name + ".js"), "utf8");
+const captureSource = ["sen3_identity", "sen3"].map(readScript).join("\n");
+const source = [readScript("sen3_sample"), readScript("sen3_active"), captureSource].join("\n");
 const parser = 0x301b20, wrapper = 0x305970, draw = 0x29d8b6;
 const popupPrepare = 0x3e0408, displaySite = 0x301e76;
 const systemPrepare = 0x3d96e1, systemClose = 0x489280, systemReset = 0x48a348;
@@ -30,7 +31,7 @@ const number = value => {
 
 // Sparse process memory lets the real hooks and metric reader consume the
 // recorded operands. Unrecorded values throw unless modeled explicitly below.
-function harness(ocr = false, capturedNs = null) {
+function harness(ocr = false, capturedNs = null, captureOnly = false) {
     const memory = new Map();
     function write(address, bytes) {
         for (const [offset, byte] of bytes.entries()) memory.set(number(address) + offset, byte);
@@ -82,7 +83,7 @@ function harness(ocr = false, capturedNs = null) {
     const qpc = {
         QueryPerformanceFrequency: 1000000000n, QueryPerformanceCounter: capturedNs,
     };
-    vm.runInNewContext(source, {
+    vm.runInNewContext(captureOnly ? captureSource : source, {
         SHIZURU_PREFIX_COMPOSITIONS: prefixCompositions,
         SHIZURU_OCR: ocr,
         Process: {
@@ -1737,21 +1738,19 @@ function systemExample() {
     return { record, pass };
 }
 
-// The #37 recorder did not observe VM registers or loaded-resource provenance.
-// Model those inputs explicitly, with the same operand at two different PCs.
-function modelSystemScript(h, record, pass, pc = 0x40) {
-    const source = number(record.preparation.source);
-    const script = source - pc - 3;
+// Model VM registers and loaded-resource provenance with the same operand
+// at two different PCs. These fields are absent from the #37 receipts.
+function modelScript(h, source, operand, opcode, pc = 0x40) {
+    const prefix = opcode === 0x24 ? 7 : 3;
+    const script = source - pc - prefix;
     const scriptVM = 0x700000, loader = 0x710000;
-    const operand = Buffer.concat([record.sourceHead ?? Buffer.alloc(0),
-        Buffer.from(record.prepared.hex, "hex"), Buffer.from([0])]);
     const data = Buffer.alloc(0x240);
     data.writeUInt32LE(32, 0);
     data.writeUInt32LE(32, 24);
     data.writeUInt32LE(0xabcdef00, 28);
     for (const offset of [0x40, 0x140]) {
-        data.set([0x22, 0xff, 0xff], offset);
-        data.set(operand, offset + 3);
+        data.set([opcode, 0xff, 0xff], offset);
+        data.set(operand, offset + prefix);
     }
     h.write(script, data);
     h.int(script - 0x28, at(0x80d2e0));
@@ -1761,14 +1760,23 @@ function modelSystemScript(h, record, pass, pc = 0x40) {
     h.int(scriptVM + 0x68, loader);
     h.int(scriptVM + 0x70, script);
     h.int(scriptVM + 0x78, pc, 4);
-    h.int(scriptVM + 0x84, 0x22, 1);
+    h.int(scriptVM + 0x84, opcode, 1);
     h.int(loader + 0x6b8, script);
     h.int(loader + 0x6c0, script);
-    h.textbox(pass.entry_owner);
-    record.preparation.execution = { rbp: scriptVM, r15: script + pc, rsi: source + operand.length };
-    const evidence = { pc, opcode: 0x22, size: data.length, sha256: createHash("sha256").update(data).digest("hex"),
-        start: record.sourceHead?.length ?? 0, end: operand.length - 1, boundary: 2 };
+    const evidence = { pc, opcode, size: data.length, sha256: createHash("sha256").update(data).digest("hex"),
+        start: 0, end: operand.length - 1, boundary: 2 };
     return { script, scriptVM, loader, evidence };
+}
+
+function modelSystemScript(h, record, pass, pc = 0x40) {
+    const source = number(record.preparation.source);
+    const operand = Buffer.concat([record.sourceHead ?? Buffer.alloc(0),
+        Buffer.from(record.prepared.hex, "hex"), Buffer.from([0])]);
+    const model = modelScript(h, source, operand, 0x22, pc);
+    h.textbox(pass.entry_owner);
+    record.preparation.execution = { rbp: model.scriptVM, r15: model.script + pc, rsi: source + operand.length };
+    model.evidence.start = record.sourceHead?.length ?? 0;
+    return model;
 }
 
 function identityUpdates(h) {
@@ -1778,6 +1786,144 @@ function identityUpdates(h) {
 function sampledPage(h, pageId = 1) {
     return h.events.find(e => e.type === "page-runs" && e.pageId === pageId && e.error === null);
 }
+
+// Synthetic ChrTalk. The recorded predecessor walks end at the separator.
+// The traversal flag, following cursor visits and the real entry are modeled.
+function popupWalk({ ocr = false, captureOnly = false, identity = true, active = true,
+    first = "前頁", motion = "0", site = popupPrepare } = {}) {
+    const h = harness(ocr, null, captureOnly);
+    const { record, pass } = separatorExample("#E_2", motion, false);
+    const { source, binding: owner } = pass;
+    const prior = Buffer.from(first + "\x02");
+    const separator = prior.length;
+    const operand = Buffer.concat([prior, Buffer.from(record.prepared.hex, "hex"), Buffer.of(0)]);
+    const { scriptVM, evidence } = modelScript(h, source, operand, 0x24);
+    const previous = { ...pass, dispatch: [{ seq: 0, cursor: source, command_flag: 0 }], draws: [], wrappers: [] };
+    pass.input_offset = separator;
+    pass.effective_source += separator;
+    pass.binding = { ...owner, input_offset: separator };
+    pass.exit_owner = { ...pass.binding };
+    for (const step of pass.dispatch) step.cursor += separator;
+    for (const draw of pass.draws) draw.route.saved_cursor += separator;
+    record.prepared.hex = operand.subarray(0, -1).toString("hex");
+    record.display.cursor = source;
+    record.preparation = { site_rva: site, source, execution: { rdi: owner.object,
+        ...(identity ? { r14: scriptVM, r13: source, rbp: source + operand.length } : {}) } };
+    h.textbox({ ...owner, flags: Number(active) });
+    h.begin(record, null);
+    const frame = 0x280000, offset = 0x381000;
+    h.int(frame + 0x558, 3, 4);
+    h.int(frame + 0x4b0, source);
+    h.int(frame + 0x4f8, 1, 1);
+    h.int(frame + 0x510, offset);
+    h.int(offset, 0);
+    h.int(frame + 0x588, 0); // Layout walk, without the guarded draw caller.
+    const visit = delta => h.display(pass, source + separator + delta, frame);
+    const walk = () => {
+        for (const delta of [-1, 0, 1, 5, 9, 13, 17]) visit(delta);
+    };
+    const enter = () => {
+        h.int(offset, separator);
+        visit(0);
+        visit(1);
+    };
+    const dialogues = () => h.events.filter(e => e.type === "dialogue");
+    return { h, record, pass, previous, owner, source, separator, evidence, frame, offset, walk, enter, dialogues };
+}
+
+test("#41 a prior ChrTalk traversal cannot spend the continuation's five sampling windows", () => {
+    for (const ocr of [false, true]) {
+        const { h, record, pass, previous, separator, evidence, walk, enter, dialogues } = popupWalk({ ocr });
+        walk();
+        h.invoke(record, previous);
+        for (let i = 0; i < 5; i++) {
+            walk();
+            h.noise(128);
+            if (i < 4) h.tick();
+        }
+        assert.deepEqual(dialogues().map(e => e.text), ["前頁"]);
+        assert.deepEqual([h.result().pageId, h.result().visits], [1, 640]);
+        assert.deepEqual(identityUpdates(h), [[1, { ...evidence, end: separator }]]);
+        enter();
+        h.tick();
+        h.invoke(record, pass);
+        h.finish();
+        assert.deepEqual(dialogues().map(e => e.text), ["前頁", "𠮷字\n次"]);
+        assert.deepEqual(identityUpdates(h).at(-1), [2, { ...evidence, start: separator + 1 }]);
+        assert.deepEqual(h.events.filter(e => e.type === "page-lookup-bound").map(e => e.pageId), ocr ? [1, 2] : []);
+        assert.equal(sampledPage(h, 2).dismissalBound, true);
+        assert.deepEqual(sampledPage(h, 2).runs.map(r => r.text), ["𠮷字", "次"]);
+        h.dismiss(pass);
+        assert.equal(h.events.at(-1).reason, "native-close");
+        if (hostPython) {
+            const result = hostPositions(h.events).find(e => e.page_id === 2 && e.state === "sampled");
+            assert.deepEqual(result.cells.map(c => c.char_index), [0, 1, 3]);
+        }
+    }
+});
+
+test("#41 unknown and genuine frames capture normally, including without positioning or identity", () => {
+    for (const [label, setup, options] of [
+        ["unknown offset", f => f.h.int(f.frame + 0x510, 0x1234)],
+        ["different source", f => f.h.int(f.frame + 0x4b0, f.source + 1)],
+        ["different mode", f => f.h.int(f.frame + 0x558, 2, 4)],
+        ["single page", f => f.h.int(f.frame + 0x4f8, 0, 1)],
+        ["separator entry", f => f.h.int(f.offset, f.separator)],
+        ["body entry", f => f.h.int(f.offset, f.separator + 1)],
+        ["other site", () => {}, { site: systemPrepare }],
+        ["measured separator", () => {}, { motion: "2" }],
+    ]) {
+        const f = popupWalk({ ...options, captureOnly: true });
+        setup(f);
+        f.walk();
+        assert.deepEqual(f.dialogues().map(e => e.text), ["前頁", "𠮷字\n次"], label);
+    }
+    const f = popupWalk({ captureOnly: true, identity: false, active: false, first: "#1U#K前頁" });
+    f.h.int(f.frame + 0x510, 0); // A null input offset starts at zero.
+    f.walk();
+    f.walk();
+    assert.deepEqual(f.dialogues().map(e => e.text), ["前頁"]);
+    f.h.textbox(f.owner);
+    f.h.int(f.frame + 0x510, f.offset);
+    f.enter();
+    f.enter();
+    assert.deepEqual(f.dialogues().map(e => e.text), ["前頁", "𠮷字\n次"]);
+});
+
+test("#41 a deferred continuation cannot outlive its popup, preparation or source", () => {
+    for (const [label, retire] of [
+        ["close", f => f.h.dismiss(f.previous)],
+        ["reset", f => f.h.dismiss(f.previous, true)],
+        ["inactive", f => f.h.int(f.owner.object + 0xb0, 0, 4)],
+        ["wrong type", f => f.h.int(f.owner.object, at(0x7f7e90))],
+        ["changed source", f => f.h.int(f.owner.object + 0x7b8, f.source + 1)],
+        ["changed predecessor", f => f.h.int(f.source, 0, 1)],
+        ["changed continuation", f => f.h.int(f.source + f.separator + 2, 0, 1)],
+        ["changed separator", f => f.h.int(f.source + f.separator, 2, 1)],
+        ["conflicting owner", f => {
+            f.h.int(f.frame + 0x588, at(0x48ca09));
+            f.h.int(f.frame + 0x6b8, at(0x48a7ac));
+            f.h.int(f.frame + 0x478, f.owner.object + 8);
+        }],
+    ]) {
+        const f = popupWalk({ identity: false });
+        f.walk();
+        retire(f);
+        f.enter();
+        f.h.textbox(f.owner);
+        f.h.write(f.source, Buffer.from(f.record.prepared.hex, "hex"));
+        f.enter();
+        assert.deepEqual(f.dialogues().map(e => e.text), ["前頁"], label);
+    }
+    const f = popupWalk();
+    f.walk();
+    f.h.begin(f.record, null);
+    f.walk();
+    assert.deepEqual(f.dialogues().map(e => e.text), ["前頁", "前頁"]);
+    f.h.dismiss({ binding: { object: f.owner.object + 8 } });
+    f.enter();
+    assert.deepEqual(f.dialogues().map(e => e.pageId), [1, 2, 3]);
+});
 
 function requireSystemRuns(h) {
     const dialogue = h.events.find(e => e.type === "dialogue");
