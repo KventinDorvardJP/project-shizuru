@@ -289,6 +289,8 @@ The normal sampler handles the evidenced exact-start P prefixes through the same
 
 The measured sampler accepts the 47 evidenced short prefix compositions by exact entry, voice and ordered-token spelling. Source-byte body start and captured-scalar body start are independent. A single current invocation must prove every prefix step with enabled commands and empty body scratch before the shared wrapper and draw checks. The host validates the captured prefix and publishes its lookup projection with the measured cells. [Positioning contract](docs/specifications/cs3-positioning-contract.md) · [Issue #35](https://github.com/KventinDorvardJP/project-shizuru/issues/35)
 
+Exact-start system messages with a single leading binary color byte `0b` reuse the measured body renderer and capture indices. The CS3 adapter binds the embedded `MsgWindow` to its preparation manager and uses its own close and reset sites. The ordinary popup retains its original type and lifetime rules. Geometry can fail independently of OCR binding and script identity. [System-message contract](docs/specifications/cs3-positioning-contract.md#system-messages-with-leading-color) · [Issue #40](https://github.com/KventinDorvardJP/project-shizuru/issues/40)
+
 ### 7.3. Alternative positioning methods
 
 Status: Established

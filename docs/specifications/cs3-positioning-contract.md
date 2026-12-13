@@ -26,6 +26,16 @@ A later relevant failed pass or a relevant invocation still in flight at cutoff 
 
 Supported physical clients are framed 1280 × 720 and 1920 × 1080 inside one monitor, plus an unframed 1920 × 1080 client exactly covering a monitor in CS3's native borderless mode. `fullscreen-window` describes measured geometry. The game setting and live desktop presentation establish whether the mode is borderless. An HWND, size and style alone cannot establish a swap chain's mode. The monitor, physical size, DPI, foreground state, HWND and framed/fullscreen classification participate in viewport retirement.
 
+### System messages with leading color
+
+On Japanese Steam build 16668702, only system preparation at RVA `3d96e1` can supply the `system-color` plan. Display must start at the leading binary `0b` of the decoded page. A later page in the same buffer can start immediately after `02`. Separator entry, additional controls, printable commands, blank or repeated rows and missing final `02` are excluded. Each ordinary row is at most 96 UTF-8 bytes. The complete body must reproduce capture, with `01` as newline. The color byte contributes no captured scalar. Mouse and keyboard use captured indices directly, skipping newline cells.
+
+The display manager must agree with preparation. A missing guarded display owner leaves binding pending. A known conflicting owner rejects the plan. A fresh mode-3 parser invocation must establish the embedded `MsgWindow` at manager + `42870`, vtable RVA `7f7e90`, with active nonclosing flags, exact external source and page offset. Entry RBX, the guarded saved owner, saved manager and command owner must agree. The ordinary `PopupMsgWindow` retains its separate type and dismissal checks.
+
+Enabled dispatches at offsets 0 and 1 with empty body scratch must precede the wrappers. Each wrapper needs one ordered unshifted draw with matching stack, terminated scratch, source, delimiter, glyph keys and metrics. Caller-rejected visits consume the draw budget. A failed or unfinished relevant invocation withholds any buffered candidate. Conflicting complete layouts stop sampling. Publication rechecks the current occurrence, bytes, binding and command state. The host requires the same plan, identity projection and complete in-bounds measured rows. The normal viewport gates apply.
+
+The binding can support OCR independently of native row completion. Close at `489280` writes EAX through RCX. The separate reset at `48a348` writes a zero 64-bit RDI through RBX. Either retires the matching system occurrence. Binding loss, replacement and shutdown also retire it. Focus or viewport loss clears lookup and requires a fresh capture. Official English still depends on its own script identity. [Qualification and limits](../investigations/cs3-system-color-qualification.md)
+
 ## Lookup projection
 
 `lookup_text` contains the captured text with confirmed invisible command spans removed. An optional `lookup_indices` array maps each projected scalar index back to its captured scalar index. An absent array means the identity mapping. Authored newlines remain in both index spaces and are flattened in the Yomitan DOM adapter for scanning across rows. The adapter converts the selected projected scalar to UTF-16 at the DOM boundary, so supplementary characters retain their correct offsets.
