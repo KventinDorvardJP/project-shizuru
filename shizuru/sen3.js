@@ -491,6 +491,9 @@ function installHooks() {
     let dismissalError;
     let positioning;
     function invalidatePage(id, reason, retiredNs) {
+        // A displayed continuation can still use its original command. A
+        // retired system window cannot lend that command to a later display.
+        if (id === pageId && preparedIdentity?.system && reason !== "page-replaced") preparedIdentity = null;
         if (pendingIdentity?.id === id) pendingIdentity = null;
         if (displayedIdentity?.id === id) displayedIdentity = null;
         send({ type: "page-invalidated", pageId: id, reason,
@@ -499,7 +502,7 @@ function installHooks() {
     try {
         dismissal = installTextboxDismissal(image, (object, reason, retainsType, nextFlags) => {
             positioning?.dismiss(object, reason, retainsType, nextFlags);
-            if (preparedIdentity?.textbox?.equals(object)) {
+            if (!preparedIdentity?.system && preparedIdentity?.textbox?.equals(object)) {
                 preparedIdentity = null;
                 pendingIdentity = null;
             }
@@ -536,7 +539,15 @@ function installHooks() {
         } finally {
             specimens?.decoded(preparation, pages, failure);
         }
-        if (identity && pages.length) preparedIdentity = identity.collect(this.context, trace.frontier);
+        if (identity && pages.length) {
+            preparedIdentity = identity.collect(this.context, trace.frontier, pages.find(page => page.system)?.system);
+        }
+    }
+
+    function verifySystemIdentity(id, page, object) {
+        if (id !== pageId || !preparedIdentity?.system) return;
+        const evidence = identity.systemBound(preparedIdentity, page, object);
+        send({ type: "script-identity", game: "sen3", pageId: id, scriptEvidence: evidence });
     }
 
     function verifyPendingIdentity(context) {
@@ -568,8 +579,12 @@ function installHooks() {
                 positioning?.replaceShadow();
                 const id = ++pageId;
                 const capturedNs = positioning?.captureTime();
+                if (page.system) page.system.displayError = systemDisplayError(page.system, this.context, dismissal);
                 const scriptEvidence = identity?.displayed(preparedIdentity, page, this.context);
-                pendingIdentity = scriptEvidence?.status === "awaiting-textbox" ? { id, page, attempts: 0 } : null;
+                const pending = scriptEvidence?.status === "awaiting-textbox";
+                // System identity can only be completed by a fresh typed parser
+                // binding. Generic display retries lack that lifetime evidence.
+                pendingIdentity = pending && !page.system ? { id, page, attempts: 0 } : null;
                 displayedIdentity = scriptEvidence && !scriptEvidence.status
                     ? { id, textbox: preparedIdentity.textbox } : null;
                 send({ type: "dialogue", game: "sen3", text: page.text, pageId: id,
@@ -580,7 +595,7 @@ function installHooks() {
                     ...(capturedNs === undefined ? {} : { capturedNs }),
                     ...(scriptEvidence === undefined ? {} : { scriptEvidence }) });
                 specimens?.display(id, page, this.context, capturedNs, this.threadId);
-                positioning?.showPage(id, page, this.context);
+                positioning?.showPage(id, page, this.context, pending && page.system ? verifySystemIdentity : null);
             } else verifyPendingIdentity(this.context);
             specimens?.cursor(this.threadId, this.context);
         }));

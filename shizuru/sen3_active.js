@@ -84,6 +84,21 @@ function rubyDrawRoles(image) {
 
 // The embedded MsgWindow and PopupMsgWindow share their body renderer. Only
 // the embedded window uses this slot, vtable and system lifetime policy.
+function systemDisplayError({ manager, owner }, context, dismissal) {
+    try {
+        if (!context.rbp.sub(0x20).readPointer().equals(manager)) return "system display manager mismatch";
+    } catch (_) {
+        return "unreadable system display manager";
+    }
+    // A missing guarded owner at display is provisional. Never discard a
+    // known conflict by applying the popup type test.
+    try {
+        const displayed = dismissal.textboxObject(context.rbp, false);
+        if (displayed && !displayed.equals(owner)) return "system display owner mismatch";
+    } catch (_) { /* A fresh guarded parser bind is still required. */ }
+    return null;
+}
+
 function currentSystemWindow({ owner, vtable, manager, source, start }, commandOwner) {
     return !commandOwner.isNull() && commandOwner.add(0x1ce8).readPointer().equals(manager) &&
         owner.readPointer().equals(vtable) && (owner.add(0xb0).readU32() & 5) === 1 &&
@@ -242,6 +257,13 @@ function samplePageWindow(image, sites, sample, bind, bindMeasured, currentMeasu
                     if (sample.page.system && frame.qualified && sample.textbox &&
                         !sample.textbox.equals(this.context.rbx)) {
                         return clear("textbox-binding-changed");
+                    }
+                    // A completed, current mode-3 bind can establish script
+                    // identity even when the renderer has no rows to publish.
+                    if (sample.onSystemBound && frame.bound && frame === latestRelevant && !pending.size &&
+                        commandEnabled(frame)) {
+                        sample.onSystemBound(sample.id, sample.page, sample.textbox);
+                        sample.onSystemBound = null;
                     }
                     if (frame !== latestRelevant || !frame.matches || frame.wrapperStack ||
                         frame.prefixStep !== measuredBody.dispatchOffsets.length ||
@@ -562,7 +584,8 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
                 sample.bindingTimer = setInterval(() => currentMeasured(sample), 75);
                 if (ocr) send({ type: "page-lookup-bound", pageId: sample.id, boundNs: captureTime() });
             }
-            return frame.valid && commandEnabled(frame);
+            frame.bound = frame.valid && commandEnabled(frame);
+            return frame.bound;
         }
         if (entry.measuredBody.emptyPrefixScratch) bindLookup(sample, context, true);
         return frame.valid && commandEnabled(frame, true) &&
@@ -692,7 +715,7 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
             shadow?.clear("detached");
             retire();
         },
-        showPage(id, page, context) {
+        showPage(id, page, context, onSystemBound) {
             retire();
             shadow?.show(id, page, context);
             const measuredBody = page.preparedEntry?.measuredBody;
@@ -748,18 +771,9 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
             if (page.system) {
                 if (!geometry) return report(active, detail, [], 0, false);
                 const sample = active;
+                if (page.system.displayError) return report(sample, page.system.displayError, [], 0, false);
+                sample.onSystemBound = onSystemBound;
                 try {
-                    if (!context.rbp.sub(0x20).readPointer().equals(page.system.manager)) {
-                        throw new Error("system display manager mismatch");
-                    }
-                    // A missing guarded owner at display is provisional. Never
-                    // discard a known conflict by applying the popup type test.
-                    let displayed;
-                    try { displayed = dismissal.textboxObject(context.rbp, false); }
-                    catch (_) { /* A fresh guarded parser bind is still required. */ }
-                    if (displayed && !displayed.equals(page.system.owner)) {
-                        throw new Error("system display owner mismatch");
-                    }
                     sample.stopSystem = watchSystemWindow(image, page.system, reason => {
                         if (active === sample) clear(reason);
                     });
