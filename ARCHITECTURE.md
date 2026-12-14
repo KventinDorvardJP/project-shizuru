@@ -452,7 +452,7 @@ Status: Established
 
 The architecture should accommodate locally stored localization databases.
 
-Rewrite+ is a potential future use case involving dialogue extracted from its official Japanese and English releases.
+The [Rewrite+ investigation](docs/investigations/rewrite-english/README.md) tested independent lookup from two local Siglus archives. On the tested Japanese build the VM supplied a scene, instruction and source span. The English build changed some script and wait boundaries. A corresponding English record alone cannot establish which text is safe to show. Provider design and integration remain open.
 
 Status: Undecided
 
