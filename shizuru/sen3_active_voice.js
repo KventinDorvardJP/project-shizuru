@@ -103,7 +103,9 @@ function installActiveVoice(image, captureTime) {
     const sites = [
         [0x136206, "e8 c5 d0 35 00", prepare],
         [0x136eab, "e8 d0 a9 1c 00", draw],
-        [0x2e31ca, "33 c0 4c 8d 5c 24 50", finishPass],
+        // The error branch jumps past xor eax,eax with its own return value.
+        // Observe the common five-byte LEA and leave both paths' EAX intact.
+        [0x2e31cc, "4c 8d 5c 24 50", finishPass],
         // Observe entry before the shared MsgWindow close/reset writes.
         // Unrelated windows, including ordinary system text, stay independent.
         [0x489270, "8b 81 b0 00 00 00 85 c0", c => {
@@ -130,6 +132,7 @@ function installActiveVoice(image, captureTime) {
                 }
             }));
         }
+        Interceptor.flush();
     } catch (error) {
         for (const listener of listeners) listener.detach();
         throw error;

@@ -737,7 +737,6 @@ function installHooks() {
     if (typeof installActiveVoice === "function") {
         try {
             installActiveVoice(image, positioning.captureTime);
-            Interceptor.flush();
             activeVoice = "ready";
         } catch (_) {
             // Optional subtitles must not disable ordinary capture or dictionary lookup.

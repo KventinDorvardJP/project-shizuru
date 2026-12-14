@@ -9,12 +9,12 @@ const table = 0x1000, rows = 0x1800, row = rows + 591 * 0x38, text = 0xb000, com
 const slot = 3, entry = owner + 0x880 + slot * 0x34, buffer = window + 0x178;
 const japanese = " 一行目。\n#4R漢字#𠮷です。 ";
 const sites = new Map([
-    [0x136206, "e8c5d03500"], [0x136eab, "e8d0a91c00"], [0x2e31ca, "33c04c8d5c2450"],
+    [0x136206, "e8c5d03500"], [0x136eab, "e8d0a91c00"], [0x2e31cc, "4c8d5c2450"],
     [0x489270, "8b81b000000085c0"], [0x48a2c0, "48895c2408574883ec20488bd933ff"],
     [0x1374a0, "48897c24084533c9"],
 ]);
 
-function fixture({ mismatch, failAt, clock = () => "123456789" } = {}) {
+function fixture({ mismatch, failAt, flush = () => {}, clock = () => "123456789" } = {}) {
     const callbacks = new Map(), events = [];
     const memory = Buffer.alloc(owner + 0x1000);
     const put = (address, value) => memory.writeBigUInt64LE(BigInt(value), address);
@@ -30,7 +30,7 @@ function fixture({ mismatch, failAt, clock = () => "123456789" } = {}) {
         readUtf8String: n => decode.decode(memory.subarray(address, address + n)),
         readByteArray(n) {
             const data = Buffer.from(sites.get(address - base), "hex");
-            if (address === base + mismatch) data[0] ^= 1;
+            if (address === base + mismatch) data[data.length - 1] ^= 1;
             return Uint8Array.from(data.subarray(0, n)).buffer;
         },
     });
@@ -59,7 +59,7 @@ function fixture({ mismatch, failAt, clock = () => "123456789" } = {}) {
     memory.write(japanese, buffer);
 
     const install = vm.runInNewContext(source + "\ninstallActiveVoice", {
-        Interceptor: { attach(address, callback) {
+        Interceptor: { flush, attach(address, callback) {
             const site = address.address - base;
             if (site === failAt) throw new Error("mock attach failed");
             callbacks.set(site, callback);
@@ -68,13 +68,15 @@ function fixture({ mismatch, failAt, clock = () => "123456789" } = {}) {
         send: message => events.push(structuredClone(message)),
     });
     function fire(site, context = {}) {
-        callbacks.get(site).call({ context: Object.fromEntries(
-            Object.entries(context).map(([register, address]) => [register, ptr(address)])) });
+        const registers = Object.fromEntries(
+            Object.entries(context).map(([register, address]) => [register, ptr(address)]));
+        callbacks.get(site).call({ context: registers });
+        return registers;
     }
     const prepare = changes => fire(0x136206,
         { rcx: window, rsi: owner, rbp: row, rdx: text, r14: command, ...changes });
     const draw = changes => fire(0x136eab, { rcx: app, rbx: window, r9: buffer, rdi: buffer, ...changes });
-    return { events, memory, put, word, alpha, fire, prepare, draw, callbacks, finish: () => fire(0x2e31ca),
+    return { events, memory, put, word, alpha, fire, prepare, draw, callbacks, finish: () => fire(0x2e31cc),
         install: () => install({ base: ptr(base) }, clock) };
 }
 
@@ -102,9 +104,34 @@ test("only a positive Active Voice text draw publishes the resolved row, once pe
     assert.deepEqual(f.events.map(e => [e.occurrenceId, e.state]), [[1, "pending"], [1, "invalidated"], [2, "pending"]]);
 });
 
-test("close, reset, area change and a missing render pass retire without reviving on redraw", () => {
+test("normal and renderer-error exits retire a missing draw without changing the native result", () => {
+    // Build 16668702 rel32 targets. The normal path executes a two-byte
+    // xor eax,eax. The error jump bypasses that instruction after mov eax,edi.
+    const clearResult = 0x2e2aa8 + 6 + 0x71c;
+    const errorExit = 0x2e2d22 + 5 + 0x4a5;
+    assert.equal(clearResult, 0x2e31ca);
+    assert.equal(errorExit, 0x2e31cc);
+    for (const [exit, result] of [[clearResult + 2, 0], [errorExit, 0x80000001]]) {
+        const f = fixture();
+        f.install();
+        assert.equal(f.callbacks.has(clearResult), false, "a detour here would span the error target");
+        assert.ok(f.callbacks.has(exit));
+        f.prepare();
+        f.draw();
+        f.finish();
+        const registers = f.fire(exit, { rax: result });
+        assert.equal(registers.rax.address, result);
+        assert.equal("eax" in registers, false);
+        f.draw();
+        f.finish();
+        assert.deepEqual(f.events.slice(1), [
+            { type: "active-voice", game: "sen3", state: "invalidated", occurrenceId: 1, reason: "not-drawn" }]);
+    }
+});
+
+test("close, reset and area change retire without reviving on redraw", () => {
     for (const [site, object, reason] of [[0x489270, window, "native-close"], [0x48a2c0, window, "native-reset"],
-        [0x1374a0, owner, "queue-reset"], [0x2e31ca, owner, "not-drawn"]]) {
+        [0x1374a0, owner, "queue-reset"]]) {
         const f = fixture();
         f.install();
         f.prepare();
@@ -161,8 +188,19 @@ test("queued, closing, detached, rebound and mismatched text draws cannot start 
     }
 });
 
+test("a failed optional flush detaches every Active Voice listener and preserves other hooks", () => {
+    const f = fixture({ flush() {
+        assert.equal(f.callbacks.size, sites.size + 1);
+        throw new Error("mock flush failed");
+    } });
+    const ordinary = () => {};
+    f.callbacks.set(0x301e76, ordinary);
+    assert.throws(f.install, /mock flush failed/);
+    assert.deepEqual([...f.callbacks], [[0x301e76, ordinary]]);
+});
+
 test("the optional adapter cleans up incomplete installation and suppresses unclocked draws", () => {
-    for (const options of [{ mismatch: 0x2e31ca }, { failAt: 0x1374a0 }, { clock: () => null }]) {
+    for (const options of [{ mismatch: 0x2e31cc }, { failAt: 0x1374a0 }, { clock: () => null }]) {
         const f = fixture(options);
         assert.throws(f.install, /site mismatch|mock attach failed|clock unavailable/);
         assert.equal(f.callbacks.size, 0);
