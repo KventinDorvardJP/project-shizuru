@@ -1,8 +1,10 @@
 # Rewrite+ English scenario correspondence
 
+**[Run the experimental English preview](PREVIEW.md)** · The [owner's #51 amendment](https://github.com/KventinDorvardJP/project-shizuru/issues/51#issuecomment-7701752368) authorizes a separate click-through display for personal evaluation, including clearly marked record-only candidates. The investigation below describes the original strict resolver, which still withholds those literals.
+
 [Issue #51](https://github.com/KventinDorvardJP/project-shizuru/issues/51) · [Japanese capture](../rewrite-capture.md) · [Native page evidence](../rewrite-positioning.md) · [Provider precedent](../../specifications/cs3-local-official-english.md#live-overlay)
 
-**2026-12-14 · Partially feasible.** On the tested Japanese build we can identify the current literal directly from the VM and find a corresponding English record without reading from the start of the route. All ten fresh completed Japanese pages had structural English counterparts. Four passed the prototype's page checks, including both visual wraps. Six had a unique matching voice cue, but a preceding script call left the English page boundary unresolved. The reader withheld their text. No English UI was enabled.
+**2026-12-14 · Partially feasible.** On the tested Japanese build we can identify the current literal directly from the VM and find a corresponding English record without reading from the start of the route. All ten fresh completed Japanese pages had structural English counterparts. Four passed the prototype's page checks, including both visual wraps. Six had a unique matching voice cue, but a preceding script call left the English page boundary unresolved. The reader withheld their text. The original trial ran without a display.
 
 The strongest evidence is the combination of loaded scene identity, a specific executed instruction, a fully consumed and revealed Japanese span, and a separately located English command between verified boundaries. Using a shared numeric offset, read flag, line number or matching Japanese text alone is unsafe. **Investigate the unresolved call and overflow cases before production.**
 
@@ -109,7 +111,7 @@ The first reader missed the void pop following the voice call. Kotarou corrected
 
 **Separate retrospective check.** For narration, wrapping and duplicates I compared the private 51 completed bodies from [#49's second attachment](../rewrite-positioning.md#live-diagnostic-qualification) to the ordered compiled literals of scene 69. One contiguous run matched all 51 starting at zero-based text ordinal 6983. These are modeled PCs, since #49 captured no live IP. Independent lookup at those PCs gave nine unique-voice and 21 inferred candidates, including wrapped narration on pages 34 and 35. The other 21 abstained. Identical five-unit bodies on pages 9 and 36 occurred 135 times in the scene. Their modeled PCs 1186902 and 1190192 led to abstention and a unique-voice match respectively. Across that scene, 18 distinct repeated Japanese bodies had more than one English literal among eligible candidates. Text alone loses occurrence identity.
 
-There was no live route change, reload, overflow or English display comparison in #51. Repeated PCs and reload have synthetic coverage. The earlier [#48 repeated save](../rewrite-capture.md#live-checks) established repeated capture only. The ten fresh samples cannot qualify other scripts, font settings, controls or routes.
+The original strict trial covered no live route change, reload, overflow or English display comparison. The later [preview trial](PREVIEW.md#owner-trial-on-2026-12-14) let the owner compare English candidates with the Japanese game. Repeated PCs and reload have synthetic coverage. The earlier [#48 repeated save](../rewrite-capture.md#live-checks) established repeated capture only. The ten fresh samples cannot qualify other scripts, font settings, controls or routes.
 
 ## Recommendation and review
 
