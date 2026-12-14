@@ -38,6 +38,8 @@ The display must start at the exact page cursor with the same manager and no kno
 
 The system lifetime retires pending and published work on close, reset, binding loss, replacement and detachment. The host and overlay discard stale updates using the same session, page and viewport rules as ordinary dialogue. [Execution evidence and tests](../investigations/cs3-system-english/README.md)
 
+The [four additional reading forms](cs3-positioning-contract.md#system-reading-without-measured-geometry) use the same executed `0x22` and loader checks. A continuation shares preparation, opcode and PC with its predecessor. Its own invocation starts on the verified `03` following `02`. The preparation snapshot and parser accounting include the separator, while the displayed identity starts immediately after it. A single-page trailing `06` stays in the span. Identity requires a complete guarded pass through `02` and the matching original bytes. Never reuse the predecessor's identity or choose a location by text. A failed resource check with an otherwise intact bound page can still allow dictionary OCR. [Installed locators and live results](../investigations/cs3-system-reading/README.md)
+
 ## Validation on 2026-12-09
 
 Windows 11 x64, Python 3.12.10, Frida 17.30.1 and the fingerprinted Japanese Steam executable. The owner advanced naturally available dialogue at 1920 × 1080 borderless with the Yomitan and Windows OCR overlay. There was no historical replay.

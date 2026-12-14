@@ -4,7 +4,7 @@ Issue #20 provides a preparation command and a read-only Python lookup for the f
 
 ## Prepare and check an installation
 
-If you already have the verified #20 production index at `.local/i20-index.json.gz`, copy it to the documented default path from the repository root. The operation keeps the old file and refuses to overwrite an existing destination. Alternatively, pass the existing path with `--official-index .local/i20-index.json.gz`. Research indexes from earlier issues use a different format.
+For the original #20 mappings, the verified index at `.local/i20-index.json.gz` is still supported. You can pass `--official-index .local/i20-index.json.gz` or copy it to the default path from the repository root. The following operation keeps the old file and refuses to overwrite an existing destination. Skip the copy for a new installation. Earlier research indexes use a different format.
 
 ```powershell
 $prepared = (Resolve-Path .local/i20-index.json.gz).Path
@@ -22,16 +22,29 @@ git -C .local/sen-scripts-decompiler checkout 0e841a9ee1a759c9556d38ed1593630540
 .\tools\build_cs3_decoder.ps1 -Source .local/sen-scripts-decompiler
 
 $game = 'C:/Program Files (x86)/Steam/steamapps/common/The Legend of Heroes Trails of Cold Steel III'
-python -m shizuru.sen3_localization prepare $game .local/cs3-localization.json.gz `
+.\.venv\Scripts\python.exe -m shizuru.sen3_localization prepare $game .local/cs3-localization.json.gz `
     --decoder .local/cs3-decoder/cs3_decoder.dll
 ```
+
+For an upgrade, keep the old index and use a fresh destination **instead of running the last command above**. With the same bridge and `$game`, prepare the current reader metadata once. If the destination already exists, check which index you have before replacing it.
+
+```powershell
+$index = '.local/i42/reading.json.gz'
+if (-not (Test-Path -LiteralPath $index)) {
+    New-Item -ItemType Directory -Force -Path .local/i42 | Out-Null
+    .\.venv\Scripts\python.exe -m shizuru.sen3_localization prepare $game $index `
+        --decoder .local/cs3-decoder/cs3_decoder.dll
+}
+```
+
+Select it with `--official-index .local/i42/reading.json.gz`. Reader revisions `cs3-narrow-page-1` and `cs3-narrow-page-2` use the same decoder, manifest and correspondence policy. The second revision retains the 72,491 earlier page mappings and adds 61 single-page candidates on the qualified installation. The old index already includes both #42 continuations. It lacks the trailing-control mappings.
 
 The build verifies the two upstream headers by SHA-256. Preparation checks the Japanese executable and the full 460-pair corpus digests before decoding. It reads the installed files under `data/scripts/<family>/dat` and `data/scripts/<family>/dat_en`. It prints candidate counts and atomically writes a compressed JSON index of metadata. It exits unavailable if either language is missing from the qualified corpus or the installation differs. Keep the index, downloaded source, compiled bridge, receipts and game files local. A different corpus requires decoder qualification against that corpus.
 
 Save a previously seen #19 `script_identity` object, or one JSON event containing it, in `.local/seen-page.json`. The diagnostic prints provenance or the unavailable reason and exits with status 1 when unavailable. Add `--show-text` to print the selected official page locally.
 
 ```powershell
-python -m shizuru.sen3_localization lookup $game .local/cs3-localization.json.gz .local/seen-page.json
+.\.venv\Scripts\python.exe -m shizuru.sen3_localization lookup $game .local/cs3-localization.json.gz .local/seen-page.json
 ```
 
 The bridge uses the pinned SenScriptsDecompiler headers for instruction extents and branch operand locations. It compiles without Qt or QXlsx, and only preparation loads the bridge. The runtime reader uses Python's standard library. [Upstream license](https://github.com/TwnKey/SenScriptsDecompiler/blob/0e841a9ee1a759c9556d38ed1593630540aedf2f/LICENSE.md) · [Local license notice](../../licenses/sen-scripts-decompiler-MIT.txt) · [Validation and provenance review](../investigations/cs3-correspondence/production.md)
@@ -68,9 +81,13 @@ Provider readiness and page outcome travel in `translation-provider` and `transl
 
 The click-through presenter applies foreground, full-client and fresh-page gates. English has its own offscreen bitmap and native window. Yomitan lookup transitions and Shift release can clear the lookup window while the current English stays visible. The subtitle wraps as plain text and preserves authored line breaks. The renderer omits recognized ruby annotations and presentation markup such as leading expression/motion/balloon groups, numeric `#B[…]` and the observed `#0T#2F` pair. Unknown markup stays literal. Unsupported byte controls, unmapped pages and pagination conflicts remain unavailable. Equal-count inference can miss text moved between pages. [Launch options](../../README.md#official-english-subtitles) · [Issue #21](https://github.com/KventinDorvardJP/project-shizuru/issues/21) · [Issue #26 correction](https://github.com/KventinDorvardJP/project-shizuru/issues/26#issuecomment-7584895815)
 
+The [#42 display audit](../investigations/cs3-system-reading/README.md) extends the projection to verified single-letter and decimal commands, expression, motion, balloon and related bracket or underscore forms, and supported adjacent groups. In particular, a `T` control ends before an authored initial and hyphen. Numeric `P` can directly precede prose. The renderer scans the original text once, preserves the ruby base, punctuation and authored line breaks, and leaves unknown bracket families, ambiguous identifiers and possible icons literal. It never edits the installed files, index, returned text or source metadata.
+
 ### Green system pages
 
 For [qualified green system messages](cs3-script-identity.md#embedded-green-system-messages), the initial unavailable result can be superseded by late execution identity on the same page. The existing reader verifies the JP resource, executed PC and displayed span and selects the corresponding installed English page under the same policy as ordinary dialogue. Only that page goes to the subtitle layer. The lookup can finish before character geometry is available. Auto still waits for safe placement, and the manual settings retain their existing behavior. [Paired resources and live evidence](../investigations/cs3-system-english/README.md)
+
+Two first continuations can use their own exact page spans and the existing guarded equal-count rule. The two additional single-page shapes require a no-speaker `22 ff ff` header, `0b` and a plain line or `0c` and the qualified two-line layout, then exactly `06 02 00`. The two-line form can carry the verified inline color sequence or the plain counterpart. Only a complete matched frame permits consuming `0c` and `06`. Printable colors remain in the reader result. The loaded resource, execution, owner and [page checks](cs3-script-identity.md#embedded-green-system-messages) still apply.
 
 ### Automatic placement
 
@@ -80,7 +97,9 @@ Dismissal-bound native cell geometry supplies a padded extent in the current cli
 
 Windows placement needs at least half of the projected tokens, with a minimum of three. An unmatched authored row of up to four tokens can be covered by the band when its adjacent authored row has at least five aligned Japanese tokens. Short rows outside the observed extent receive extra vertical clearance. The existing speaker-label and character alignment rules still govern dictionary cells. A Shift lookup request takes priority and can cancel a placement capture or OCR stage. A current Windows dictionary result can supply corroborated placement from the same frame. Placement runs independently of dictionary activation and launches no neural recognition.
 
-The OCR band's result is tied to the attachment, occurrence and viewport epoch. Native geometry takes priority when it arrives. The renderer can reuse the displayed bitmap when new placement evidence leads to the same measured position. Capture turnover, an unsafe position or a stale viewport still clears it. A position-only window move preserves client-local geometry. After focus loss or a viewport change, open a fresh page. Native cells and the Windows OCR band approximate where the Japanese text is drawn. Missing Windows components, unreadable rows, unbound dialogue and unusual layouts can leave English hidden. [Evidence and limitations](../investigations/cs3-live-official-subtitles.md#native-first-scheduling-and-stable-rendering)
+For the four #42 forms, the existing second Windows attempt waits until at least two seconds after capture to allow reveal. The single-line `0b` notice with trailing `06` can also reuse a newly published Shift dictionary result from PP-OCRv5 Mobile. It needs the same current subtitle request, viewport and position revision, one matched row, exactly all projected token indices in order, no withheld speaker cells and a passing protected-band check. An existing placement takes precedence. This reuse adds no OCR request. The log source is `dictionary-pp-ocrv5-mobile`.
+
+The OCR band's result is tied to the attachment, occurrence and viewport epoch. Native geometry takes priority when it arrives. The renderer can reuse the displayed bitmap when new placement evidence leads to the same measured position. Capture turnover, an unsafe position or a stale viewport still clears it. A position-only window move preserves client-local geometry. After focus loss or a viewport change, open a fresh page. Native cells and OCR bands approximate where the Japanese text is drawn. Missing Windows components, unreadable rows, unbound dialogue and unusual layouts can leave English hidden. [Evidence and limitations](../investigations/cs3-live-official-subtitles.md#native-first-scheduling-and-stable-rendering)
 
 #### Optional panel-assisted retry
 

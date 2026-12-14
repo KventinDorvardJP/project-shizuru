@@ -229,7 +229,7 @@ If the OCR positions are still missing or incomplete after the page reveals, rel
 
 ### Opt-in hybrid OCR trial
 
-Build the OCR helper again and install the isolated x64 Python 3.12 environment from the repository root. The detector and recognizer are the ONNX exports used in the comparative study. The worker verifies both hashes before initialization and keeps the CPU model loaded while the game attachment is active. [Verified hashes and study](docs/investigations/cs3-local-ocr-comparison.md#reproduce-the-comparisons) · [License notices](licenses/ocr-provenance.md)
+Build the OCR helper again and install the isolated x64 Python 3.12 environment from the repository root. The detector and recognizer are the ONNX exports used in the comparative study. The worker verifies both hashes before initialization and keeps the CPU model loaded while the game attachment is active. Expand **Reproduce the comparisons** in the [OCR study](docs/investigations/cs3-local-ocr-comparison.md) for the verified hashes. [License notices](licenses/ocr-provenance.md)
 
 ```powershell
 npm.cmd --prefix overlay run build:ocr
@@ -265,7 +265,7 @@ In OBS, Display Capture can include the desktop overlay in the stream. Game Capt
 
 ### Official English subtitles
 
-Use the qualified Japanese Steam build and its original installed English script resources. The overlay uses the running game's installation and defaults to `.local/cs3-localization.json.gz`. Use an existing verified production index or prepare it once using the #20 setup. If your production index is at `.local/i20-index.json.gz`, the setup explains how to copy it to the default path without overwriting an existing file. [Index preparation and supported resources](docs/specifications/cs3-local-official-english.md#prepare-and-check-an-installation)
+Use the qualified Japanese Steam build and its original installed English script resources. The overlay uses the running game's installation and defaults to `.local/cs3-localization.json.gz`. Existing #20 indexes still work for their original pages. To include the two newly supported single-page system notices, [prepare a v2 index](docs/specifications/cs3-local-official-english.md#prepare-and-check-an-installation) and select that file with `--official-index`.
 
 ```powershell
 npm.cmd --prefix overlay start -- --full-client --gameplay --yomitan --ocr --official-english
@@ -275,7 +275,13 @@ Open fresh dialogue in framed 1280 × 720 or borderless 1920 × 1080. Auto place
 
 Auto uses bound native geometry first. When needed, it can use the Windows OCR helper and Japanese language capability from the [OCR setup](#optional-cs3-ocr-fallback). This placement check runs independently of the `--ocr` and `--yomitan` flags and needs no Shift press. An optional panel detector can help on the second attempt when full-window OCR misses the Japanese text. [Panel detector setup](docs/specifications/cs3-local-official-english.md#optional-panel-assisted-retry)
 
-Hold **Shift** as usual when you want to use Yomitan. Use `--official-index <path>` to select a different production index, or omit `--official-english` to disable English subtitles.
+For the [four additional system message forms](docs/investigations/cs3-system-reading/README.md), use the [hybrid OCR setup](#opt-in-hybrid-ocr-trial) and the following example with a separately prepared v2 index.
+
+```powershell
+npm.cmd --prefix overlay start -- --full-client --indices --yomitan --mouse-lookup --hybrid-ocr --official-english --official-index .local/i42/reading.json.gz
+```
+
+Hold **Shift** on a fresh page for dictionary OCR. Wait for the character outlines, then hover or use the arrow keys. Only matched characters receive outlines. Auto can show English before lookup. When Windows OCR misses the Japanese area, English may appear only after Shift supplies a usable dictionary result. A quickly dismissed page may never show English. Use `--official-index <path>` for another index, or omit `--official-english` to disable English subtitles.
 
 The subtitle clears on advance or observed native textbox close/reset. Start a fresh page after returning focus or changing display mode. When identity, correspondence, the index or installed resources are unavailable, the subtitle area stays clear and Japanese capture and lookup continue. Conservative and inferred correspondence and the English source span are available with `--log`. Printable markup outside the recognized display rules can appear literally. [Source, lifecycle and presentation limits](docs/specifications/cs3-local-official-english.md#live-overlay)
 

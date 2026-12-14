@@ -53,6 +53,17 @@ Enabled dispatches at offsets 0 and 1 with empty body scratch must precede the w
 
 The binding can support OCR independently of native row completion. Close at `489280` writes EAX through RCX. The separate reset at `48a348` writes a zero 64-bit RDI through RBX. Either retires the matching system occurrence. Binding loss, replacement and shutdown also retire it. Focus or viewport loss clears lookup and requires a fresh capture. Official English still depends on its own script identity. [Qualification and limits](../investigations/cs3-system-color-qualification.md)
 
+### System reading without measured geometry
+
+On the same fingerprint and system sites, [#42](../investigations/cs3-system-reading/README.md) admits four additional forms for reading. They do not publish native cells.
+
+- The first continuation after a qualified exact-start source plan can start with binary `0b` or exactly one retained `#1C`. Its predecessor must have displayed in this preparation, with no intervening retirement other than page replacement. Input points to `03` after `02`. Display starts one byte later. The final page must end at `02 00`.
+- A single page can have `0b` and one plain line, or `0c` and two lines with the exact `#1C`, newline, `#3C`, `#1C` arrangement. Both have a trailing `06 02 00`. No extra controls, unaccounted commands or empty lines qualify.
+
+Skip identified mode-3 layout walks on this source. Check the typed active slot, manager, external source, parser source, owner argument, input address and current offset at genuine entry. Missing guarded draw ownership at initial display can wait. Known conflict blocks binding. A fresh guarded mode-3 invocation must account for every dispatch from the original input, including any separator, color transitions and final `02`, with current saved ownership, enabled commands and matching restored owner at exit. Only this pass can release the lookup binding and trigger the independent [identity check](cs3-script-identity.md#embedded-green-system-messages). No glyph or drawing callback from another pass contributes.
+
+The normal system lifetime applies, including while waiting for a bind. Recheck the prepared bytes, including the predecessor for a continuation. If the input advances before the next display, retire the old output immediately and retain only the verified same-preparation handoff and lifetime watch. On bind, remove only the confirmed printable colors from Auto and dictionary input. Original Japanese, line breaks and captured scalar offsets survive. The first visible index after `#1C` is 3. Hold Shift for dictionary OCR. Recognition may cover only a subset.
+
 ## Lookup projection
 
 `lookup_text` contains the captured text with confirmed invisible command spans removed. An optional `lookup_indices` array maps each projected scalar index back to its captured scalar index. An absent array means the identity mapping. Authored newlines remain in both index spaces and are flattened in the Yomitan DOM adapter for scanning across rows. The adapter converts the selected projected scalar to UTF-16 at the DOM boundary, so supplementary characters retain their correct offsets.
