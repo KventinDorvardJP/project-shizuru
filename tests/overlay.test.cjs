@@ -37,6 +37,131 @@ function official(state, pageId, fields) {
     session_id: 'a', page_id: pageId, text: 'Official opening', method: 'conservative', ...fields });
 }
 
+function voice(state, id, fields) {
+  state.backend({ type: 'active-voice', session_id: 'a', occurrence_id: id,
+    state: 'pending', captured_ns: '101', ...fields });
+}
+
+function voiceEnglish(state, id, fields) {
+  state.backend({ type: 'translation-active-voice', session_id: 'a', occurrence_id: id,
+    output: 'official-en', provider: 'cs3-active-voice', state: 'available', text: 'Current line', ...fields });
+}
+
+test('Active Voice takes only the fixed top position without a page, area, lookup or mapping', () => {
+  const options = { gameplay: true, status: false, lookup: true };
+  for (const subtitlePosition of ['auto', 'bottom', 'top']) {
+    const state = started({ ...options, subtitlePosition });
+    voice(state, 1);
+    assert.equal(state.scene(), null);
+    voiceEnglish(state, 1, { provider: 'cs3-local' });
+    voiceEnglish(state, 1, { output: 'other' });
+    voiceEnglish(state, 1, { state: 'unavailable' });
+    assert.equal(state.scene(), null);
+    voiceEnglish(state, 1);
+    const scene = state.scene();
+    assert.deepEqual(scene.subtitle, { text: 'Current line', position: 'top' });
+    assert.equal(scene.overlayKey, null);
+    assert.deepEqual(scene.cells, []);
+    assert.equal(state.lookupPage(), null);
+    assert.equal(state.page, null);
+    assert.equal(state.official, null);
+    assert.equal(state.subtitleArea, null);
+    voice(state, 1, { state: 'invalidated' });
+    assert.equal(state.scene(), null);
+  }
+  for (const limits of [{}, { subtitlePosition: 'auto', fullClient: false }]) {
+    const disabled = started({ ...options, ...limits });
+    voice(disabled, 1);
+    voiceEnglish(disabled, 1);
+    assert.equal(disabled.scene(), null);
+  }
+});
+
+test('Active Voice rejects retired, repeated, stale and wrong-session messages across display changes', () => {
+  const state = started({ gameplay: true, status: false, subtitlePosition: 'auto' });
+  voice(state, 1);
+  voiceEnglish(state, 1);
+  const first = state.scene().subtitleKey;
+  voice(state, 1);
+  state.viewport({ ...layout, X: -1300 });
+  assert.equal(state.scene().subtitleKey, first);
+  voice(state, 2);
+  voiceEnglish(state, 1);
+  voiceEnglish(state, 3);
+  assert.equal(state.scene(), null);
+  voiceEnglish(state, 2);
+  voice(state, 1, { state: 'invalidated' });
+  assert.notEqual(state.scene().subtitleKey, first);
+  voice(state, 2, { state: 'invalidated' });
+  voice(state, 2);
+  voiceEnglish(state, 2);
+  assert.equal(state.scene(), null);
+  voice(state, 3);
+  state.viewport({ ...layout, State: 'background', epoch: 4, epoch_ns: '110' });
+  voiceEnglish(state, 3);
+  assert.equal(state.scene(), null);
+  state.viewport({ ...layout, epoch: 5, epoch_ns: '120' });
+  assert.equal(state.scene(), null);
+  let id = 3;
+  for (const stamp of ['110', '120', undefined, null, 'bad-clock']) {
+    voice(state, ++id, { captured_ns: stamp, received_ns: '200' });
+    voiceEnglish(state, id);
+    assert.equal(state.scene(), null);
+  }
+  voice(state, ++id, { captured_ns: '121' });
+  voiceEnglish(state, id);
+  assert.ok(state.scene().subtitle);
+  state.viewport({ ...layout, epoch: 6, epoch_ns: '125', Width: 1920, Height: 1080 });
+  assert.equal(state.scene(), null);
+  voice(state, ++id, { captured_ns: '126' });
+  voiceEnglish(state, id);
+  assert.ok(state.scene().subtitle);
+  state.backend({ type: 'session-end', session_id: 'a' });
+  state.backend({ type: 'session-start', session_id: 'b', pid: layout.pid });
+  state.viewport({ ...layout, revision: state.revision });
+  voice(state, 1, { session_id: 'b' });
+  voiceEnglish(state, 1);
+  assert.equal(state.scene(), null);
+  voiceEnglish(state, 1, { session_id: 'b' });
+  assert.ok(state.scene().subtitle);
+  state.end();
+  assert.equal(state.scene(), null);
+});
+
+test('eligible ordinary English keeps its place and Active Voice cannot change lookup or Auto state', () => {
+  for (const subtitlePosition of ['auto', 'bottom', 'top']) {
+    const state = started({ subtitlePosition, lookup: true });
+    event(state, 1, { state: 'pending', received_ns: '101' });
+    official(state, 1, { text: 'Current line' });
+    fallbackArea(state, 1);
+    event(state, 1, { state: 'sampled', position_source: 'ocr', viewport_epoch: 3, position_revision: 1,
+      dismissal_bound: true, lookup_text: '文', cells: [{ ...cell, char_index: 0 }] });
+    const before = state.scene();
+    const lookup = state.lookupPage();
+    const { page, official: pageEnglish, subtitleArea } = state;
+    assert.ok(lookup);
+    assert.equal(before.subtitle.position, subtitlePosition);
+    voice(state, 1);
+    voiceEnglish(state, 1);
+    assert.equal(state.scene().key, before.key);
+    assert.deepEqual(state.lookupPage(), lookup);
+    assert.equal(state.page, page);
+    assert.equal(state.official, pageEnglish);
+    assert.equal(state.subtitleArea, subtitleArea);
+    event(state, 1, { state: 'invalidated' });
+    assert.deepEqual(state.scene().subtitle, { position: 'top', text: 'Current line' });
+    assert.notEqual(state.scene().subtitleKey, before.subtitleKey);
+    event(state, 2, { state: 'pending', received_ns: '102' });
+    official(state, 2);
+    fallbackArea(state, 2);
+    assert.equal(state.scene().subtitle.text, 'Official opening');
+    voice(state, 1, { state: 'invalidated' });
+    event(state, 2, { state: 'invalidated' });
+    voiceEnglish(state, 1);
+    assert.equal(state.scene().subtitle, null);
+  }
+});
+
 test('test target options require the lookup diagnostics', () => {
   const base = ['--full-client', '--indices', '--yomitan'];
   assert.equal(parseOptions(base)['test-target'], undefined);

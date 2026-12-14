@@ -2,6 +2,7 @@ import io
 import json
 from pathlib import Path
 from queue import Queue
+from threading import Event
 import unittest
 from unittest.mock import Mock, patch
 from uuid import UUID
@@ -117,6 +118,121 @@ class OverlayBackendTests(unittest.TestCase):
         self.assertEqual(system_events[3]["reason"], "native-close")
         self.assertEqual([row["type"] for row in rows
                           if row["type"].startswith("session")], ["session-start", "session-end"])
+
+    def test_active_voice_and_page_lookups_retire_independently_without_touching_ocr(self):
+        protocol = io.StringIO()
+        results = Queue()
+        write = protocol.write
+
+        def collect(line):
+            count = write(line)
+            event = json.loads(line)
+            if event["type"] in ("translation-page", "translation-active-voice"):
+                results.put(event)
+            return count
+
+        protocol.write = collect
+        image = Path("game/bin/x64") / overlay_backend.sen3.IMAGE_NAME
+        page_started, page_release, voice_started, voice_release = (Event() for _ in range(4))
+        self.addCleanup(page_release.set)
+        self.addCleanup(voice_release.set)
+
+        def page_lookup(identity):
+            page_started.set()
+            page_release.wait(5)
+            return {"state": "available", "text": "Ordinary page"}
+
+        def voice_lookup(identity):
+            voice_started.set()
+            voice_release.wait(5)
+            return {"state": "available", "text": "Current line", "source": {"record_index": identity["record_index"]}}
+
+        row = {"record_index": 5, "japanese_text": "試験用の台詞"}
+        provider = Mock(side_effect=voice_lookup)
+
+        def capture(frida, adapter, *, source, overlay, stop):
+            self.assertIn("function installActiveVoice", source)
+            with overlay(123, image) as diagnostic:
+                def voice(number, state="pending", **fields):
+                    diagnostic.handle({"type": "active-voice", "game": adapter.GAME_ID, "occurrenceId": number,
+                                       "state": state, "capturedNs": "101", "identity": row, **fields})
+
+                diagnostic.handle({"type": "active-voice-hook", "game": adapter.GAME_ID, "state": "ready"})
+                diagnostic.handle({"type": "dialogue", "game": adapter.GAME_ID, "pageId": 1, "text": "文",
+                                   "capturedNs": "100", "script_identity": {"pc": 10}})
+                self.assertTrue(page_started.wait(2))
+                voice(1)
+                self.assertTrue(voice_started.wait(2))
+                voice(1)
+                voice(2)
+                voice(1, "invalidated", reason="late")
+                voice_release.set()
+                current = results.get(timeout=2)
+                self.assertEqual((current["type"], current["provider"], current["output"], current["occurrence_id"]),
+                                 ("translation-active-voice", "cs3-active-voice", "official-en", 2))
+                self.assertNotIn("page_id", current)
+                self.assertEqual(current["source"], {"record_index": 5})
+                self.assertEqual((diagnostic.page_id, diagnostic.text, diagnostic.position_revision), (1, "文", 0))
+                diagnostic.ocr.reset.assert_called_once_with("100")
+                diagnostic.ocr.retire.assert_not_called()
+                page_release.set()
+                self.assertEqual(results.get(timeout=2)["text"], "Ordinary page")
+
+                diagnostic.handle({"type": "page-invalidated", "pageId": 1, "reason": "native-close"})
+                voice(2, "invalidated", reason="queue-reset")
+                voice(2)
+                voice(3, capturedNs=None)
+                voice(4, capturedNs="bad-clock")
+                voice(5, game="wrong")
+                voice(5)
+                self.assertEqual(results.get(timeout=2)["occurrence_id"], 5)
+                diagnostic.clear()
+                self.assertTrue(results.empty())
+
+        with (
+            patch.object(overlay_backend.sys, "stdout", protocol),
+            patch.object(overlay_backend.sys, "stderr", io.StringIO()),
+            patch.object(overlay_backend, "Thread"),
+            patch.object(overlay_backend, "run_capture", side_effect=capture),
+            patch.object(overlay_backend, "open_official_english", return_value=page_lookup),
+            patch.object(overlay_backend, "open_active_voice", return_value=provider) as open_provider,
+            patch("shizuru.sen3_ocr.OcrFallback"),
+        ):
+            overlay_backend.run_overlay_backend(Mock(), logging=True, lookup=True, ocr=True, auto_subtitles=True,
+                                                official_index="index")
+        open_provider.assert_called_once_with(image)
+        self.assertEqual([call.args[0] for call in provider.call_args_list], [row, row, row])
+        rows = list(map(json.loads, protocol.getvalue().splitlines()))
+        self.assertNotIn("japanese_text", protocol.getvalue())
+        self.assertEqual([event["state"] for event in rows if event["type"] == "active-voice-hook"], ["ready"])
+        self.assertEqual([(event["occurrence_id"], event["state"], event.get("reason")) for event in rows
+                          if event["type"] == "active-voice"], [
+            (1, "pending", None), (1, "invalidated", "replaced"),
+            (2, "pending", None), (2, "invalidated", "queue-reset"),
+            (5, "pending", None), (5, "invalidated", "session-end"),
+        ])
+        self.assertEqual([event["state"] for event in rows if event["type"] == "active-page"],
+                         ["pending", "invalidated"])
+
+    def test_active_voice_requires_official_english(self):
+        protocol = io.StringIO()
+
+        def capture(frida, adapter, *, source, overlay, stop):
+            self.assertNotIn("function installActiveVoice", source)
+            with overlay(123, None) as diagnostic:
+                diagnostic.handle({"type": "active-voice", "game": adapter.GAME_ID, "occurrenceId": 1,
+                                   "state": "pending", "capturedNs": "101"})
+
+        with (
+            patch.object(overlay_backend.sys, "stdout", protocol),
+            patch.object(overlay_backend, "Thread"),
+            patch.object(overlay_backend, "run_capture", side_effect=capture),
+            patch.object(overlay_backend, "open_active_voice") as open_provider,
+        ):
+            overlay_backend.run_overlay_backend(Mock(), logging=True, lookup=True)
+        open_provider.assert_not_called()
+        self.assertEqual([row["type"] for row in map(json.loads, protocol.getvalue().splitlines())],
+                         ["session-start", "session-end"])
 
     def test_lookup_mode_sends_original_text_only_with_a_bound_sample(self):
         protocol, terminal = io.StringIO(), io.StringIO()

@@ -48,7 +48,8 @@ if (!process.versions.electron) {
 
   const tracker = worker();
   const backend = worker();
-  backend.stdin.resume();
+  let viewportWrites = 0;
+  backend.stdin.on('data', () => { viewportWrites++; });
   const events = new EventEmitter();
   const records = [];
   let frame;
@@ -109,6 +110,11 @@ if (!process.versions.electron) {
   const open = received_ns => backend.send({ type: 'active-page', session_id, page_id, state: 'pending', received_ns });
   const official = text => backend.send({ type: 'translation-page', session_id, page_id, output: 'official-en',
     state: 'available', text });
+  const voice = (occurrence_id, state = 'pending') => backend.send({ type: 'active-voice', session_id,
+    occurrence_id, state, captured_ns: '301' });
+  const voiceResult = occurrence_id => backend.send({ type: 'translation-active-voice', session_id,
+    occurrence_id, output: 'official-en', provider: 'cs3-active-voice', source: { record_index: 12 },
+    state: 'available', text: '#3SCurrent line#252c' });
   const input = (gate, shift, keys, pointer) => tracker.send({ lookupInput: gate, epoch,
     lookupHold: hold, shift, keys, ...(pointer ? { pointer, pointerActive: true } : {}) });
   const hasSubtitle = event => event.pixels.top || event.pixels.bottom;
@@ -146,6 +152,8 @@ if (!process.versions.electron) {
     assert.equal(english.pixels.banner, 0);
     await waitFor(2, start, record => record.pixels.banner);
     const lookupStart = records.length;
+    voice(1);
+    voiceResult(1);
     input(gate.id, true, []);
     const keyboardFrame = await waitFor(9, lookupStart);
     assert.equal(keyboardFrame.hold, hold);
@@ -199,6 +207,7 @@ if (!process.versions.electron) {
     const repressed = records.length;
     input(gate.id, true, []);
     await waitFor(9, repressed, record => record.hold === hold);
+    voice(1, 'invalidated');
     assert.deepEqual(subtitleCommands(lookupStart), [], 'lookup transitions leave the independent English layer alone');
 
     const replacedGeometry = records.length;
@@ -255,7 +264,37 @@ if (!process.versions.electron) {
     tracker.send({ ...view, epoch: ++epoch, epoch_ns: '300' });
     await delay(100);
     assert.equal(records.slice(focus).some(record => record.kind === 8 || record.kind === 9), false);
+
+    // A fresh ordinary lookup has no English. Let the independent line use
+    // the subtitle window and verify the actual bitmap while Shift is held.
+    const fresh = records.length;
+    page_id++;
+    open('301');
+    position(1, 120);
+    const freshGate = await waitFor(3, fresh, record => record.id > 0);
+    input(freshGate.id, true, []);
+    await waitFor(9, fresh);
+    const voiceStart = records.length;
+    const writesBefore = viewportWrites;
+    voice(2);
+    voiceResult(2);
+    const line = await waitFor(8, voiceStart);
+    assert.ok(line.pixels.top);
+    assert.equal(line.pixels.bottom, 0);
+    assert.equal(line.pixels.first, 0);
+    voice(2, 'invalidated');
+    await waitFor(7, voiceStart);
+    voiceResult(2);
+    voice(3);
+    voiceResult(3);
+    voice(3, 'invalidated'); // Retired before its bitmap arrives.
+    await delay(100);
+    assert.deepEqual(subtitleCommands(voiceStart).map(event => event.kind), [8, 7]);
+    assert.equal(records.slice(voiceStart).some(event => [0, 3].includes(event.kind)), false);
+    assert.equal(viewportWrites, writesBefore, 'Active Voice never requests placement');
     const logs = readFileSync(logPath, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    const voiceLogs = logs.filter(event => event.type === 'translation-active-voice');
+    assert.ok(voiceLogs.length && voiceLogs.every(event => !('text' in event) && event.source.record_index === 12));
     const ready = logs.find(event => event.type === 'test-target-ready' && event.page_id === 1);
     assert.equal(ready.session_id, session_id);
     assert.equal(ready.source, 'native-qualified');

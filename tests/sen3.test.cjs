@@ -201,7 +201,7 @@ test("native sampler requires an ordered page and rejects conflicting repeats", 
     assert.equal(sample(Array.from({ length: 129 }, () => ["別", 1])).visits, 128);
 });
 
-function activeCapture({ runSite = "movss", rubyFixture = false, ocr = false } = {}) {
+function activeCapture({ runSite = "movss", rubyFixture = false, ocr = false, installActiveVoice } = {}) {
     const parser = 0x301b20;
     const draw = 0x29d8b6;
     const callbacks = new Map();
@@ -243,6 +243,7 @@ function activeCapture({ runSite = "movss", rubyFixture = false, ocr = false } =
     const roleFixture = rubyFixture ? "\nrubyDrawRoles = () => stack => stack.role ?? null;" : "";
     vm.runInNewContext(source + metricFixture + roleFixture, {
         SHIZURU_OCR: ocr,
+        installActiveVoice: installActiveVoice && ((image, clock) => installActiveVoice(image, clock, events.length)),
         Process: {
             arch: "x64",
             mainModule: {
@@ -323,6 +324,24 @@ function activeCapture({ runSite = "movss", rubyFixture = false, ocr = false } =
         textbox,
     };
 }
+
+test("optional Active Voice setup runs before ready and failure leaves ordinary display intact", () => {
+    for (const state of ["ready", "unavailable"]) {
+        let installed;
+        const capture = activeCapture({ installActiveVoice(image, captureTime, eventCount) {
+            installed = [image.name, typeof captureTime, eventCount];
+            if (state === "unavailable") throw new Error("private observer details");
+        } });
+        assert.deepEqual(installed, ["ed8_3_PC_JP.exe", "function", 0]);
+        assert.deepEqual(capture.events, [
+            { type: "ready" }, { type: "active-voice-hook", game: "sen3", state },
+        ]);
+        const text = pointer(["普通", [2, 0]]);
+        capture.prepare(text);
+        capture.display(text);
+        assert.equal(capture.events[2].type, "dialogue");
+    }
+});
 
 test("OCR observes exact textbox ownership before native geometry and retires it when the bytes change", () => {
     const capture = activeCapture({ ocr: true });
