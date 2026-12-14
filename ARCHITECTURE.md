@@ -153,7 +153,7 @@ Game-specific behavior must remain separate from reusable application infrastruc
 
 Each supported game should have an individual identifier and configuration.
 
-CS3 uses `sen3` (console default). Rewrite+ uses `rewrite` (explicit selection).
+CS3 uses `sen3` (console and overlay default). Rewrite+ uses `rewrite` (explicit selection).
 
 Additional Kiseki titles should receive individual identifiers rather than share a single generic Kiseki profile.
 
@@ -183,9 +183,9 @@ Engine-level abstractions should be introduced when actual supported games demon
 
 The [console](shizuru/__main__.py) selects one adapter with `--game`. Both supply a game ID, executable name, SHA-256 and script. The [host](shizuru/capture.py) rejects ambiguous processes, checks the file before attaching, rechecks the PID and path, and creates a fresh script and message queue for each session. After hook readiness it prints the selected game’s `dialogue` text to stdout. Diagnostics go to stderr. A normal exit returns to detection. Ctrl+C detaches. Unexpected session loss or initialization failure ends the command with a diagnostic.
 
-CS3 still assembles additional scripts and can qualify optional script identity. The capture host handles CS3 specimen acknowledgements. The Electron overlay backend selects the CS3 adapter and providers, and uses CS3 event types and the [prefix table](shizuru/engines/phyre/sen3/sen3_prefix_compositions.json). The PowerShell launcher selects only `-sen3`. [Package organization (#47)](https://github.com/KventinDorvardJP/project-shizuru/issues/47)
+The [overlay backend](shizuru/overlay_backend.py) shares the private stdio transport, terminal forwarding and parent shutdown signal. CS3 assembles additional scripts and can qualify optional script identity. Its adapter and providers use CS3 event types and the [prefix table](shizuru/engines/phyre/sen3/sen3_prefix_compositions.json). The capture host handles CS3 specimen acknowledgements. The PowerShell launcher selects only `-sen3`. [Package organization (#47)](https://github.com/KventinDorvardJP/project-shizuru/issues/47)
 
-The [Rewrite+ diagnostic](README.md#rewrite-character-borders) uses the capture host's per-attachment overlay context. Its Python adapter supplies a border and index bitmap directly to the existing Win32 presenter. The presenter tracks the physical client and suppresses obsolete viewport epochs. Native layout, page lifetime and cell validation stay in the Rewrite+ adapter.
+Both Rewrite+ views use the same per-attachment [native validation](shizuru/engines/siglus/rewrite/diagnostics.py). The [standalone diagnostic](README.md#rewrite-character-borders) sends a Python border bitmap directly to the Win32 presenter. The [lookup mode](README.md#rewrite-yomitan-lookup) sends validated client-pixel cells to Electron, which draws the selected cell, dictionary popup and optional diagnostics on the existing offscreen surface. The presenter tracks the physical client and suppresses obsolete viewport epochs.
 
 ## 6. Dialogue event model
 
@@ -289,7 +289,7 @@ Potential sources include:
 - Dialogue box geometry.
 - Coordinate transformations.
 
-On the verified Rewrite+ build, the opt-in diagnostic binds a fresh scenario submission to its destination and ordered layout records. It waits for completed reveal and native glyph collection in the current dialogue wait state. It converts the engine's transformed glyph origins and layout sizes to client cells. Session, occurrence, native visibility and viewport checks govern publication independently of console output. [Evidence and limits (#49)](docs/investigations/rewrite-positioning.md)
+On the verified Rewrite+ build, native mapping binds a fresh scenario submission to its destination and ordered layout records. It waits for completed reveal and native glyph collection in the current dialogue wait state. It converts the engine's transformed glyph origins and layout sizes to client cells. Session, occurrence, native visibility and viewport checks govern publication independently of console output. [Evidence and limits (#49)](docs/investigations/rewrite-positioning.md)
 
 Cold Steel III has a verified native layout for Jessica’s ordinary authored multiline textbox. The automatic diagnostic ties a bounded sample to the effective source cursor of the captured page within one parser invocation, then checks the ordered body runs and fixed metrics. Character cells use decoded Unicode code-point indices. Visibility, other layout cases and interactive readiness remain open. See [the positioning evidence](docs/investigations/cs3-native-character-positioning.md).
 
@@ -354,9 +354,13 @@ Cold Steel III lookup prefers qualified native cells and can use OCR-localized c
 
 Lookup uses a derived projection for confirmed invisible commands. The projection maps back to captured scalar indices. A new positioning revision clears the prior selection, input gate and popup request even when the occurrence and text are identical. [CS3 lookup and positioning contract](docs/specifications/cs3-positioning-contract.md#lookup-projection)
 
-Hold Shift by default to activate lookup. Left and Right move the selected character in reading order. Release Shift or lose game focus to stop lookup input and dismiss lookup. With a dictionary popup visible, Up and Down scroll it without changing the selected character or relying on cursor placement. Support key repeat for scrolling where practical. With no visible popup, Up and Down do not scroll. Verify that controls avoid unintended gameplay input where feasible. Keep modifier configuration a candidate.
+Hold Shift by default to activate lookup. Release Shift or lose game focus to stop lookup input and dismiss lookup. In CS3, Left and Right move the selected character in reading order. With a dictionary popup visible, Up and Down scroll it without changing the selected character or relying on cursor placement. Support key repeat for scrolling where practical. With no visible popup, Up and Down do not scroll. Verify that controls avoid unintended gameplay input where feasible. Keep modifier configuration a candidate.
 
-The owner approved opt-in mouse lookup on the qualified Japanese CS3 build in 1920 × 1080 borderless. The game adapter owns recenter handling, the presenter owns the revocable permit and physical cursor marker, and the existing lookup path selects the current native or OCR cell. Game mouse input continues to pass through. [Owner decision](https://github.com/KventinDorvardJP/project-shizuru/issues/25#issuecomment-7584060074) · [Lookup contract](docs/specifications/cs3-positioning-contract.md#opt-in-mouse-lookup)
+For [Rewrite+](https://github.com/KventinDorvardJP/project-shizuru/issues/50), the original captured body is the lookup text. Each index identifies the same code point through visual wraps and indentation. Electron uses the shared selection and GSM range path. A fresh attachment, occurrence or viewport has its own identity. The accepted map has one revision per occurrence. Unchanged samples renew its 300 ms lifetime, including time in transit. Changed cells, loss of eligibility, a native clear, expiration or a viewport change retire the map permanently for that occurrence. Releasing Shift clears the selection and popup while a valid map can remain available.
+
+Rewrite+ uses the ordinary game cursor. The presenter samples the physical pointer in client coordinates and routes wheel input only over a current visible popup during Shift lookup. The layered window stays nonactivating and click-through. The game itself moves the pointer on arrow presses. [At the owner's request](https://github.com/KventinDorvardJP/project-shizuru/issues/50#issuecomment-7699728361), Shizuru leaves arrow handling to Rewrite+ so that one keypress cannot also trigger an independent lookup step.
+
+The owner approved opt-in mouse lookup on the qualified Japanese CS3 build in 1920 × 1080 borderless. The CS3 adapter owns recenter handling, the presenter owns the revocable permit and physical cursor marker, and the existing lookup path selects the current native or OCR cell. Game mouse input continues to pass through in CS3. [Owner decision](https://github.com/KventinDorvardJP/project-shizuru/issues/25#issuecomment-7584060074) · [Lookup contract](docs/specifications/cs3-positioning-contract.md#opt-in-mouse-lookup)
 
 The existing kiseki-texthooker keyboard pointer keeps the Windows cursor locked, polls arrow edges with `GetAsyncKeyState`, steps by text offset and draws a selection ring. In the owner-supplied review, key events could reach the game, short taps could be missed, modifier state depended on cursor polling, and cursor lock could interfere with wheel scrolling. These cases need live integration checks. [Issue #5 keyboard requirements](https://github.com/KventinDorvardJP/project-shizuru/issues/5#issuecomment-7380626526)
 

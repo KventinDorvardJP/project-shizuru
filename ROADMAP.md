@@ -19,7 +19,7 @@ The existence of a milestone in this document does not constitute authorization 
 
 ## 2. Current development priorities
 
-**Rewrite+ is the second capture target.** The owner [accepted independent Japanese console capture in #48](https://github.com/KventinDorvardJP/project-shizuru/issues/48#issuecomment-7697923298) and authorized [#49](https://github.com/KventinDorvardJP/project-shizuru/issues/49) for native positioning investigation and, if feasible, diagnostic character borders. Maintain CS3 in response to issues observed during play.
+**Rewrite+ is the second capture target.** The owner accepted [independent Japanese console capture in #48](https://github.com/KventinDorvardJP/project-shizuru/issues/48#issuecomment-7697923298) and [native positioning and diagnostic borders in #49](https://github.com/KventinDorvardJP/project-shizuru/issues/49#issuecomment-7699262407). [Issue #50](https://github.com/KventinDorvardJP/project-shizuru/issues/50) adds opt-in in-game Yomitan on those native cells. Maintain CS3 in response to issues observed during play.
 
 **Cold Steel III — Extended Text Capture.** The owner [accepted #43 at `2e7d147`](https://github.com/KventinDorvardJP/project-shizuru/issues/43#issuecomment-7689933673) for fixed top-center official English on Active Voice, without character mapping, dictionary lookup or Auto placement. The [scope amendment](https://github.com/KventinDorvardJP/project-shizuru/issues/43#issuecomment-7689557101) discontinued scene captions and title cards. Their [offline research](docs/investigations/cs3-extended-text/README.md#scene-captions-and-title-cards) remains available.
 
@@ -303,11 +303,9 @@ Keep hold-Shift lookup and Left/Right character navigation in reading order as t
 
 Before using the active-page diagnostic for lookup, verify a reliable signal for textbox dismissal and changes to visibility.
 
-### Phase 4A — Rewrite+ (planned)
+### Phase 4A — Rewrite+ (issue #50)
 
-Restore the immersive dictionary lookup experience established by Rewrite Reader.
-
-Reuse the calibrated overlay approach where appropriate unless investigation demonstrates a better practical alternative.
+Use the [qualified native layout](docs/investigations/rewrite-positioning.md) and shared Shizuru Yomitan profile for [Shift-hover lookup and popup wheel scrolling](README.md#rewrite-yomitan-lookup). Leave arrow keys to the game's cursor controls per the [owner's #50 direction](https://github.com/KventinDorvardJP/project-shizuru/issues/50#issuecomment-7699728361). Assess ordinary completed dialogue and narration at the existing 720p settings. Everyday replacement of Rewrite Reader remains a separate decision.
 
 ### Deliverables
 

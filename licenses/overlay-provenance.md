@@ -13,6 +13,10 @@ The owner authorized reuse in [issue #9](https://github.com/KventinDorvardJP/pro
 
 The locally supplied Yomitan distribution is version `26.10.12.0` from GameSentenceMiner revision `bb62e5b799ce0b02662d3b92964bc6d784916945`. The GSM repository carries GPL-3.0 and its Yomitan frontend files carry the Yomitan GPL-3.0-or-later notices. Shizuru loads it as a separate unpacked extension and retains the supplied files and notices in their original location. The English JMdict archive has its own CC BY-SA 4.0 license and is imported from a local file into Shizuru’s own persistent partition. [GSM license](https://github.com/bpwhelan/GameSentenceMiner/blob/bb62e5b799ce0b02662d3b92964bc6d784916945/LICENSE) [JMdict attribution](https://github.com/yomidevs/jmdict-yomitan)
 
+## Issue #50 Rewrite+ lookup
+
+The [Rewrite+ assignment](https://github.com/KventinDorvardJP/project-shizuru/issues/50) authorizes reuse of the owner's working interaction code. The presenter adapts popup-only wheel handling from Rewrite Reader at `4a2414d2cf3eccd11c38e61fb62bc65340289b7f`, specifically `native/PopupWheel.cs` and `native/Program.cs`. Hover timing and retaining the result between the word and the popup follow `src/surface.js` and `src/main.cjs` in the same checkout. The extension and dictionary setup above is unchanged.
+
 ## Issue #13 OCR fallback
 
 The owner authorized adapting `windows/lookup-ocr.ps1`, `lookup/geometry.cjs` and the corresponding geometry tests from kiseki-texthooker at `7c44ddbef8318fa68909c3804267dd7bbbf3b6ea`. Shizuru follows its Japanese Windows OCR setup, text normalization, row anchoring, duplicate rejection and body-versus-ruby height comparison. Shizuru's C++ helper adapts the Windows Graphics Capture, physical crop, compositor clock and OCR word serialization from the in-repository issue #10 `frame-clock.cpp`, `read-image-words.cpp` and `check-image-cells.py` probes. The built helper lives in `.local/` and uses the locally installed Windows components. [Assignment](https://github.com/KventinDorvardJP/project-shizuru/issues/13)
