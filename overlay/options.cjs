@@ -9,6 +9,7 @@ function parseOptions(args) {
     args: args.map(arg => arg === '--log=failed' ? '--log' : arg),
     options: {
       help: { type: 'boolean', short: 'h' },
+      game: { type: 'string' },
       'full-client': { type: 'boolean' },
       indices: { type: 'boolean' },
       'test-target': { type: 'string' },
@@ -29,6 +30,18 @@ function parseOptions(args) {
       log: { type: 'boolean' },
     },
   });
+  if (values.game !== undefined && !['sen3', 'rewrite'].includes(values.game)) {
+    throw new Error('Use --game sen3 (default) or --game rewrite.');
+  }
+  if (values.game === 'rewrite' && !values.help) {
+    if (!values.yomitan || !values['full-client'] || (!values.indices && !values.gameplay)) {
+      throw new Error('Use --game rewrite --full-client --yomitan with --indices or --gameplay.');
+    }
+    for (const option of ['mouse-lookup', 'test-target', 'shadow-native', 'specimens', 'ocr', 'hybrid-ocr',
+      'official-english', 'official-index', 'subtitle-position']) {
+      if (values[option] !== undefined) throw new Error(`--${option} is for CS3. Rewrite+ uses the normal game cursor.`);
+    }
+  }
   if (values.gameplay && (!values['full-client'] || values.indices || values['yomitan-settings'])) {
     throw new Error('Use --gameplay with --full-client. Launch separately for indices or Yomitan settings.');
   }

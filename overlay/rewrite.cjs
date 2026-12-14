@@ -1,0 +1,178 @@
+const { OverlayState } = require('./state.cjs');
+const { LookupState } = require('./lookup-state.cjs');
+
+// Match the Rewrite+ host. Transit time consumes the lease. Never buy
+// additional time from a small Windows clock skew or a wall clock adjustment.
+const MAX_AGE_MS = 300;
+
+function validMap({ cells, lookup_text: text, lookup_indices: projection }, view, lookup) {
+  if (!Array.isArray(cells) || !cells.length || cells.length > 128 || projection !== undefined) return false;
+  if (lookup && (typeof text !== 'string' || text.length !== cells.length ||
+      /[\ud800-\udfff]/.test(text) || /[\p{C}\p{M}\p{Zl}\p{Zp}]/u.test(text))) return false;
+  let top = -1, right = 0, bottom = 0;
+  for (const [i, cell] of cells.entries()) {
+    if (cell?.index !== i || cell.lookupIndex !== undefined) return false;
+    const { x, y, width, height } = cell;
+    if (![x, y, width, height].every(Number.isSafeInteger) || width <= 0 || height <= 0 ||
+        x < 0 || y < 0 || x + width > view.Width || y + height > view.Height ||
+        (y === top ? x < right : y < bottom)) return false;
+    top = y;
+    right = x + width;
+    bottom = Math.max(bottom, y + height);
+  }
+  return true;
+}
+
+// The session and window tracker are shared. Siglus supplies client-local
+// rectangles and a revocable map for one occurrence, with no OCR revisions.
+class RewriteState extends OverlayState {
+  get map() {
+    return this.page?.state === 'sampled' ? this.page : null;
+  }
+
+  retire(reason) {
+    if (!this.page || this.page.state === 'invalidated') return;
+    this.page = { page_id: this.page.page_id, state: 'invalidated', reason };
+    this.positionRevision = 0;
+  }
+
+  expire(now = Date.now(), tick = performance.now()) {
+    if (!this.map || (now < this.map.expires && tick < this.map.deadline)) return false;
+    this.retire('map expired');
+    return true;
+  }
+
+  viewport(view) {
+    const previous = this.view;
+    super.viewport(view);
+    if (this.view === view && previous && (previous.epoch !== view.epoch || previous.hwnd !== view.hwnd ||
+        previous.Width !== view.Width || previous.Height !== view.Height || this.presentation())) {
+      this.retire('viewport changed');
+    }
+  }
+
+  presentation() {
+    // The host binds a fresh start to a viewport epoch before sending pending.
+    return this.pagePresentation(null);
+  }
+
+  backend(event, now = Date.now(), tick = performance.now()) {
+    if (event.type === 'session-start' || event.type === 'session-end') {
+      if (event.game === 'rewrite') super.backend(event);
+      return;
+    }
+    const { page_id, session_id, viewport_epoch, state, at } = event;
+    if (event.type !== 'active-page' || !this.session || session_id !== this.session.session_id ||
+        !Number.isSafeInteger(page_id) || page_id <= 0 || page_id < this.page?.page_id) return;
+    this.expire(now, tick);
+    const current = this.view && viewport_epoch === this.view.epoch && !this.presentation();
+    const age = now - at;
+    const fresh = Number.isSafeInteger(at) && age >= -16 && age < MAX_AGE_MS;
+    if (page_id !== this.page?.page_id) {
+      this.page = { page_id, state: 'pending', viewport_epoch, at };
+      this.positionRevision = 0;
+      if (state !== 'pending' || !current || !fresh) this.retire('no fresh start');
+      return;
+    }
+    if (this.page.state === 'invalidated' || state === 'pending') return;
+    if (state === 'invalidated') return this.retire(event.reason ?? 'native invalidation');
+    if (!current || !fresh || viewport_epoch !== this.page.viewport_epoch || event.position_revision !== 1 ||
+        at < this.page.at) return this.retire('stale or mismatched map');
+
+    if (state === 'renewed') {
+      if (!this.map || event.cells !== undefined || event.lookup_text !== undefined) {
+        return this.retire('invalid renewal');
+      }
+      if (at === this.map.at) return;
+    } else {
+      if (state !== 'sampled' || this.map || event.position_source !== 'native' ||
+          event.dismissal_bound !== true || !validMap(event, this.view, this.options.lookup)) {
+        return this.retire('invalid native map');
+      }
+      this.positionRevision = event.position_revision;
+      this.page = { ...event, key: [session_id, page_id, viewport_epoch, this.positionRevision].join(':') };
+    }
+    const remaining = MAX_AGE_MS - Math.max(0, age);
+    Object.assign(this.page, { at, expires: now + remaining, deadline: tick + remaining });
+  }
+
+  lookupPage() {
+    const page = this.map;
+    return this.options.lookup && page ? { key: page.key, text: page.lookup_text, cells: page.cells } : null;
+  }
+
+  scene(selection) {
+    const { session, view, page, map, options } = this;
+    if (!session || !view || this.presentation()) return null;
+    if (!map) selection = null;
+    const cells = map && (options.indices || options.boundaries) ? map.cells : [];
+    if (!selection && !cells.length && !options.status) return null;
+    const overlayKey = JSON.stringify([this.revision, view.epoch, page?.page_id, page?.state, selection?.id]);
+    return {
+      overlayKey, epoch: view.epoch, width: view.Width, height: view.Height,
+      cells, boundaries: options.boundaries, indices: options.indices, selection, mapped: Boolean(map),
+      statusTop: true,
+      status: options.status ? [
+        'Rewrite+   Session ' + session.session_id + '   Page ' + (page?.page_id ?? '—'),
+        'Native ' + (page?.state ?? 'waiting for dialogue') + '   Cells ' + (map?.cells.length ?? 0) +
+          '   Yomitan ' + (options.lookup ? 'enabled' : 'unavailable'),
+        ...(page?.reason ? [page.reason] : []),
+      ] : null,
+    };
+  }
+}
+
+// Only pixels wholly inside the popup and the physical client can own wheel input.
+function popupRect(bounds, view) {
+  if (!bounds || !view) return null;
+  const { x, y, width, height } = bounds;
+  if (![x, y, width, height].every(Number.isFinite)) return null;
+  const left = Math.max(0, Math.ceil(x)), right = Math.min(view.Width, Math.floor(x + width));
+  const top = Math.max(0, Math.ceil(y)), bottom = Math.min(view.Height, Math.floor(y + height));
+  return right > left && bottom > top ? [left, top, right - left, bottom - top] : null;
+}
+
+class RewriteLookup extends LookupState {
+  setPage(page, key) {
+    const changed = super.setPage(page, key);
+    if (changed) clearTimeout(this.hover);
+    return changed;
+  }
+
+  // As in Rewrite Reader, retain the word across the gap to the popup and
+  // let motion settle before switching cells. Arrow presses take precedence.
+  route(input, getRect, submit) {
+    if (!this.page || input.lookupInput !== this.gate || !Number.isSafeInteger(input.lookupHold) ||
+        input.lookupHold < 0 || !Array.isArray(input.keys)) return;
+    clearTimeout(this.hover);
+    const { pointer, keys, shift, wheel } = input;
+    const scrollable = shift && this.popup && getRect() && input.request === this.request;
+    if (wheel !== undefined && (!scrollable || !Number.isInteger(wheel))) return;
+    const arrows = scrollable ? keys : keys.filter(key => key === 'left' || key === 'right');
+    const event = { ...input, pointerActive: true, pointer: null, keys: arrows };
+    if (shift && pointer && !keys.length && wheel === undefined) {
+      const [x, y] = pointer;
+      const overPopup = () => {
+        const rect = getRect();
+        return rect && x >= rect[0] && x < rect[0] + rect[2] && y >= rect[1] && y < rect[1] + rect[3];
+      };
+      if (!overPopup() && this.page.cells.some(box => x >= box.x && x < box.x + box.width &&
+          y >= box.y && y < box.y + box.height)) {
+        event.pointer = pointer;
+        if (this.position >= 0) {
+          this.hover = setTimeout(() => { if (!overPopup()) submit(event); }, 45);
+          return;
+        }
+      }
+    }
+    submit(event);
+  }
+
+  input(event) {
+    const steps = super.input(event);
+    return this.popup && event.lookupInput === this.gate && event.request === this.request && event.wheel
+      ? -event.wheel / 120 : steps;
+  }
+}
+
+module.exports = { RewriteState, RewriteLookup, popupRect };

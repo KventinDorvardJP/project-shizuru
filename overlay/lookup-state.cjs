@@ -21,8 +21,10 @@ class LookupState {
   popup = false;
   pointerSelected = false;
 
-  setPage(page) {
-    if (this.page?.key === page?.key) return false;
+  setPage(page, key = page?.key) {
+    // A map can still need a revocable presentation gate without a dictionary.
+    if (this.key === key) return false;
+    this.key = key;
     // The keyboard traverses blocks in display order. Scalar offsets and the
     // text passed to Yomitan always belong to one block.
     const cells = page?.blocks

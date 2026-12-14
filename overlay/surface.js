@@ -143,7 +143,7 @@ function drawSubtitle(subtitle, status) {
 
 function drawScene() {
   if (!pendingScene || innerWidth !== pendingScene.width || innerHeight !== pendingScene.height) return;
-  const { token, width, height, boundaries, indices, cells = [], status, selection, notice, targetBanner,
+  const { token, width, height, boundaries, indices, cells = [], status, statusTop, mapped, selection, notice, targetBanner,
     subtitle, subtitleStatus = status } = pendingScene;
   pendingScene = null;
   if (canvas.width !== width) canvas.width = width;
@@ -173,7 +173,7 @@ function drawScene() {
     const panelWidth = Math.min(width - 16, Math.ceil(Math.max(...status.map(line => context.measureText(line).width))) + 16);
     if (panelWidth > 0) {
       const panelHeight = 12 + status.length * 14;
-      const y = Math.max(2, height - panelHeight - 8);
+      const y = statusTop ? 8 : Math.max(2, height - panelHeight - 8);
       context.fillStyle = 'rgba(5, 23, 26, 0.83)';
       context.fillRect(8, y, panelWidth, panelHeight);
       context.fillStyle = '#b4fff4';
@@ -213,7 +213,7 @@ function drawScene() {
   }
   const bounds = drawSubtitle(subtitle, subtitleStatus);
   if (bounds) window.shizuru.subtitleBounds(token, bounds);
-  setLookupSelection(selection);
+  setLookupSelection(selection, mapped);
   // Tag this bitmap so paint events from older scenes cannot present stale cells.
   const marker = context.createImageData(1, 1);
   marker.data.set([token >> 16, (token >> 8) & 0xff, token & 0xff, 255]);

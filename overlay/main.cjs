@@ -12,6 +12,7 @@ const { parseOptions } = require('./options.cjs');
 const { OverlayState, viewportStatus } = require('./state.cjs');
 const { configureSurface, createSurface } = require('./surface.cjs');
 const { LookupState } = require('./lookup-state.cjs');
+const { RewriteState, RewriteLookup, popupRect } = require('./rewrite.cjs');
 const { sameVisibleSubtitle } = require('./subtitle-placement.js');
 
 const root = resolve(__dirname, '..');
@@ -20,7 +21,10 @@ const presenter = join(__dirname, 'native', 'bin', 'Release', 'net10.0-windows',
 const controlPipe = process.argv.slice(2).find(arg => arg.startsWith('--control-pipe='))?.slice(15);
 const values = parseOptions(process.argv.slice(2).filter(arg => !arg.startsWith('--control-pipe=')));
 const { log: logMode } = values;
-const state = new OverlayState({
+const rewrite = values.game === 'rewrite';
+const State = rewrite ? RewriteState : OverlayState;
+const state = new State({
+  ...(rewrite ? { game: 'rewrite' } : {}),
   fullClient: Boolean(values['full-client']),
   gameplay: Boolean(values.gameplay),
   boundaries: !values.gameplay && !values['no-boundaries'],
@@ -31,7 +35,7 @@ const state = new OverlayState({
   ...(values['official-english'] ? { subtitlePosition: values['subtitle-position'] ?? 'auto' } : {}),
 });
 const autoSubtitles = state.options.subtitlePosition === 'auto';
-const lookup = new LookupState();
+const lookup = rewrite ? new RewriteLookup() : new LookupState();
 const profile = join(root, '.local', 'overlay-electron');
 mkdirSync(profile, { recursive: true });
 app.setPath('userData', profile);
@@ -49,6 +53,8 @@ let lookupHold;
 let targetLookupHeld = false;
 let scrollPopup;
 let lookupBlocked;
+let mapExpiry;
+let mapTimeout;
 let noticeTimeout;
 let lastViewport;
 let lastSuppression;
@@ -66,8 +72,8 @@ const frameTiming = { scenes_painted: 0, bitmaps_sent: 0, bytes_sent: 0,
   equivalent_updates_skipped: 0 };
 
 function sendViewport(snapshot) {
-  if ((!values.specimens && !values.ocr && !autoSubtitles) || stopping) return;
-  if (snapshot) viewportPending = snapshot;
+  if ((!rewrite && !values.specimens && !values.ocr && !autoSubtitles) || stopping) return;
+  if (snapshot) viewportPending = rewrite ? { ...snapshot, session_id: state.session.session_id } : snapshot;
   if (!backendChild || viewportWriting || !viewportPending) return;
   const current = viewportPending;
   viewportPending = undefined;
@@ -121,6 +127,37 @@ function command(kind, argument = 0, width = 0, height = 0) {
   const header = Buffer.alloc(16);
   for (const [index, value] of [kind, argument, width, height].entries()) header.writeInt32LE(value, index * 4);
   tracker.stdin.write(header);
+}
+
+function mapExpired() {
+  if (!rewrite || !state.expire()) return false;
+  overlayMessage(`Rewrite+ ${readingLabel()} native map expired.`);
+  update();
+  return true;
+}
+
+function checkMapDeadline() {
+  if (stopping || mapExpired() || !state.map) return;
+  const remaining = Math.min(state.map.deadline - performance.now(), state.map.expires - Date.now());
+  mapTimeout = setTimeout(checkMapDeadline, Math.max(1, Math.ceil(remaining)));
+}
+
+function syncMap(changed) {
+  const { map } = state;
+  if (!changed && mapExpiry === map?.expires) return;
+  clearTimeout(mapTimeout);
+  mapExpiry = map?.expires;
+  if (!map) {
+    command(3);
+    return;
+  }
+  // Grant/renew a map independently of its bitmap or the dictionary. A
+  // stalled renderer cannot keep even the index-only diagnostic on screen.
+  command(11, lookup.gate, state.view.epoch, lookup.page ? 1 : 0);
+  const expiry = Buffer.alloc(8);
+  expiry.writeBigInt64LE(BigInt(mapExpiry));
+  tracker.stdin.write(expiry);
+  checkMapDeadline();
 }
 
 function enableMouseIfReady() {
@@ -195,6 +232,7 @@ function readingLabel() {
 }
 
 function update() {
+  if (rewrite) state.expire();
   const suppression = state.reading && state.presentation();
   const occurrence = suppression && `session ${state.session.session_id} ${readingLabel()}`;
   const suppressionLog = suppression && `Overlay suppressed (${occurrence}): ${suppression}.`;
@@ -204,7 +242,10 @@ function update() {
   }
   lastSuppression = suppressionLog;
   const candidate = state.lookupPage();
-  if (lookup.setPage(candidate?.key === lookupBlocked ? null : candidate)) {
+  const changed = lookup.setPage(candidate?.key === lookupBlocked ? null : candidate, state.map?.key);
+  if (rewrite) {
+    syncMap(changed);
+  } else if (changed) {
     command(3, lookup.page ? lookup.gate : 0, state.view?.epoch ?? 0);
   }
   const selection = lookup.selection();
@@ -237,7 +278,10 @@ function suppressFrame(layer, reason) {
   clearTimeout(layer.timeout);
   layer.surface.webContents.stopPainting();
   conceal(layer);
-  if (layer === overlayLayer && lookup.page) {
+  if (rewrite && state.map) {
+    state.retire(reason);
+    update();
+  } else if (layer === overlayLayer && lookup.page) {
     lookupBlocked = lookup.page.key;
     update();
   }
@@ -246,6 +290,7 @@ function suppressFrame(layer, reason) {
 function paint(layer, image) {
   const { scene } = layer;
   if (stopping || !scene || (!layer.waiting && !scene.selection) || image.isEmpty()) return;
+  if (mapExpired()) return;
   if (writingFrame) {
     layer.missed = true;
     return;
@@ -279,9 +324,15 @@ function paint(layer, image) {
   clearTimeout(layer.timeout);
   if (!scene.selection) layer.surface.webContents.stopPainting();
   const guardedLookup = scene.selection && scene.lookupHold !== undefined;
-  const kind = layer === subtitleLayer ? 8 : guardedLookup ? 9 : scene.selection ? 4 : 2;
-  command(kind, scene.selection ? scene.lookupGate : epoch, width, height);
-  if (guardedLookup) {
+  const kind = scene.mapped ? 10 : layer === subtitleLayer ? 8 : guardedLookup ? 9 : scene.selection ? 4 : 2;
+  command(kind, scene.mapped || scene.selection ? scene.lookupGate : epoch, width, height);
+  if (scene.mapped) {
+    const guard = Buffer.alloc(24);
+    guard.writeInt32LE(scene.selection ? scene.lookupHold : -1);
+    guard.writeInt32LE(scene.selection?.id ?? 0, 4);
+    scene.popupRect?.forEach((value, index) => guard.writeInt32LE(value, 8 + index * 4));
+    tracker.stdin.write(guard);
+  } else if (guardedLookup) {
     const hold = Buffer.alloc(4);
     hold.writeInt32LE(scene.lookupHold);
     tracker.stdin.write(hold);
@@ -311,6 +362,8 @@ async function stop(code) {
   stopping = true;
   log?.record('overlay-stopping', { exit_code: code });
   const { surface } = overlayLayer;
+  clearTimeout(mapTimeout);
+  if (rewrite && state.map && tracker?.stdin.writable) command(3);
   if (lookup.setPage(null) && surface && !surface.isDestroyed() && !surface.webContents.isDestroyed()) {
     surface.webContents.send('dismiss-lookup');
   }
@@ -346,7 +399,7 @@ async function stop(code) {
       finish();
     }, 5000);
     child.once(event, finish);
-    if (log && child === backendChild && (state.options.lookup || state.options.subtitlePosition)) {
+    if (log && child === backendChild && (rewrite || state.options.lookup || state.options.subtitlePosition)) {
       child.once('overlay-capture-stopped', finishAcknowledged);
       child.once('exit', finishAcknowledged);
       finishAcknowledged();
@@ -383,6 +436,7 @@ async function start() {
     } catch (error) {
       if (show) throw error;
       overlayMessage(`Lookup unavailable. ${error.message} Continuing with dialogue capture.`);
+      if (rewrite) overlayMessage('See README.md for GSM Yomitan setup. Enable a Japanese dictionary with --yomitan-settings.');
       if (values['mouse-lookup']) overlayMessage('Mouse lookup requires an active Yomitan profile.');
       state.options.lookup = false;
       runtime = undefined;
@@ -400,7 +454,20 @@ async function start() {
   if (runtime) {
     scrollPopup = require('./yomitan.cjs').attachPopup(contents, runtime, overlayMessage);
     contents.ipc.on('lookup-popup', (event, popup) => {
-      if (stopping || event.senderFrame !== contents.mainFrame || !lookup.setPopup(popup.id, popup.visible)) return;
+      if (stopping || event.senderFrame !== contents.mainFrame || mapExpired() ||
+          !lookup.setPopup(popup.id, popup.visible)) return;
+      if (rewrite) {
+        const { scene } = overlayLayer;
+        const rect = popup.visible ? popupRect(popup.bounds, state.view) : null;
+        if (scene?.selection?.id !== popup.id) return;
+        if (rect || scene.popupRect) {
+          // Tag a fresh bitmap. Never activate a wheel rectangle using an
+          // earlier selection-only paint racing this asynchronous reply.
+          renderLayer(overlayLayer, { ...scene, popupRect: rect }, scene.key);
+        }
+        if (logMode === 'full') log.record('rewrite-popup', { ...readingIdentity(), request: popup.id,
+          captured_index: scene.selection.box.index, visible: popup.visible, query: popup.query, bounds: rect });
+      }
       const form = state.testTarget();
       if (form) {
         log?.record('test-target-popup', { session_id: state.session.session_id, page_id: state.page.page_id,
@@ -435,7 +502,7 @@ async function start() {
   }));
   if (stopping) return;
   mouseId = values['mouse-lookup'] && runtime ? randomUUID() : undefined;
-  tracker = spawnChild(presenter, mouseId ? [mouseId] : [], 'Native presenter', 'presenter');
+  tracker = spawnChild(presenter, rewrite ? ['--rewrite'] : mouseId ? [mouseId] : [], 'Native presenter', 'presenter');
   if (values.ocr && runtime) command(5);
   readEvents(tracker, snapshot => {
     if (snapshot.mouseTiming) {
@@ -457,6 +524,15 @@ async function start() {
       return;
     }
     if (snapshot.lookupInput !== undefined) {
+      if (rewrite) {
+        if (snapshot.epoch === state.view?.epoch && !mapExpired()) {
+          lookup.route(snapshot, () => overlayLayer.scene?.popupRect, onInput);
+        }
+      } else onInput(snapshot);
+      return;
+    }
+    function onInput(snapshot) {
+      if (stopping || mapExpired()) return;
       if (snapshot.epoch !== undefined && snapshot.epoch !== state.view?.epoch) return;
       lookupHold = snapshot.lookupHold;
       // Physical Shift belongs to the viewport. A release can arrive on the
@@ -469,7 +545,7 @@ async function start() {
         pendingShift = ocrHeld ? { time: performance.now(), page: state.readingId } : undefined;
         sendViewport(state.view);
       }
-      if (snapshot.pointerActive && !mouseReady) {
+      if (!rewrite && snapshot.pointerActive && !mouseReady) {
         if (targetHoldChanged) update();
         return;
       }
@@ -477,9 +553,10 @@ async function start() {
       const steps = lookup.input(snapshot);
       if (lookup.request !== previous) {
         const selection = lookup.selection();
-        if (logMode === 'full' && selection && (state.description || (snapshot.pointerActive && lookup.pointerSelected))) {
+        if (logMode === 'full' && selection && (rewrite || state.description || (snapshot.pointerActive && lookup.pointerSelected))) {
           const block = selectedBlock();
-          log?.record(state.description ? `${state.description.type}-selection` : 'mouse-lookup-selection', { ...readingIdentity(),
+          const type = rewrite ? 'rewrite-selection' : state.description ? `${state.description.type}-selection` : 'mouse-lookup-selection';
+          log?.record(type, { ...readingIdentity(),
             viewport_epoch: snapshot.epoch, position_revision: block?.position_revision ?? state.readingRevision,
             input: lookup.pointerSelected ? 'mouse' : 'keyboard',
             source: (block ?? state.reading).position_source, captured_index: selection.box.index, request: selection.id });
@@ -497,12 +574,13 @@ async function start() {
       if (steps) {
         const { id } = lookup.selection();
         void scrollPopup(id, steps).then(result => {
-          if (!stopping && lookup.request === id && result && log) {
+          if (!stopping && lookup.request === id && result && log && !mapExpired()) {
+            if (rewrite && logMode === 'full') log.record('rewrite-scroll', { ...readingIdentity(), request: id,
+              input: snapshot.wheel ? 'wheel' : 'keyboard', steps, ...result });
             overlayMessage(`Lookup scroll ${id}: ${result.before} to ${result.after}, max ${result.max}.`);
           }
         }).catch(error => { if (!stopping && lookup.request === id) overlayMessage(`Lookup scroll: ${error.message}`); });
       }
-      return;
     }
     if (state.view?.epoch !== snapshot.epoch) {
       targetLookupHeld = false;
@@ -510,6 +588,10 @@ async function start() {
       pendingShift = undefined;
     }
     state.viewport(snapshot);
+    if (rewrite && state.view === snapshot && snapshot.rewriteInput !== true) {
+      fail(new Error('Rebuild the native presenter for Rewrite+ lookup.'));
+      return;
+    }
     if (state.options.subtitlePosition && state.view === snapshot && snapshot.subtitleLayer !== true) {
       fail(new Error('Rebuild the native presenter for official English presentation.'));
       return;
@@ -530,7 +612,7 @@ async function start() {
     }
     update();
   });
-  const parameters = ['-m', 'shizuru', '--overlay-backend'];
+  const parameters = ['-m', 'shizuru', ...(rewrite ? ['--game', 'rewrite'] : []), '--overlay-backend'];
   if (values['shadow-native']) parameters.push('--shadow-native');
   if (values.specimens) parameters.push('--specimens');
   if (values.ocr && (runtime || values.specimens)) {
@@ -631,6 +713,12 @@ async function start() {
         return;
       }
       log.backend(event);
+      if (rewrite && logMode === 'full' && event.type === 'active-page' && event.state !== 'renewed') {
+        const { type, cells, text, lookup_text, terminal_diagnostic, ...detail } = event;
+        const row_starts = Array.isArray(cells) ? cells.flatMap((cell, i) =>
+          i === 0 || cell?.y !== cells[i - 1]?.y ? [cell?.index] : []) : undefined;
+        log.record('rewrite-map', { ...detail, cell_count: cells?.length, row_starts });
+      }
       if (event.terminal_diagnostic !== undefined) {
         const message = `${event.terminal_diagnostic}\n`;
         process.stderr.write(message);

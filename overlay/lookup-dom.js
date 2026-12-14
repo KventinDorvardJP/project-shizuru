@@ -9,6 +9,8 @@ const popupFrame = () => document.querySelector('iframe.yomitan-popup');
 let request;
 let result;
 let lastVisible;
+let trackBounds;
+let lastBounds;
 
 function utf16Offset(text, index) {
   return Array.from(text).slice(0, index).join('').length;
@@ -19,16 +21,21 @@ function updatePopup() {
   const visible = request !== undefined && result?.id === request && result.ready &&
     frame && getComputedStyle(frame).visibility === 'visible';
   frame?.toggleAttribute('data-shizuru-popup-ready', Boolean(visible));
-  if (request === undefined || Boolean(visible) === lastVisible) return;
-  lastVisible = Boolean(visible);
+  if (request === undefined || (Boolean(visible) === lastVisible && !(visible && trackBounds))) return;
   const { x, y, width, height } = visible ? frame.getBoundingClientRect() : {};
+  const bounds = visible ? { x, y, width, height } : null;
+  const key = trackBounds && JSON.stringify(bounds);
+  if (Boolean(visible) === lastVisible && key === lastBounds) return;
+  lastVisible = Boolean(visible);
+  lastBounds = key;
   window.shizuru.popup({ id: request, visible: lastVisible, query: visible ? result.query : null,
-    bounds: visible ? { x, y, width, height } : null });
+    bounds });
 }
 
-function setLookupSelection(selection) {
+function setLookupSelection(selection, watchBounds = false) {
   if (request === selection?.id) return;
   request = selection?.id;
+  trackBounds = watchBounds;
   result = undefined;
   lastVisible = undefined;
   updatePopup();
