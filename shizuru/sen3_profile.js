@@ -100,7 +100,7 @@ function installProfile(image, captureTime) {
 
     function entryIndex(c) {
         const i = c.rdi.toInt32();
-        if (i < frame.top || i > frame.top + 1 || (c.r15.toInt32() & 0xffff) !== (0x100 << i)) {
+        if (i < 0 || i > frame.top + 1 || (c.r15.toInt32() & 0xffff) !== (0x100 << i)) {
             throw new Error("profile slot");
         }
         return i;
@@ -119,6 +119,15 @@ function installProfile(image, captureTime) {
         const heading = kind === "heading", name = kind === "name", title = kind === "title";
         const i = heading || kind === "detail" ? entryIndex(c) : -1;
         frame.task = null;
+        // 45b4cf subtracts the distance above the window from 30. The
+        // zero-only skip at 45b545 still submits negative-opacity slots.
+        // Check the draw argument before touching either text pointer.
+        if (i >= 0 && i < frame.top) {
+            const opacity = rsp.add(0x30).readFloat();
+            if (!rcx.equals(frame.app) || !Number.isFinite(opacity) || opacity >= 0 ||
+                (!heading && frame.unlocked !== i)) stop();
+            return;
+        }
         if (heading && !(frame.flags & (0x100 << i))) return;
         const next = frame.plan[frame.blocks.length];
         if (!next || next.kind !== kind || next.i !== i || !rcx.equals(frame.app) ||

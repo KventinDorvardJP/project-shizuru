@@ -135,11 +135,22 @@ function fixture({ flags = 0x301, count = 4, ...options } = {}) {
 
     const end = () => fire(0x45bbf3, registers);
     const finish = () => fire(0x2e31e2);
-    function draw() {
+    function draw(changePrior) {
         call("name");
         call("title");
         call("body");
         const top = memory.readUInt16LE(panel + 0x2c8);
+        for (let i = 0; i < top; i++) {
+            // The caller still submits earlier slots with negative opacity.
+            // Poison R9 outside fixture memory so reading their text fails.
+            const prior = { skipNative: true, change(c) {
+                c.r9 = 0x500000;
+                float(rsp + 0x30, (30 - 176 * (top - i)) / 30);
+                changePrior?.(c);
+            } };
+            call("heading", i, prior);
+            if (memory.readUInt16LE(state + 2) & (0x100 << i)) call("detail", i, prior);
+        }
         for (let i = top; i < top + 2; i++) {
             call("heading", i);
             if (memory.readUInt16LE(state + 2) & (0x100 << i)) call("detail", i);
@@ -200,6 +211,27 @@ test("only the two settled slots and actual unlocked calls qualify, never placeh
     assert.equal(displays[2].blocks[3].rows[0].y, 574);
     assert.deepEqual(f.events.filter(e => e.state === "invalidated").map(e => e.reason),
         ["scroll", "replaced", "replaced"]);
+});
+
+test("prior slots cannot leak text or excuse visible, nonfinite or malformed calls", () => {
+    const f = fixture({ flags: 0xf01 });
+    f.install();
+    f.scroll(2);
+    for (const offset of [0x38, 0x40, 0x58, 0x60]) f.write(record + offset, 0x500001);
+    f.draw();
+    assert.deepEqual(f.events[0].blocks.map(b => b.text), [0x18, 0x20, 0x30, 0x48, 0x68, 0x50, 0x70].map(k => sources.get(k)));
+    assert.deepEqual(f.events.slice(1).map(e => e.blockIndex), [0, 1, 2, 3, 4, 5, 6]);
+    for (const change of [
+        ...[0, 0.5, 1, NaN, -Infinity].map(opacity => f => f.float(rsp + 0x30, opacity)),
+        (f, c) => { c.rdi = -1; }, (f, c) => { c.r15 = 0x200; }, (f, c) => { c.rcx = 0; },
+    ]) {
+        const bad = fixture();
+        bad.install();
+        bad.scroll(1);
+        bad.draw(c => change(bad, c));
+        assert.deepEqual(bad.events, []);
+        assert.equal(bad.callbacks.size, permanent);
+    }
 });
 
 test("a new selection with identical text and a fresh visit each receive a separate occurrence", () => {
