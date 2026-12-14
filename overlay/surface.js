@@ -14,6 +14,12 @@ const subtitleBracketValues = new Map([
   ['B', /^[AB]$/],
 ]);
 const subtitleAutoValue = /^[0-9A-Z]*\[auto[0-9A-Z]+\][0-9A-Z]*$/;
+const subtitleQuantity = /^[0-9]+(?=,?[ \t]+[\p{L}\p{N}]|-[a-z])/u;
+const subtitleClock = /^(?:(?:0?[1-9]|1[0-2])(?::[0-5][0-9])?[ \t]*(?:AM|PM)|(?:[01]?[0-9]|2[0-3]):[0-5][0-9])(?![\p{L}\p{N}_:-])/iu;
+
+function subtitleLineStart(text, start) {
+  return start === 0 || /[\r\n]/.test(text[start - 1]);
+}
 
 function subtitleBracketEnd(text, start) {
   let depth = 1;
@@ -26,7 +32,8 @@ function subtitleBracketEnd(text, start) {
   return { end, closed: false };
 }
 
-function subtitleCommandAt(text, start, previousFamily) {
+function subtitleCommandAt(text, start, previous) {
+  const previousFamily = previous?.end === start ? previous.family : undefined;
   if (text[start + 1] === '#') return { end: start + 2, remove: false };
 
   subtitleRuby.lastIndex = start;
@@ -70,10 +77,15 @@ function subtitleCommandAt(text, start, previousFamily) {
     const pairedColor = family === 'C' && /^[^#\r\n]+#[0-9]+C(?![\p{Ll}\p{N}_\[\]])/u.test(tail);
     if (/^[\p{Ll}\p{N}]/u.test(tail)) {
       // Without a second control boundary, a short letter/digit identifier is ambiguous.
-      const lineStart = start === 0 || /[\r\n]/.test(text[start - 1]);
-      const leadingNumber = lineStart && 'KPSW'.includes(family) &&
-        /^[0-9]+(?=,?[ \t]+[\p{L}\p{N}]|-[a-z])/u.test(tail);
-      const remove = Boolean(number && (previousFamily || pairedColor || leadingNumber));
+      const leadingK = previous?.family === 'K' && subtitleLineStart(text, previous.start);
+      // A leading bare K can leave one authored capital before a numeric T.
+      const afterInitial = family === 'T' && leadingK && previous.end === previous.start + 2 &&
+        previous.end + 1 === start && /\p{Lu}/u.test(text[previous.end]) && /^\p{Ll}/u.test(tail);
+      const leadingNumber = subtitleLineStart(text, start) &&
+        (('KPSW'.includes(family) && subtitleQuantity.test(tail)) || (family === 'P' && subtitleClock.test(tail)));
+      const chainedQuantity = family === 'F' && leadingK && previousFamily === 'K' &&
+        previous.end > previous.start + 2 && subtitleQuantity.test(tail);
+      const remove = number ? Boolean(previousFamily || pairedColor || leadingNumber || afterInitial) : chainedQuantity;
       return { end, family, remove };
     }
     // The bare controls can adjoin a capitalized word or initial (e.g. #TR-).
@@ -91,13 +103,13 @@ function subtitleText(text) {
   // a new command, and no command consumes the adjoining body or authored line break.
   let result = '';
   let literalStart = 0;
-  let previousFamily;
+  let previous;
   for (let start = text.indexOf('#'); start >= 0;) {
-    const { end, family, remove } = subtitleCommandAt(text, start, start === literalStart ? previousFamily : undefined);
+    const { end, family, remove } = subtitleCommandAt(text, start, previous);
     if (remove) {
       result += text.slice(literalStart, start);
       literalStart = end;
-      previousFamily = family;
+      previous = { start, end, family };
     }
     start = text.indexOf('#', end);
   }
