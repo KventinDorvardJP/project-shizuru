@@ -19,7 +19,7 @@ def native_cells_in_bounds(cells):
     return all(0 <= cell.left < cell.right <= 1920 and 0 <= cell.top < cell.bottom <= 1080 for cell in cells)
 
 
-def positioning_source(*, shadow=False, specimens=False, ocr=False, mouse_lookup=None):
+def positioning_source(*, shadow=False, specimens=False, ocr=False, mouse_lookup=None, active_voice=False):
     names = ("sen3_sample.js", "sen3_active.js")
     if shadow:
         names += ("sen3_shadow.js",)
@@ -29,6 +29,11 @@ def positioning_source(*, shadow=False, specimens=False, ocr=False, mouse_lookup
     if mouse_lookup is not None:
         names += ("sen3_mouse.js",)
         flags += f'const SHIZURU_MOUSE_EVENT = {json.dumps(f"Local\\ShizuruMouse-{mouse_lookup}")};\n'
+    if active_voice:
+        try:
+            flags += sen3.SCRIPT.with_name("sen3_active_voice.js").read_text(encoding="utf-8") + "\n"
+        except (OSError, UnicodeError):
+            status("Active Voice unavailable: could not load the optional observer.")
     source = sen3.capture_source(*names)
     return '"use strict";\n' + flags + source if flags else source
 
@@ -92,11 +97,14 @@ def map_measured_projection(capture, runs, retained, spans):
 
 
 class ActivePageDiagnostics:
-    def __init__(self, emit=None, *, shadow=False):
+    def __init__(self, emit=None, *, shadow=False, active_voice=False):
         self.session_id = uuid4().hex
         self.emit = emit if emit is not None else self.log
         self.last_id = 0
         self.page_id = None
+        self.active_voice = active_voice and emit is not None
+        self.last_voice_id = 0
+        self.voice_id = None
         self.text = None
         self.position_revision = 0
         self.shadow_enabled = shadow
@@ -113,6 +121,7 @@ class ActivePageDiagnostics:
         diagnostics = copy(self)
         diagnostics.emit = lambda _event: None
         diagnostics.ocr = None
+        diagnostics.active_voice = False
         return diagnostics
 
     @staticmethod
@@ -174,6 +183,12 @@ class ActivePageDiagnostics:
         self.emit(event)
 
     def clear(self, reason=None, retired_ns=None):
+        # The capture host clears the attachment before draining the OCR worker.
+        if reason is None:
+            self.retire_voice("session-end")
+        self.clear_page(reason, retired_ns)
+
+    def clear_page(self, reason=None, retired_ns=None):
         if self.page_id is not None:
             self.script_identity = None
             self.composition_plan = None
@@ -186,8 +201,39 @@ class ActivePageDiagnostics:
             self.page_id = None
             self.text = None
 
+    def retire_voice(self, reason):
+        if self.voice_id is not None:
+            self.emit({"type": "active-voice", "session_id": self.session_id, "occurrence_id": self.voice_id,
+                       "state": "invalidated", "reason": reason})
+            self.voice_id = None
+
+    def handle_voice(self, payload):
+        occurrence = payload.get("occurrenceId")
+        if type(occurrence) is not int or not 0 < occurrence < 2 ** 53:
+            return
+        if payload.get("state") == "invalidated" and occurrence == self.voice_id:
+            self.retire_voice(payload.get("reason"))
+        elif payload.get("state") == "pending" and occurrence > self.last_voice_id:
+            self.retire_voice("replaced")
+            self.last_voice_id = occurrence
+            stamp = payload.get("capturedNs")
+            # Receipt time cannot prove freshness across a focus or viewport change.
+            if not (isinstance(stamp, str) and len(stamp) <= 20 and stamp.isascii() and stamp.isdigit()
+                    and 0 < int(stamp) <= perf_counter_ns()):
+                return
+            self.voice_id = occurrence
+            self.emit({"type": "active-voice", "session_id": self.session_id, "occurrence_id": occurrence,
+                       "state": "pending", "captured_ns": stamp, "identity": payload.get("identity")})
+
     def handle(self, payload):
         kind = payload.get("type")
+        if kind in ("active-voice", "active-voice-hook"):
+            if self.active_voice and payload.get("game") == sen3.GAME_ID:
+                if kind == "active-voice":
+                    self.handle_voice(payload)
+                elif payload.get("state") in ("ready", "unavailable"):
+                    self.emit({"type": kind, "session_id": self.session_id, "state": payload["state"]})
+            return
         if kind == "mouse-lookup" and payload.get("state") in ("ready", "unavailable"):
             self.emit({"type": kind, "session_id": self.session_id, "state": payload["state"],
                        "reason": str(payload.get("reason", ""))})
@@ -198,7 +244,7 @@ class ActivePageDiagnostics:
         if kind == "dialogue":
             text = payload.get("text")
             if page_id > self.last_id and payload.get("game") == sen3.GAME_ID and isinstance(text, str):
-                self.clear()
+                self.clear_page()
                 self.last_id = self.page_id = page_id
                 self.text = text
                 self.position_revision = 0
@@ -231,7 +277,8 @@ class ActivePageDiagnostics:
             return
         if kind == "page-invalidated":
             stamp = payload.get("retiredNs")
-            self.clear(payload.get("reason"), int(stamp) if isinstance(stamp, str) and stamp.isascii() and stamp.isdigit() else None)
+            retired = int(stamp) if isinstance(stamp, str) and stamp.isascii() and stamp.isdigit() else None
+            self.clear_page(payload.get("reason"), retired)
         elif (kind == "script-identity" and payload.get("game") == sen3.GAME_ID
               and "script_identity_status" in payload):
             self.script_identity = payload.get("script_identity")

@@ -540,16 +540,21 @@ async function start() {
       } else enableMouseIfReady();
       return;
     }
-    if (event.type === 'translation-provider' || event.type === 'translation-page') {
+    if (event.type === 'active-voice-hook' || event.type === 'active-voice' ||
+        event.type === 'translation-active-voice' || event.type === 'translation-provider' ||
+        event.type === 'translation-page') {
       if (stopping || event.session_id !== state.session?.session_id) return;
       const { type, text, ...metadata } = event;
       log?.record(type, metadata);
-      if (type === 'translation-provider') {
-        overlayMessage(event.state === 'ready' ? 'Local official English is ready.'
-          : `Local official English unavailable (${event.reason}).`, event.state === 'ready');
+      if (type === 'active-voice-hook') {
+        if (event.state !== 'ready') overlayMessage('Active Voice display observer unavailable.');
+      } else if (type === 'translation-provider') {
+        const label = event.provider === 'cs3-active-voice' ? 'Active Voice English' : 'Local official English';
+        overlayMessage(event.state === 'ready' ? `${label} is ready.`
+          : `${label} unavailable (${event.reason}).`, event.state === 'ready');
       } else {
         state.backend(event);
-        if (autoSubtitles) sendViewport(state.view);
+        if (type === 'translation-page' && autoSubtitles) sendViewport(state.view);
         update();
       }
       return;

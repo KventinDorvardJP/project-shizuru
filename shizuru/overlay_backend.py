@@ -10,6 +10,7 @@ from time import perf_counter_ns
 from . import sen3
 from .capture import run_capture, status
 from .sen3_active import ActivePageDiagnostics, positioning_source
+from .sen3_active_voice import open_active_voice
 from .sen3_translation import open_official_english
 from .translation import PageTranslations
 
@@ -54,8 +55,17 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
             except BrokenPipeError:
                 stop.set()
 
-    translations = (PageTranslations(emit, output="official-en", provider="cs3-local")
-                    if official_index is not None else None)
+    def emit_voice(event):
+        if event["type"] == "translation-page":
+            event["type"] = "translation-active-voice"
+            event["occurrence_id"] = event.pop("page_id")
+        emit(event)
+
+    # One latest request per surface. A transient line cannot cancel a page lookup.
+    translations = voices = None
+    if official_index is not None:
+        translations = PageTranslations(emit, output="official-en", provider="cs3-local")
+        voices = PageTranslations(emit_voice, output="official-en", provider="cs3-active-voice")
 
     class DialogueOutput:
         def write(self, text):
@@ -68,8 +78,18 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
     @contextmanager
     def session(pid, image):
         def publish(event):
-            if event["type"] in ("position-ocr", "subtitle-area", "mouse-lookup"):
+            if event["type"] in ("position-ocr", "subtitle-area", "mouse-lookup", "active-voice-hook"):
                 emit(event)
+                return
+            if event["type"] == "active-voice":
+                occurrence = event["occurrence_id"]
+                # The provider alone needs the raw Japanese record.
+                identity = event.pop("identity", None)
+                if event["state"] == "invalidated":
+                    voices.retire(event["session_id"], occurrence)
+                emit(event)
+                if event["state"] == "pending":
+                    voices.page(event["session_id"], occurrence, identity, None)
                 return
             if event["type"] == "position-shadow":
                 # Keep the occurrence and decision available in ordinary logs.
@@ -109,7 +129,7 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
             if not logging:
                 status(terminal)
 
-        diagnostic = ActivePageDiagnostics(emit=publish, shadow=shadow)
+        diagnostic = ActivePageDiagnostics(emit=publish, shadow=shadow, active_voice=voices is not None)
         if ocr or auto_subtitles:
             from .sen3_ocr import OcrFallback
             diagnostic.ocr = OcrFallback(diagnostic, pid, viewport, lookup, specimens.controls if specimens else 0,
@@ -120,6 +140,7 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
         emit({"type": "session-start", **identity})
         if translations is not None:
             translations.attach(diagnostic.session_id, lambda: open_official_english(image, official_index))
+            voices.attach(diagnostic.session_id, lambda: open_active_voice(image))
         try:
             if mouse_source_error is not None:
                 emit({"type": "mouse-lookup", **identity, "state": "unavailable", "reason": mouse_source_error})
@@ -127,9 +148,11 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
         finally:
             if translations is not None:
                 translations.retire(diagnostic.session_id)
+                voices.retire(diagnostic.session_id)
             emit({"type": "session-end", **identity})
 
-    flags = dict(shadow=shadow, specimens=specimens is not None, ocr=ocr or auto_subtitles)
+    flags = dict(shadow=shadow, specimens=specimens is not None, ocr=ocr or auto_subtitles,
+                 active_voice=voices is not None)
     mouse_source_error = None
     try:
         source = positioning_source(**flags, mouse_lookup=mouse_lookup)
@@ -147,6 +170,7 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
     finally:
         if translations is not None:
             translations.close()
+            voices.close()
     if (lookup or official_index is not None) and stop.is_set():
         # On Windows a Frida descendant can keep the redirected handles open
         # after this process has detached and exited normally.

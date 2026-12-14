@@ -733,7 +733,19 @@ function installHooks() {
         for (const listener of listeners) listener.detach();
         throw error;
     }
+    let activeVoice;
+    if (typeof installActiveVoice === "function") {
+        try {
+            installActiveVoice(image, positioning.captureTime);
+            Interceptor.flush();
+            activeVoice = "ready";
+        } catch (_) {
+            // Optional subtitles must not disable ordinary capture or dictionary lookup.
+            activeVoice = "unavailable";
+        }
+    }
     send({ type: "ready" });
+    if (activeVoice) send({ type: "active-voice-hook", game: "sen3", state: activeVoice });
     if (typeof SHIZURU_MOUSE_EVENT !== "undefined") {
         try {
             installMouseRecenter(image, SHIZURU_MOUSE_EVENT);

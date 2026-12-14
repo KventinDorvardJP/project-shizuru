@@ -69,6 +69,7 @@ class OverlayState {
     this.view = null;
     this.page = null;
     this.official = null;
+    this.activeVoice = null;
     this.subtitleArea = null;
     this.notice = null;
     this.positionRevision = 0;
@@ -76,6 +77,7 @@ class OverlayState {
 
   end() {
     this.session = this.view = this.page = this.notice = this.official = this.subtitleArea = null;
+    this.activeVoice = null;
     this.positionRevision = 0;
     this.revision++;
   }
@@ -94,6 +96,23 @@ class OverlayState {
     }
     if (event.type === 'position-native') {
       this.nativeFailure(event, now);
+      return;
+    }
+    if (event.type === 'active-voice' || event.type === 'translation-active-voice') {
+      const id = event.occurrence_id;
+      if (!this.options.subtitlePosition || !Number.isSafeInteger(id) || id <= 0) return;
+      const current = this.activeVoice;
+      if (event.type === 'translation-active-voice') {
+        if (event.output === 'official-en' && event.provider === 'cs3-active-voice' &&
+            current?.id === id && current.openedNs !== null) current.official = event;
+      } else if (event.state === 'pending' && id > (current?.id ?? 0)) {
+        const stamp = event.captured_ns;
+        const openedNs = typeof stamp === 'string' && /^\d{1,20}$/.test(stamp) ? BigInt(stamp) : null;
+        this.activeVoice = { id, openedNs };
+      } else if (event.state === 'invalidated' && current?.id === id) {
+        // Retain the ID so a delayed duplicate start cannot reopen a retired line.
+        this.activeVoice = { id, openedNs: null };
+      }
       return;
     }
     if (event.type === 'translation-page') {
@@ -161,8 +180,8 @@ class OverlayState {
         (!this.view || view.epoch >= this.view.epoch)) this.view = view;
   }
 
-  pagePresentation() {
-    const { view, page, options } = this;
+  pagePresentation(page = this.page) {
+    const { view, options } = this;
     const viewport = viewportStatus(view, options.fullClient);
     if (!admittedViewport(viewport)) return viewport;
     if (page && (page.openedNs === null || page.openedNs <= BigInt(view.epoch_ns))) return 'waiting for a fresh page';
@@ -248,6 +267,14 @@ class OverlayState {
     } };
   }
 
+  voiceSubtitle() {
+    const voice = this.activeVoice;
+    const result = voice?.official;
+    if (result?.state !== 'available' || typeof result.text !== 'string' || !result.text.trim() ||
+        this.pagePresentation(voice)) return null;
+    return { text: result.text, position: 'top' };
+  }
+
   scene(selection = null, now = performance.now(), { lookupHeld = false, lookupBlocked = false } = {}) {
     const { view, page, session, options } = this;
     if (!session || !view) return null;
@@ -267,12 +294,16 @@ class OverlayState {
     if (suppression) selection = null;
     const notice = !suppression && this.notice?.epoch === view.epoch && now < this.notice.expires
       ? this.notice : null;
-    const subtitle = this.subtitle();
+    // Preserve an eligible ordinary subtitle. Recheck the transient occurrence
+    // each time the shared English layer becomes available.
+    const ordinary = this.subtitle();
+    const subtitle = ordinary ?? this.voiceSubtitle();
     const target = lookupBlocked ? null : this.testTarget();
     const targetBanner = target && !lookupHeld && !selection ? `${target} · Page ${page.page_id}` : null;
     if (!options.status && !cells.length && !selection && !notice && !subtitle) return null;
     const overlayIdentity = [this.revision, view.epoch, selection?.id, notice?.expires];
-    const subtitleKey = subtitle && JSON.stringify([this.revision, view.epoch, page.page_id,
+    const subtitleKey = subtitle && JSON.stringify([this.revision, view.epoch,
+      ordinary ? page.page_id : `active-voice:${this.activeVoice.id}`,
       subtitle.position, subtitle.text, options.status]);
     if (!options.gameplay) overlayIdentity.push(page?.page_id, this.positionRevision, outcome, binding, detail,
       page?.visits, suppression);
