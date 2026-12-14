@@ -265,7 +265,11 @@ class OcrFallback:
         return self.dictionary_ocr and not self.disabled and self.lookup and view["shift"] and self.bound_ns
 
     def subtitle_job(self, view, now):
-        settle = NATIVE_OPPORTUNITY_MS if self.native == "pending" else 450
+        # A reading-only system page can fail geometry before the text
+        # finishes revealing. Reserve its existing retry for a later frame.
+        system_retry = self.subtitle_attempts and self.active.system_reading in (
+            "separator-color", "separator-1C", "inline-color", "trailing-color")
+        settle = NATIVE_OPPORTUNITY_MS if self.native == "pending" or system_retry else 450
         if (not self.subtitle_requested(view) or self.subtitle_disabled or self.subtitle_ready or
                 self.native == "qualified" or not self.bound_ns or self.lookup_requested(view) or
                 self.subtitle_attempts >= AUTOMATIC_ATTEMPTS or
@@ -279,6 +283,22 @@ class OcrFallback:
     def subtitle_requested(self, view):
         return (view.get("subtitle_session") == self.active.session_id and
                 view.get("subtitle_page") == self.active.page_id)
+
+    def trailing_dictionary_area(self, job, view, frame, cells):
+        # Reuse only a published full PP dictionary row. Punctuation may
+        # have no OCR token, so verify the exact projected capture indices.
+        alignment = frame.get("alignment", {})
+        if (self.active.system_reading != "trailing-color" or not self.hybrid or self.subtitle_ready or
+                not self.subtitle_requested(view) or not self.lookup_requested(job.view) or
+                job.revision != self.active.position_revision or frame.get("error") or
+                frame.get("geometry") != "ctc-estimate" or alignment.get("state") != "localized" or
+                alignment.get("matched_rows") != 1 or alignment.get("speaker_cells_withheld") or
+                "\n" in job.text or alignment.get("projected_tokens") != len(cells)):
+            return None
+        expected = [index for row in source_rows(job.text, job.indices) for _, index in row]
+        if [cell.char_index for cell in cells] != expected:
+            return None
+        return subtitle_area(job.text, job.indices, cells, alignment)
 
     def complete(self, frame, cells, pixels, *, closing):
         job = self.job
@@ -302,7 +322,10 @@ class OcrFallback:
             disposition = "unbound"
         else:
             disposition = self.apply_localization(job, frame, cells)
-            if job.share_subtitle and (area := frame.get("subtitle_area")):
+            if job.share_subtitle and frame.get("provider") == "pp-ocrv5-mobile":
+                if disposition == "published" and (area := self.trailing_dictionary_area(job, view, frame, cells)):
+                    self.publish_subtitle(job, frame, area, "localized", source="dictionary-pp-ocrv5-mobile")
+            elif job.share_subtitle and (area := frame.get("subtitle_area")):
                 self.publish_subtitle(job, frame, area, "localized", source="dictionary-windows")
 
         if current:

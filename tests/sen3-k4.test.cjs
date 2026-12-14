@@ -270,6 +270,7 @@ function harness(ocr = false, capturedNs = null, captureOnly = false) {
                     memory.delete(frame + 0x190);
                     write(frame + 0x190, Buffer.from(event.scratch_prefix_hex ?? "", "hex"));
                 }
+                event.beforeDispatch?.(frame);
                 display(invocation, event.cursor, event.frame, event.threadId);
             } })),
             ...invocation.wrappers.map(w => ({ seq: w.seq, run() {
@@ -1875,12 +1876,12 @@ test("#42 four guarded system entries support late identity and OCR without any 
 });
 
 test("#42 system traversal keeps the first occurrence and the poll can see a genuine advance before display", () => {
-    for (const poll of [false, true]) {
+    for (const poll of [false, true]) for (const fromFirst of [false, true]) {
         const { h, record, pass, prior, frame, evidence, predecessor, setup, display, updates } =
             readingExample("separator-1C");
         predecessor();
         setup();
-        h.textbox(prior.binding);
+        if (fromFirst) h.textbox(prior.binding);
         h.int(frame + 0x4f8, 1, 1);
         display();
         display(1);
@@ -1898,6 +1899,43 @@ test("#42 system traversal keeps the first occurrence and the poll can see a gen
         h.invoke(record, pass);
         assert.deepEqual(h.events.filter(e => e.type === "page-invalidated").map(e => e.pageId), [1]);
         assert.deepEqual(updates(), [[2, evidence]]);
+    }
+});
+
+test("#42 loss before the first parser bind and a changed predecessor invalidate the occurrence", () => {
+    for (const key of ["flags", "external_source", "vtable", "input_offset"]) {
+        const { h, record, pass, begin, owner, bound, updates } = readingExample("inline-color");
+        begin();
+        assert.equal(h.intervals.size, 1);
+        h.textbox({ ...owner, [key]: key === "input_offset" ? 1 : 0 });
+        for (const check of h.intervals.values()) check();
+        h.invoke(record, pass); // Restored fields cannot revive a lost binding.
+        h.finish();
+        assert.equal(h.events.at(-1).reason, "textbox-binding-lost", key);
+        assert.deepEqual(bound(), [], key);
+        assert.deepEqual(updates(), [], key);
+        assert.equal(h.intervals.size, 0);
+    }
+    const { h, record, pass, begin, owner, bound, updates } = readingExample("separator-color");
+    begin(() => h.int(owner.source + 3, 0, 1));
+    h.invoke(record, pass);
+    h.finish();
+    assert.equal(h.events.at(-1).reason, "textbox-binding-lost");
+    assert.deepEqual(bound(), []);
+    assert.deepEqual(updates(), []);
+});
+
+test("#42 a changed owner argument, input pointer or traversal flag during dispatch revokes the pass", () => {
+    for (const [field, size] of [[0x528, 8], [0x510, 8], [0x4f8, 1]]) {
+        const { h, record, pass, begin, bound, updates } = readingExample("trailing-color");
+        begin();
+        pass.dispatch[2].beforeDispatch = frame => h.int(frame + field, 1, size);
+        h.invoke(record, pass);
+        h.finish();
+        assert.equal(h.events.at(-1).reason, "textbox-binding-changed");
+        assert.deepEqual(bound(), []);
+        assert.deepEqual(updates(), []);
+        assert.equal(h.intervals.size, 0);
     }
 });
 

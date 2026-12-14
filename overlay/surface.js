@@ -5,8 +5,8 @@ let pendingScene;
 
 const subtitleRuby = /#[0-9]+R[^#\r\n]+#/y;
 const subtitleBracket = /#([A-Za-z][A-Za-z0-9_]*)\[/y;
-const subtitleUnderscore = /#[EeMBH]_[0-9A-Z](?![\p{Ll}\p{N}_\[\]])/uy;
-const subtitleSimple = /#([0-9]*)([CcFKkPSsTUW])(?![\p{N}_\[\]])/uy;
+const subtitleUnderscore = /#([EeMBH])_[0-9A-Z](?![_\[\]])/y;
+const subtitleSimple = /#([0-9]*)([CcFKkPSsTUW])(?![_\[\]])/y;
 const subtitleBracketValues = new Map([
   ['E', /^(?:[0-9]*[A-NPQV]|([A-NPQV])\1+[0-9A-NPQV]?)$/],
   ['e', /^E$/],
@@ -26,11 +26,11 @@ function subtitleBracketEnd(text, start) {
   return { end, closed: false };
 }
 
-function subtitleCommandAt(text, start, afterCommand) {
+function subtitleCommandAt(text, start, previousFamily) {
   if (text[start + 1] === '#') return { end: start + 2, remove: false };
 
   subtitleRuby.lastIndex = start;
-  if (subtitleRuby.test(text)) return { end: subtitleRuby.lastIndex, remove: true };
+  if (subtitleRuby.test(text)) return { end: subtitleRuby.lastIndex, family: 'R', remove: true };
 
   subtitleBracket.lastIndex = start;
   const bracket = subtitleBracket.exec(text);
@@ -44,11 +44,18 @@ function subtitleCommandAt(text, start, afterCommand) {
       subtitleBracketValues.get(family)?.test(value) ||
       (family.length === 1 && 'EMB'.includes(family) && subtitleAutoValue.test(value))
     );
-    return { end, remove };
+    return { end, family, remove };
   }
 
   subtitleUnderscore.lastIndex = start;
-  if (subtitleUnderscore.test(text)) return { end: subtitleUnderscore.lastIndex, remove: true };
+  const underscore = subtitleUnderscore.exec(text);
+  if (underscore) {
+    const family = underscore[1];
+    const end = subtitleUnderscore.lastIndex;
+    const joinedBody = /^[\p{Ll}\p{N}]/u.test(text.slice(end));
+    const remove = !joinedBody || (family === 'B' && previousFamily === 'M');
+    return { end, family, remove };
+  }
 
   subtitleSimple.lastIndex = start;
   const simple = subtitleSimple.exec(text);
@@ -56,13 +63,25 @@ function subtitleCommandAt(text, start, afterCommand) {
     const [, number, family] = simple;
     const end = subtitleSimple.lastIndex;
     const tail = text.slice(end);
-    // A numeric F in an adjacent chain can run straight into lowercase body text.
-    if (/^\p{Ll}/u.test(tail)) return { end, remove: Boolean(number) && family === 'F' && afterCommand };
+    const separated = /[\p{Zs}\t]/u.test(text.charAt(start - 1));
+    // Installed P forms start a line or directly adjoin another span. In prose,
+    // a separated spelling can instead be a literal label such as a seat number.
+    if (separated && family === 'P') return { end, family, remove: false };
+    const pairedColor = family === 'C' && /^[^#\r\n]+#[0-9]+C(?![\p{Ll}\p{N}_\[\]])/u.test(tail);
+    if (/^[\p{Ll}\p{N}]/u.test(tail)) {
+      // Without a second control boundary, a short letter/digit identifier is ambiguous.
+      const lineStart = start === 0 || /[\r\n]/.test(text[start - 1]);
+      const leadingNumber = lineStart && 'KPSW'.includes(family) &&
+        /^[0-9]+(?=,?[ \t]+[\p{L}\p{N}]|-[a-z])/u.test(tail);
+      const remove = Boolean(number && (previousFamily || pairedColor || leadingNumber));
+      return { end, family, remove };
+    }
     // The bare controls can adjoin a capitalized word or initial (e.g. #TR-).
-    // Keep uninterrupted uppercase hashtags when there is no decimal argument.
+    // Keep hashtags separated from the preceding prose and uninterrupted uppercase hashtags.
     const bare = 'CFKkPTU'.includes(family) &&
-      (!/^\p{Lu}/u.test(tail) || (!'CU'.includes(family) && !/^\p{Lu}{2}/u.test(tail)));
-    return { end, remove: Boolean(number) || bare };
+      (!/^\p{Lu}/u.test(tail) ||
+        (!separated && !'CU'.includes(family) && (previousFamily || !/^\p{Lu}{2}/u.test(tail))));
+    return { end, family, remove: Boolean(number || bare) };
   }
   return { end: start + 1, remove: false };
 }
@@ -72,11 +91,13 @@ function subtitleText(text) {
   // a new command, and no command consumes the adjoining body or authored line break.
   let result = '';
   let literalStart = 0;
+  let previousFamily;
   for (let start = text.indexOf('#'); start >= 0;) {
-    const { end, remove } = subtitleCommandAt(text, start, start === literalStart && start !== 0);
+    const { end, family, remove } = subtitleCommandAt(text, start, start === literalStart ? previousFamily : undefined);
     if (remove) {
       result += text.slice(literalStart, start);
       literalStart = end;
+      previousFamily = family;
     }
     start = text.indexOf('#', end);
   }

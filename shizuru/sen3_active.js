@@ -84,14 +84,14 @@ function rubyDrawRoles(image) {
 
 // The embedded MsgWindow and PopupMsgWindow share their body renderer. Only
 // the embedded window uses this slot, vtable and system lifetime policy.
-function systemDisplayError(system, context, dismissal) {
-    const { manager, owner, reading, source, start } = system;
+function systemDisplayError({ system, start }, context, dismissal) {
+    const { manager, owner, reading, previousEntry } = system;
     try {
         if (!context.rbp.sub(0x20).readPointer().equals(manager)) return "system display manager mismatch";
-        if (reading && ((start && !system.preceded) || !context.rsi.equals(source.add(start + Number(start !== 0))) ||
+        if (reading && ((previousEntry && !system.preceded) || !context.rsi.equals(start) ||
             !systemPageFrame(system, context.rbp) || !currentSystemEntry(system))) return "unverified system page entry";
     } catch (_) {
-        return "unreadable system display manager";
+        return "unreadable system display frame";
     }
     // A missing guarded owner at display is provisional. Never discard a
     // known conflict by applying the popup type test.
@@ -592,6 +592,7 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
 
     function stillBound(sample, page = sample.page) {
         try {
+            if (page.system?.reading && !sample.textbox) return currentSystemEntry(page.system);
             if (page.system) return page.system.owner.equals(sample.textbox) &&
                 currentSystemWindow(page.system, sample.commandOwner);
             return dismissal.matchesTextbox(sample.textbox, page);
@@ -604,12 +605,14 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
         // Every preparation and every displayed replacement retires the old
         // sample, even if the manager, addresses and text are reused.
         if (active !== sample) return false;
-        const prepared = stillPrepared(sample.page.preparedEntry);
-        if (!prepared || sample.advanced || (sample.textbox && !stillBound(sample))) {
+        const system = sample.page.system;
+        const prepared = stillPrepared(sample.page.preparedEntry) &&
+            (!system?.previousEntry || stillPrepared(system.previousEntry));
+        if (!prepared || sample.advanced || ((sample.textbox || system?.reading) && !stillBound(sample))) {
             // The 75 ms check can see the owner's input advance before the
             // next display callback. Retire the old page immediately, keeping
             // only the same window's lifetime watch until genuine entry.
-            const next = sample.page.system?.next;
+            const next = system?.next;
             if (prepared && next && stillPrepared(next.preparedEntry) && stillBound(sample, next)) {
                 if (!sample.advanced) {
                     sample.advanced = true;
@@ -624,13 +627,13 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
         }
         if (!frame) return true;
         try {
-            const system = sample.page.system;
             if (system) {
                 // The saved RBX guard is shared. Its caller returns must still
                 // agree even though the popup's type predicate cannot apply.
                 const saved = dismissal.textboxObject(frame.parserFrame, true);
                 if (!saved) return false;
                 if (!saved.equals(system.owner) || !frame.entryOwner.equals(saved) ||
+                    (system.reading && !systemPageFrame(system, frame.parserFrame)) ||
                     !frame.parserFrame.sub(0x20).readPointer().equals(system.manager) ||
                     !frame.parserFrame.sub(0x30).readPointer().equals(frame.commandOwner) ||
                     (sample.commandOwner && !sample.commandOwner.equals(frame.commandOwner))) {
@@ -664,7 +667,7 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
                 // of native geometry. OCR may still qualify on a failed draw.
                 sample.textbox = frame.entryOwner;
                 sample.commandOwner = frame.commandOwner;
-                sample.bindingTimer = setInterval(() => currentMeasured(sample), 75);
+                sample.bindingTimer ??= setInterval(() => currentMeasured(sample), 75);
                 if (ocr && !sample.page.system.reading) {
                     send({ type: "page-lookup-bound", pageId: sample.id, boundNs: captureTime() });
                 }
@@ -879,6 +882,12 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
                         if (active === sample) clear(reason);
                     });
                     if (page.system.next) page.system.next.system.preceded = true;
+                    if (page.system.reading) {
+                        // Guard the displayed slot while waiting for the first
+                        // qualifying invocation. This does not authorize OCR.
+                        if (!currentMeasured(sample)) return;
+                        sample.bindingTimer = setInterval(() => currentMeasured(sample), 75);
+                    }
                 } catch (error) {
                     return report(sample, error.message, [], 0, false);
                 }

@@ -227,7 +227,10 @@ function prepareSystemReading(pages, source, manager, image, length) {
         if (page.text.replace(/#[13]C/g, "").split("\n").some(row => !row.trim())) return;
         page.system = { manager, source, start: offset, owner, vtable, reading };
         page.preparedEntry = { cursor, bytes };
-        if (separator !== null) pages[0].system.next = page;
+        if (separator !== null) {
+            page.system.previousEntry = pages[0].preparedEntry;
+            pages[0].system.next = page;
+        }
     } catch (_) {
         // Optional source evidence cannot prevent Japanese capture.
     }
@@ -455,12 +458,13 @@ function popupContinuation(pages, { r8: source, rdi: owner }, dismissal) {
     }
 }
 
-function walksFromFirstPage(frame, source) {
+function layoutWalk(frame, source, fromFirst) {
     // Parser entry RSP is RBP + 488h. At 302048 and 3020d5 the traversal
     // byte determines whether the parser can pass the terminator and separator.
     try {
         if (frame.add(0x558).readS32() !== 3 || frame.add(0x4f8).readU8() === 0 ||
             !frame.add(0x4b0).readPointer().equals(source)) return false;
+        if (!fromFirst) return true;
         const offset = frame.add(0x510).readPointer();
         return offset.isNull() || offset.readU64().toNumber() === 0;
     } catch (_) {
@@ -470,7 +474,7 @@ function walksFromFirstPage(frame, source) {
 
 function deferContinuation(next, frame) {
     const { page, owner, source, bytes, dismissal } = next;
-    const walking = walksFromFirstPage(frame, source);
+    const walking = layoutWalk(frame, source, true);
     if (!walking && !next.deferred) return false;
     let displayed;
     try { displayed = dismissal.textboxObject(frame, true); } catch (_) { /* No guarded owner yet. */ }
@@ -497,7 +501,7 @@ function deferContinuation(next, frame) {
 function takeDisplayedPage(pages, address, continuation, frame) {
     for (const page of pages) {
         if (!page.sent && address.compare(page.start) >= 0 && address.compare(page.end) < 0) {
-            if (page.system?.reading && page.system.start && walksFromFirstPage(frame, page.system.source)) return null;
+            if (page.system?.reading && layoutWalk(frame, page.system.source, false)) return null;
             if (page === continuation?.page && pages[0].sent && deferContinuation(continuation, frame)) return null;
             page.sent = true;
             return page;
@@ -701,7 +705,7 @@ function installHooks() {
                 positioning?.replaceShadow();
                 const id = ++pageId;
                 const capturedNs = positioning?.captureTime();
-                if (page.system) page.system.displayError = systemDisplayError(page.system, this.context, dismissal);
+                if (page.system) page.system.displayError = systemDisplayError(page, this.context, dismissal);
                 const scriptEvidence = identity?.displayed(preparedIdentity, page, this.context);
                 const pending = scriptEvidence?.status === "awaiting-textbox";
                 // System identity can only be completed by a fresh typed parser

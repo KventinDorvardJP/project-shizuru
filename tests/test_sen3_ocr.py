@@ -424,6 +424,102 @@ class LifecycleTests(unittest.TestCase):
         self.ocr.native = "failed"
         self.assertEqual(self.ocr.subtitle_job(view, self.now).purpose, "subtitle-area")
 
+    def test_system_retry_reserves_the_second_windows_frame_without_delaying_shift(self):
+        request = self.enable_subtitles()
+        self.ocr.dictionary_ocr = self.ocr.lookup = True
+        self.viewport.add(request)
+        view = self.ocr.current_view()
+        self.ocr.native = "failed"
+        for form in ("separator-color", "separator-1C", "inline-color", "trailing-color", None):
+            with self.subTest(form=form):
+                self.active.system_reading = form
+                self.ocr.subtitle_attempts = self.ocr.subtitle_retry_at = 0
+                first = self.ocr.subtitle_job(view, self.now)
+                self.assertEqual(first.attempt, 1)
+                with patch("shizuru.sen3_ocr.perf_counter_ns", return_value=self.now):
+                    self.ocr.complete_subtitle(first, {}, [], current=True)
+                deadline = (self.ocr.capture_ns + NATIVE_OPPORTUNITY_MS * MS if form
+                            else self.now + 500 * MS)
+                self.assertIsNone(self.ocr.subtitle_job(view, deadline - 1))
+                held = {**view, "shift": True}
+                self.ocr.attempts = 0
+                self.assertEqual(self.ocr.dictionary_job(held, self.now).purpose, "fallback")
+                self.assertIsNone(self.ocr.subtitle_job(held, deadline))
+                self.assertEqual(self.ocr.subtitle_job(view, deadline).attempt, 2)
+                self.assertIsNone(self.ocr.subtitle_job(view, deadline + 3000 * MS))
+
+    def trailing_job(self, page, text="北海道の街。", form="trailing-color"):
+        self.ocr.subtitle_placement = self.ocr.hybrid = True
+        request = {**self.view, "subtitle_session": self.active.session_id, "subtitle_page": page}
+        self.viewport.add(request)
+        self.active.handle(dict(type="dialogue", game="sen3", pageId=page, text=text,
+                                systemReading=form, capturedNs=str(self.now - 600 * MS)))
+        self.active.handle(dict(type="page-lookup-bound", pageId=page, systemReading=form,
+                                boundNs=str(self.now - 550 * MS)))
+        self.ocr.native = "failed"
+        self.ocr.job = job = self.ocr.dictionary_job(self.ocr.current_view(), self.now)
+        cells, alignment = localize(job.text, job.indices, {"lines": [glyphs(text, 340, 45)]}, 1280, 720)
+        return request, cells, dict(provider="pp-ocrv5-mobile", geometry="ctc-estimate", alignment=alignment)
+
+    def test_complete_trailing_dictionary_frame_supplies_auto_after_windows_misses(self):
+        request, cells, frame = self.trailing_job(2)
+        self.ocr.subtitle_attempts = 2
+        self.assertEqual(len(cells), 5)  # Six scalars including punctuation.
+        self.viewport.add({**request, "shift": False})
+        self.ocr.complete(frame, cells, b"", closing=False)
+        sampled, area, summary = self.events[-3:]
+        self.assertEqual((sampled["state"], summary["disposition"]), ("sampled", "published"))
+        self.assertEqual((area["type"], area["source"]), ("subtitle-area", "dictionary-pp-ocrv5-mobile"))
+        self.assertEqual(area["area"], subtitle_area(self.ocr.job.text, self.ocr.job.indices, cells, frame["alignment"]))
+        self.assertTrue(self.ocr.subtitle_ready)
+        self.assertEqual(self.ocr.subtitle_attempts, 2)
+
+    def test_trailing_band_requires_current_unconflicted_complete_dictionary_publication(self):
+        for page, case in enumerate(("ordinary", "system-color", "separator-color", "inline-color", "separator-1C",
+                                     "multiline", "partial", "wrong-index", "row-conflict", "budget", "speaker",
+                                     "failure", "replaced", "unchanged", "unbound", "stale", "native", "retired",
+                                     "no-translation", "already-placed", "no-shift", "wrong-geometry"), start=2):
+            with self.subTest(case=case):
+                form = case if case in ("separator-color", "separator-1C", "inline-color") else "trailing-color"
+                request, cells, frame = self.trailing_job(page)
+                self.active.system_reading = None if case in ("ordinary", "system-color") else form
+                self.active.system_plan = case == "system-color"
+                if case == "multiline":
+                    self.ocr.job.text = "北海道\nの街"
+                elif case == "partial":
+                    cells.pop()
+                elif case == "wrong-index":
+                    cells[-1] = CharacterCell(5, 700, 75, 720, 100)
+                elif case in ("row-conflict", "budget", "speaker"):
+                    key = {"row-conflict": "conflicting_rows", "budget": "alignment_budget_exhausted",
+                           "speaker": "speaker_cells_withheld"}[case]
+                    frame["alignment"][key] = 1
+                elif case == "failure":
+                    frame["error"] = "stage-timeout"
+                elif case == "replaced":
+                    self.ocr.selected = {0: CharacterCell(0, 0, 0, 10, 10)}
+                elif case == "unchanged":
+                    self.ocr.selected = {c.char_index: c for c in cells}
+                elif case == "unbound":
+                    self.ocr.bound_ns = None
+                elif case == "stale":
+                    self.viewport.add({**request, "epoch": 2, "epoch_ns": str(self.now + 1)})
+                elif case == "native":
+                    self.ocr.native = "qualified"
+                elif case == "retired":
+                    self.active.clear("native-close")
+                elif case == "no-translation":
+                    self.viewport.add({**request, "subtitle_page": page - 1})
+                elif case == "already-placed":
+                    self.ocr.subtitle_ready = True
+                elif case == "no-shift":
+                    self.ocr.job.view = {**self.ocr.job.view, "shift": False}
+                elif case == "wrong-geometry":
+                    frame["geometry"] = "word"
+                self.ocr.complete(frame, cells, b"", closing=False)
+                self.assertFalse(any(e["type"] == "subtitle-area" for e in self.events))
+                self.ocr.viewport = self.viewport = ViewportHistory()
+
     def test_shift_cancels_placement_and_reuses_bound_dictionary_windows_evidence(self):
         request = self.enable_subtitles()
         self.ocr.dictionary_ocr = self.ocr.lookup = True

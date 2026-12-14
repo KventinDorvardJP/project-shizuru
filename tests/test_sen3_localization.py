@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from shizuru import sen3_localization as local
 from shizuru.sen3_correspondence import Comparison
-from shizuru.sen3_localization_pages import Unsupported, selected_page
+from shizuru.sen3_localization_pages import Unsupported, read_pages, selected_page
 from shizuru.sen3_localization_prepare import SenScriptsDecoder, _compare, _page_rows, _write_index
 from shizuru.sen3_script import Script
 from shizuru.sen3_translation import open_official_english
@@ -191,6 +191,39 @@ class ReaderTests(unittest.TestCase):
         with self.assertRaises(Unsupported):
             selected_page(data, PC, len(record), 7, len(record) - 4)
 
+    def test_existing_reader_revision_stays_usable(self):
+        self.payload["reader"] = "cs3-narrow-page-1"
+        self.write_payload()
+        self.assertEqual(self.lookup().text, "Official rewrite")
+
+    def test_preparation_and_lookup_for_terminal_system_frames(self):
+        for jp, en, expected in (
+            (b"\x0bSource\x06", b"\x0bOfficial line\x06", "Official line"),
+            (b"\x0cJP #1Cfirst\x01#3Cfollowed #1Cby this\x06",
+             b"\x0cOfficial first\x01Official second\x06", "Official first\nOfficial second"),
+            (b"\x0cJP #1Cfirst\x01#3Cfollowed #1Cby this\x06",
+             b"\x0cBefore #1Cafter\x01#3CMore #1Cwords\x06", "Before #1Cafter\n#3CMore #1Cwords"),
+        ):
+            with self.subTest(expected=expected):
+                jp_record, en_record = (b"\x22\xff\xff" + body + b"\x02\0" for body in (jp, en))
+                jp_data, en_data = (script(record + b"\x01") for record in (jp_record, en_record))
+                self.jp.write_bytes(jp_data)
+                self.en.write_bytes(en_data)
+                rows = _compare(Script(jp_data), Script(en_data), FixtureDecoder(), Counter())
+                self.assertEqual(rows[str(PC)][4], [[0, len(jp) + 1, 0, len(en) + 1, "single"]])
+                self.resources[RESOURCE] = [len(jp_data), sha(jp_data), len(en_data), sha(en_data), rows]
+                self.write_payload()
+                with patch.object(local, "MANIFESTS", local.manifest_digests(self.resources)):
+                    outcome = self.lookup(resource_size=len(jp_data), resource_sha256=sha(jp_data),
+                                          page_end=len(jp) + 1)
+                    self.assertIsInstance(outcome, local.OfficialPage)
+                    self.assertEqual(outcome.text, expected)
+                    self.assertEqual((outcome.source.resource_sha256, outcome.source.page_start,
+                                      outcome.source.page_end, outcome.source.page_boundary),
+                                     (sha(en_data), 0, len(en) + 1, 2))
+                    self.assertEqual(self.lookup(resource_size=len(jp_data), resource_sha256=sha(jp_data),
+                                                 page_end=len(jp)), local.UnavailablePage("page-unmapped"))
+
 
 class CorrespondenceTests(unittest.TestCase):
     def test_page_policies(self):
@@ -216,6 +249,26 @@ class CorrespondenceTests(unittest.TestCase):
     def test_missing_decoder_is_explicit(self):
         with self.assertRaisesRegex(local.Unavailable, "decoder-unavailable"):
             SenScriptsDecoder(Path("missing-decoder.dll"))
+
+    def test_unverified_terminal_system_frames_are_unreadable(self):
+        for header, body in (
+            (b"\x22\x01\0", b"\x0bVoice owner\x06"),
+            (b"\x24\xff\xff\0\0\0\0", b"\x0bOther opcode\x06"),
+            (b"\x22\xff\xff", b"\x0bWrapped\x01body\x06"),
+            (b"\x22\xff\xff", b"\x0bExtra#1Chash\x06"),
+            (b"\x22\xff\xff", b"\x0cMissing\x01tail"),
+            (b"\x22\xff\xff", b"\x0bInline\x06control\x06"),
+            (b"\x22\xff\xff", b"\x0bDouble tail\x06\x06"),
+            (b"\x22\xff\xff", b"\x0b" + voice(1, b"Extra control\x06")),
+            (b"\x22\xff\xff", b"\x0bFirst\x02\x03Later\x06"),
+            (b"\x22\xff\xff", b"\x0cFirst\x01    \x06"),
+            (b"\x22\xff\xff", b"\x0cFirst\x01Second\x01Third\x06"),
+            (b"\x22\xff\xff", b"\x0cFirst#1Ccolor\x01#3CSecond\x06"),
+            (b"\x22\xff\xff", b"\x0cFirst#1Ccolor\x01#3CSecond#2Cother\x06"),
+            (b"\x22\xff\xff", b"\x0b\xff\x06"),
+        ):
+            with self.subTest(header=header, body=body):
+                self.assertIsNone(read_pages(header + body + b"\x02\0"))
 
 
 if __name__ == "__main__":
