@@ -3,7 +3,7 @@ const { test } = require('node:test');
 const { parseOptions } = require('../overlay/options.cjs');
 const { RewriteState, RewriteLookup, popupRect } = require('../overlay/rewrite.cjs');
 
-const session = { type: 'session-start', game: 'rewrite', session_id: 'a', pid: 17 };
+const session = { type: 'session-start', game: 'rewrite', session_id: 'a'.repeat(32), pid: 17 };
 const view = { pid: 17, revision: 1, epoch: 7, State: 'windowed', Width: 1280, Height: 720,
   X: 50, Y: 21, Dpi: 120, hwnd: '123', rewriteInput: true };
 const text = '「青空と海」';
@@ -11,14 +11,17 @@ const cells = Array.from(text, (_, index) => ({
   index, x: index < 3 ? 240 + 30 * index : 270 + 30 * (index - 3),
   y: index < 3 ? 560 : 602, width: 30, height: 30,
 }));
-const pending = { type: 'active-page', session_id: 'a', page_id: 1, state: 'pending', at: 1000, viewport_epoch: 7 };
+const pending = { type: 'active-page', session_id: session.session_id, page_id: 1, state: 'pending', at: 1000, viewport_epoch: 7 };
 const renewed = { ...pending, state: 'renewed', at: 2100, position_revision: 1 };
 const sampled = { ...renewed, state: 'sampled', at: 2000, dismissal_bound: true,
   position_source: 'native', cells, lookup_text: text };
+const english = { type: 'translation-page', session_id: session.session_id, page_id: 1, viewport_epoch: 7,
+  output: 'official-en', provider: 'rewrite-local', state: 'available', method: 'unique-voice',
+  text: '#E[5]<Literal>\n#1PSecond line.', source: { storage_generation: 12 } };
 
-function open({ gameplay = false, lookup = true } = {}) {
+function open({ gameplay = false, lookup = true, rewritePolicy } = {}) {
   const state = new RewriteState({ fullClient: true, gameplay, lookup, indices: !gameplay,
-    boundaries: !gameplay, status: !gameplay });
+    boundaries: !gameplay, status: !gameplay, rewritePolicy });
   state.backend(session);
   state.viewport(view);
   state.backend(pending, 1010, 10);
@@ -46,15 +49,102 @@ test('the Rewrite+ launcher selects normal pointer lookup and excludes CS3-only 
     assert.equal(options.game, 'rewrite');
     assert.equal(options.log, 'full');
     assert.equal(options['mouse-lookup'], undefined);
+    assert.equal(options['rewrite-policy'], undefined);
   }
   for (const extra of [['--mouse-lookup'], ['--test-target', 'p-prefix'], ['--specimens'], ['--ocr'],
-    ['--hybrid-ocr'], ['--official-english'], ['--shadow-native']]) {
+    ['--hybrid-ocr'], ['--official-english', '--official-index', 'index'],
+    ['--official-english', '--subtitle-position', 'bottom'], ['--shadow-native']]) {
     assert.throws(() => parseOptions([...base, '--indices', ...extra]), /CS3/);
   }
   assert.throws(() => parseOptions(base), /indices/);
   assert.throws(() => parseOptions(['--game=rewrite', '--indices', '--full-client']), /yomitan/);
   assert.throws(() => parseOptions(['--game=other']), /sen3/);
   assert.equal(parseOptions(['--full-client', '--yomitan', '--indices']).game, undefined);
+});
+
+test('Rewrite+ English can run alone or with lookup and defaults to strict only when enabled', () => {
+  const flags = ['--game', 'rewrite', '--full-client', '--official-english'];
+  for (const mode of ['--indices', '--gameplay']) {
+    for (const lookup of [[], ['--yomitan']]) {
+      const args = [...flags, mode, ...lookup];
+      assert.equal(parseOptions(args)['rewrite-policy'], 'strict');
+      assert.equal(parseOptions([...args, '--rewrite-policy=strict'])['rewrite-policy'], 'strict');
+      assert.equal(parseOptions([...args, '--rewrite-policy', 'record-candidate'])['rewrite-policy'], 'record-candidate');
+    }
+  }
+  for (const args of [
+    ['--game', 'rewrite', '--full-client', '--yomitan', '--gameplay', '--rewrite-policy', 'strict'],
+    ['--full-client', '--official-english', '--rewrite-policy', 'record-candidate'],
+    [...flags, '--indices', '--rewrite-policy', 'anything'],
+    [...flags, '--indices', '--rewrite-policy=strict', '--rewrite-policy', 'record-candidate'],
+  ]) assert.throws(() => parseOptions(args), /rewrite-policy/);
+});
+
+test('subtitle-only scenes retain exact literals and uncertainty cues, with method labels in the debug panel', () => {
+  for (const [method, label, uncertain = false, rewritePolicy = 'strict'] of [
+    ['exact-structure', /EXACT STRUCTURE/], ['unique-voice', /UNIQUE VOICE/],
+    ['anchored-structure', /INFERRED POSITION .*PAGE UNVERIFIED/, true],
+    ['record-only', /RECORD ONLY .*PAGE UNVERIFIED/, true, 'record-candidate'],
+    ['narration-candidate', /NARRATION — PAGE UNVERIFIED/, true, 'record-candidate'],
+  ]) {
+    const state = open({ gameplay: true, lookup: false, rewritePolicy });
+    state.backend({ ...sampled, lookup_text: undefined }, 2010, 1010);
+    assert.equal(state.scene(), null);
+    state.backend({ ...english, method }, 2030, 1030);
+    const shown = state.scene();
+    assert.equal(shown.overlayKey, null);
+    assert.deepEqual(shown.subtitle, { text: english.text, position: 'top', rewrite: true, uncertain });
+    const debug = open({ lookup: false, rewritePolicy });
+    debug.backend({ ...sampled, lookup_text: undefined }, 2010, 1010);
+    debug.backend({ ...english, method }, 2030, 1030);
+    assert.deepEqual(debug.scene().subtitle, shown.subtitle);
+    assert.match(debug.scene().status[2], label);
+    assert.equal(state.lookupPage(), null);
+    state.backend(renewed, 2110, 1110);
+    assert.deepEqual(state.scene(), shown);
+    assert.equal(state.expire(2400, 1400), true);
+    state.backend(english, 2410, 1410);
+    assert.equal(state.scene(), null);
+  }
+});
+
+test('official output requires matching scope, attachment, map, epoch, policy and generation', () => {
+  const disabled = open();
+  disabled.backend(sampled, 2000, 1000);
+  disabled.backend(english, 2010, 1010);
+  assert.equal(disabled.scene().subtitle, null);
+  const state = open({ rewritePolicy: 'strict' });
+  state.backend(english, 1900, 900);
+  assert.equal(state.official, null);
+  state.backend(sampled, 2000, 1000);
+  for (const change of [{ session_id: 'b'.repeat(32) }, { page_id: 2 }, { viewport_epoch: 8 },
+    { output: 'other' }, { provider: 'cs3-local' }, { method: 'record-only' },
+    { method: 'narration-candidate' }, { method: 'other' },
+    { source: null }, { source: { storage_generation: 0 } }, { text: ' ' }]) {
+    state.backend({ ...english, ...change }, 2010, 1010);
+    assert.equal(state.scene().subtitle, null);
+    assert.ok(state.lookupPage());
+  }
+  const { input, lookup, sync } = controls(state);
+  input({ pointer: [273, 604] });
+  const selected = lookup.selection();
+  lookup.setPopup(selected.id, true);
+  const before = state.scene(selected).overlayKey;
+  state.backend(english, 2020, 1020);
+  const shown = state.scene(selected);
+  assert.equal(shown.overlayKey, before);
+  assert.equal(shown.subtitle.text, english.text);
+  state.backend(renewed, 2100, 1100);
+  assert.deepEqual(state.scene(selected), shown);
+  state.backend({ ...english, state: 'unavailable', reason: 'storage-changed' }, 2110, 1110);
+  state.backend(english, 2120, 1120); // Delayed duplicate cannot restore withdrawn text.
+  assert.equal(state.scene(selected).subtitle, null);
+  assert.equal(state.scene(selected).overlayKey, before);
+  assert.equal(sync(), false);
+  assert.ok(lookup.popup);
+  assert.deepEqual(lookup.selection(), selected);
+  input({ shift: false, lookupHold: 1 });
+  assert.match(state.scene().status.at(-1), /English unavailable/);
 });
 
 test('the game cursor targets native body indices across an indented wrap only after reveal', t => {
@@ -173,7 +263,7 @@ test('only the matching native map can qualify and renew within the original adm
   }
 });
 
-test('retirement, focus and replacement reject delayed maps, old inputs, and popup replies after restart', () => {
+test('retirement, focus and replacement reject delayed maps, subtitles, inputs and popup replies after restart', () => {
   for (const retire of [
     state => state.backend({ ...pending, state: 'invalidated', reason: 'native invalidation' }, 2100, 1100),
     state => state.backend({ ...pending, page_id: 2, at: 2100 }, 2100, 1100),
@@ -188,14 +278,18 @@ test('retirement, focus and replacement reject delayed maps, old inputs, and pop
     },
     state => state.end(),
   ]) {
-    const state = open();
+    const state = open({ rewritePolicy: 'strict' });
     state.backend(sampled, 2010, 1010);
+    state.backend(english, 2020, 1020);
+    assert.ok(state.scene().subtitle);
     const { lookup, sync, input } = controls(state);
     input({ pointer: [250, 570] });
     const { gate, request } = lookup;
     retire(state);
     state.backend(renewed, 2130, 1130);
     state.backend(sampled, 2130, 1130);
+    state.backend(english, 2130, 1130);
+    assert.equal(state.official, null);
     sync();
     assert.equal(lookup.page, null);
     assert.equal(lookup.setPopup(request, true), false);

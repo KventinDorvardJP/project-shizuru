@@ -129,8 +129,11 @@ function drawSubtitle(subtitle, status) {
     officialSubtitle.replaceChildren(body);
     officialSubtitle.hidden = false;
     officialSubtitle.dataset.position = 'top';
-    if (body.scrollHeight > body.clientHeight) body.setAttribute('data-compact', '');
-    if (body.scrollHeight > body.clientHeight || body.scrollWidth > body.clientWidth) {
+    // Chromium can round the same fractional line box to adjacent integer
+    // scroll and client sizes. A genuinely hidden line exceeds this by far.
+    const tooTall = () => body.scrollHeight > body.clientHeight + 1;
+    if (tooTall()) body.setAttribute('data-compact', '');
+    if (tooTall() || body.scrollWidth > body.clientWidth + 1) {
       officialSubtitle.setAttribute('data-clipped', '');
     }
     return;

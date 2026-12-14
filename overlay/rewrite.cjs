@@ -9,7 +9,9 @@ const englishLabels = new Map([
   ['unique-voice', 'UNIQUE VOICE · SCRIPT ONLY'],
   ['anchored-structure', 'INFERRED POSITION — PAGE UNVERIFIED'],
   ['record-only', 'RECORD ONLY — PAGE UNVERIFIED'],
+  ['narration-candidate', 'NARRATION — PAGE UNVERIFIED'],
 ]);
+const evaluationOnly = new Set(['record-only', 'narration-candidate']);
 
 function validMap({ cells, lookup_text: text, lookup_indices: projection }, view, lookup) {
   if (!Array.isArray(cells) || !cells.length || cells.length > 128 || projection !== undefined) return false;
@@ -81,7 +83,7 @@ class RewriteState extends OverlayState {
       // result while the Japanese map and a visible popup remain valid.
       if (state === 'unavailable') this.official = event;
       else if (!this.official && state === 'available' && englishLabels.has(event.method) &&
-          (event.method !== 'record-only' || policy === 'record-candidate') &&
+          (!evaluationOnly.has(event.method) || policy === 'record-candidate') &&
           Number.isSafeInteger(event.source?.storage_generation) && event.source.storage_generation > 0 &&
           typeof event.text === 'string' && event.text.trim() && page_id <= 0xffffffff &&
           /^[a-f0-9]{32}$/.test(session_id)) this.official = event;
@@ -131,7 +133,7 @@ class RewriteState extends OverlayState {
     const cells = map && (options.indices || options.boundaries) ? map.cells : [];
     const subtitle = map && official?.state === 'available' ? {
       text: official.text, position: 'top', rewrite: true,
-      uncertain: official.method === 'record-only' || official.method === 'anchored-structure',
+      uncertain: evaluationOnly.has(official.method) || official.method === 'anchored-structure',
     } : null;
     const subtitleKey = subtitle && JSON.stringify([map.key, official.source.storage_generation, official.method]);
     // Never repaint a popup just because the English result changed.

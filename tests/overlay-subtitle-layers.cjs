@@ -27,6 +27,9 @@ if (!process.versions.electron) {
   const profile = process.argv[2];
   const selector = process.argv[3] ?? 'p-prefix';
   const composition = selector === 'prefix-composition';
+  const subtitleOnly = selector === 'rewrite-only';
+  const noSubs = selector === 'rewrite-no-subs';
+  const rewrite = selector === 'rewrite' || subtitleOnly || noSubs;
   const setPath = app.setPath.bind(app);
   app.setPath = (key, value) => setPath(key, key === 'userData' ? profile : value);
 
@@ -58,7 +61,21 @@ if (!process.versions.electron) {
       assert.equal(bytes.length, 16);
       const [kind, id, width, height] = [0, 4, 8, 12].map(offset => bytes.readInt32LE(offset));
       frame = { kind, id, width, height };
-      if ([2, 4, 8, 9].includes(kind)) return;
+      if ([2, 4, 8, 9, 10, 11, 12].includes(kind)) return;
+    } else if (frame.kind === 11) {
+      assert.equal(bytes.length, 8);
+      frame.expires = Number(bytes.readBigInt64LE());
+    } else if (frame.kind === 10 && frame.hold === undefined) {
+      assert.equal(bytes.length, 24);
+      frame.hold = bytes.readInt32LE(0);
+      frame.request = bytes.readInt32LE(4);
+      frame.popupWidth = bytes.readInt32LE(16);
+      return;
+    } else if (frame.kind === 12 && frame.page_id === undefined) {
+      assert.equal(bytes.length, 20);
+      frame.page_id = bytes.readUInt32LE();
+      frame.session_id = bytes.toString('hex', 4);
+      return;
     } else if (frame.kind === 9 && frame.hold === undefined) {
       assert.equal(bytes.length, 4);
       frame.hold = bytes.readInt32LE(0);
@@ -67,7 +84,8 @@ if (!process.versions.electron) {
       const { width, height } = frame;
       assert.equal(bytes.length, width * height * 4);
       const pixel = (x, y) => bytes.readUInt32LE(4 * (y * width + x));
-      frame.pixels = { top: pixel(960, 66), bottom: pixel(960, 960),
+      frame.pixels = rewrite ? { top: pixel(640, subtitleOnly ? 46 : 78), status: pixel(10, 10),
+        cell: pixel(240, 560) } : { top: pixel(960, 66), bottom: pixel(960, 960),
         first: pixel(739, 139), second: pixel(779, 139), lower: pixel(739, 219), later: pixel(779, 219),
         popup: pixel(540, 370), banner: pixel(820, 480) };
     }
@@ -94,8 +112,10 @@ if (!process.versions.electron) {
   let epoch = 1;
   let page_id = 1;
   let hold = 0;
-  const session_id = 'subtitle-fixture';
-  const view = { pid: 123, revision, State: 'fullscreen-window', subtitleLayer: true,
+  const session_id = rewrite ? '0123456789abcdef'.repeat(2) : 'subtitle-fixture';
+  const view = rewrite ? { pid: 123, revision, State: 'windowed', subtitleLayer: true, rewriteInput: true,
+    rewriteSubtitles: true, hwnd: '100', X: 0, Y: 0, Width: 1280, Height: 720, Dpi: 96 }
+    : { pid: 123, revision, State: 'fullscreen-window', subtitleLayer: true,
     X: 0, Y: 0, Width: 1920, Height: 1080, Dpi: 96 };
   const bounds = (left, top) => ({ left, top, right: left + 40, bottom: top + 40 });
   const captureStart = composition ? 10 : 3;
@@ -137,6 +157,119 @@ if (!process.versions.electron) {
     lookupContents = contents;
     return async (id, steps) => { scrolls.push({ id, steps }); };
   };
+
+  async function checkRewrite() {
+    const active = (state, fields) => backend.send({ type: 'active-page', session_id, page_id, state,
+      viewport_epoch: epoch, at: Date.now(), ...fields });
+    const start = () => {
+      active('pending');
+      active('sampled', { position_revision: 1, position_source: 'native', dismissal_bound: true,
+        lookup_text: subtitleOnly ? undefined : '日本',
+        cells: [240, 270].map((x, index) => ({ x, y: 560, width: 30, height: 30, index })) });
+    };
+    const result = fields => backend.send({ type: 'translation-page', session_id, page_id, viewport_epoch: epoch,
+      provider: 'rewrite-local', output: 'official-en', state: 'available', source: { storage_generation: 2 },
+      method: subtitleOnly ? 'unique-voice' : 'record-only', timing: { lookup_ms: 13 }, ...fields });
+    const literal = '#E[5]<Literal>\n#1P' + 'A wrapped subtitle. '.repeat(10);
+    const panel = () => subtitleContents.executeJavaScript(`({
+      text: officialSubtitle.textContent,
+      cue: getComputedStyle(officialSubtitle, '::before').content,
+      color: getComputedStyle(officialSubtitle, '::before').color,
+      notice: getComputedStyle(officialSubtitle, '::after').content,
+      top: officialSubtitle.getBoundingClientRect().top, height: officialSubtitle.offsetHeight,
+      lineCount: Math.round(officialSubtitle.firstChild.clientHeight /
+        parseFloat(getComputedStyle(officialSubtitle.firstChild).lineHeight)),
+      compact: officialSubtitle.firstChild.hasAttribute('data-compact'),
+      overflow: officialSubtitle.firstChild.scrollHeight - officialSubtitle.firstChild.clientHeight
+    })`);
+    const renew = setInterval(() => active('renewed', { position_revision: 1 }), 70);
+    try {
+      const from = records.length;
+      start();
+      if (!noSubs) result({ text: literal });
+      const gate = await waitFor(11, from);
+      assert.equal(gate.height, Number(!subtitleOnly));
+      if (noSubs) {
+        assert.equal(subtitleContents, lookupContents, 'lookup was the only renderer created');
+        input(gate.id, true, [], [244, 563]);
+        const lookup = await waitFor(10, from, command => command.request > 0);
+        assert.ok(lookup.pixels.cell && !lookup.pixels.status && !lookup.pixels.top);
+        assert.equal(await lookupContents.executeJavaScript('lookupTarget.textContent'), '日本');
+        await waitFor(11, records.length);
+        assert.ok(!records.slice(from).some(command => [7, 8, 12].includes(command.kind)));
+        return;
+      }
+      const first = await waitFor(12, from);
+      assert.equal(first.id, gate.id);
+      assert.equal(first.page_id, page_id);
+      assert.equal(first.session_id, session_id);
+      assert.ok(first.pixels.top && !first.pixels.status && !first.pixels.cell);
+      const shown = await panel();
+      assert.equal(shown.text, literal);
+      assert.equal(shown.cue, subtitleOnly ? 'none' : '"?"');
+      if (!subtitleOnly) assert.equal(shown.color, 'rgb(255, 205, 114)');
+      assert.equal(shown.notice, 'none');
+      assert.ok(shown.lineCount > 2 && shown.overflow <= 1, 'authored second line wraps within the panel');
+      assert.equal(shown.compact, false, 'fractional line rounding must not shrink a fitting subtitle');
+      const reading = records.length;
+      if (!subtitleOnly) {
+        assert.ok(shown.top > 62, 'subtitle clears the top diagnostic panel');
+        input(gate.id, true, [], [244, 563]);
+        const lookup = await waitFor(10, reading, command => command.request > 0);
+        assert.ok(lookup.pixels.status && lookup.pixels.cell && !lookup.pixels.top);
+        assert.equal(await lookupContents.executeJavaScript('lookupTarget.textContent'), '日本');
+        await lookupContents.executeJavaScript(`
+          const popup = document.createElement('iframe');
+          popup.className = 'yomitan-popup';
+          Object.assign(popup.style, { position: 'fixed', left: '240px', top: '300px', width: '300px', height: '200px' });
+          document.body.append(popup);
+          window.dispatchEvent(new MessageEvent('message', { source: popup.contentWindow, origin: 'chrome-extension://fixture',
+            data: { type: 'shizuru-yomitan-content', id: request, query: '日本', ready: true } }));
+        `);
+        await waitFor(10, reading, command => command.popupWidth > 0);
+      } else {
+        assert.equal(lookupContents, undefined);
+        assert.ok(!records.slice(from).some(command => [2, 10].includes(command.kind)));
+      }
+      await waitFor(11, reading);
+      assert.ok(!records.slice(reading).some(command => [7, 12].includes(command.kind)));
+      const withdrawn = records.length;
+      result({ state: 'unavailable', reason: 'storage-changed' });
+      await waitFor(7, withdrawn);
+      result({ text: literal });
+      assert.equal((await waitFor(11, withdrawn)).id, gate.id);
+      assert.ok(!records.slice(withdrawn).some(command => command.kind === 0), 'withdrawal cannot interrupt the popup');
+      if (!subtitleOnly) {
+        const release = records.length;
+        hold++;
+        input(gate.id, false, []);
+        await waitFor(10, release, command => command.hold === -1);
+      }
+      active('invalidated');
+      page_id++;
+      start();
+      result({ text: 'Retired before paint' });
+      active('invalidated');
+      page_id++;
+      start();
+      result({ page_id: 2, text: 'Stale page' });
+      result({ text: 'Very long line\n'.repeat(200) });
+      const next = await waitFor(12, withdrawn);
+      assert.equal(next.page_id, 3);
+      assert.ok(next.id > gate.id);
+      const long = await panel();
+      assert.ok(long.compact && long.overflow > 1 && long.height + long.top < 500);
+      assert.equal(long.notice, '"TEXT CLIPPED"');
+      const lost = records.length;
+      tracker.send({ ...view, State: 'background', epoch: ++epoch, epoch_ns: '200' });
+      await waitFor(7, lost);
+      const log = readFileSync(logPath, 'utf8');
+      assert.doesNotMatch(log, /Literal|Very long line|Stale page/);
+      assert.match(log, /"lookup_ms":13/);
+    } finally {
+      clearInterval(renew);
+    }
+  }
 
   async function check() {
     open('101');
@@ -423,30 +556,47 @@ if (!process.versions.electron) {
     assert.ok(logs.some(event => event.type === 'test-target-popup' && event.request === oldId && event.visible));
   }
 
-  let socket;
+  let socket, subtitleContents;
   const fail = error => { console.error(error); app.exit(1); };
   const timeout = setTimeout(() => fail(new Error(`Fixture timed out after commands ${records.map(row => row.kind)}`)), 15000);
   const server = createServer(peer => { socket = peer; server.close(); });
   server.listen(pipe, () => {
-    require('node:child_process').spawn = program => {
+    require('node:child_process').spawn = (program, args) => {
       if (program.endsWith('Presenter.exe')) {
-        setImmediate(() => tracker.send({ mouseCapability: true }));
+        if (rewrite) assert.deepEqual(args, ['--rewrite']);
+        else setImmediate(() => tracker.send({ mouseCapability: true }));
         return tracker;
       }
       setImmediate(() => {
-        backend.send({ type: 'session-start', session_id, pid: view.pid });
+        if (rewrite) {
+          assert.deepEqual(args, ['-m', 'shizuru', '--game', 'rewrite', '--overlay-backend', '--overlay-log',
+            ...(subtitleOnly ? [] : ['--overlay-lookup']),
+            ...(noSubs ? [] : ['--overlay-rewrite-english', subtitleOnly ? 'strict' : 'record-candidate'])]);
+        }
+        backend.send({ type: 'session-start', session_id, pid: view.pid, game: rewrite ? 'rewrite' : 'sen3' });
         tracker.send({ ...view, epoch, epoch_ns: '100' });
-        backend.send({ type: 'mouse-lookup', session_id, state: 'ready' });
-        void check().then(() => {
+        if (!rewrite) backend.send({ type: 'mouse-lookup', session_id, state: 'ready' });
+        void (rewrite ? checkRewrite() : check()).then(() => {
           clearTimeout(timeout);
-          console.log(`Overlay frames and logs verified for ${selector}, with independent English and retirement.`);
+          console.log(`Overlay frames and logs verified for ${selector}.`);
           socket.end();
         }).catch(fail);
       });
       return backend;
     };
-    process.argv.splice(2, Infinity, `--control-pipe=${pipe}`, '--full-client', '--indices',
-      '--yomitan', '--mouse-lookup', '--official-english', '--test-target', selector, '--log');
+    if (rewrite) {
+      const surface = require('../overlay/surface.cjs');
+      const create = surface.createSurface;
+      surface.createSurface = (...args) => {
+        const window = create(...args);
+        subtitleContents = window.webContents; // Last surface, distinct from lookup only with English enabled.
+        return window;
+      };
+    }
+    const flags = rewrite ? ['--game', 'rewrite', ...(noSubs ? ['--gameplay', '--yomitan'] : subtitleOnly ? ['--gameplay']
+      : ['--indices', '--yomitan', '--rewrite-policy', 'record-candidate'])]
+      : ['--indices', '--yomitan', '--mouse-lookup', '--test-target', selector];
+    process.argv.splice(2, Infinity, `--control-pipe=${pipe}`, '--full-client', ...(noSubs ? [] : ['--official-english']), '--log', ...flags);
     require('../overlay/main.cjs');
   });
 }

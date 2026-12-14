@@ -60,6 +60,30 @@ NAME = event(3, "CD_NAME", speaker="speaker")
 HELPER = event(2, "global.farcall")
 
 
+def narration_helper(slot, label, *, resource="asset", argument=8, indirect=False):
+    """Use the real statement classifier and operand fingerprints for both helper forms."""
+    args = [(20, 0), (10, label), (10, argument)]
+    args += [(20, 1)] if label == 2 else [(10, n) for n in range(4)]
+    code, events = bytearray(), []
+
+    def add(op, raw, **fields):
+        events.append(dict(op=op, ofs=len(code), **fields))
+        code.extend(raw)
+
+    add("CD_NL", pack("<Bi", 1, 2))
+    add("CD_ELM_POINT", b"E")
+    for form, value in [(10, 5), *args]:
+        add("CD_PUSH", pack("<Bii", 2, form, value), form=form, value=value)
+    if indirect:
+        add("CD_OPERATE_1", b"X")
+    add("CD_COMMAND", b"C", _call_name="global.farcall", arg_list_id=1, ret_form=10, named_ids=[],
+        arg_layout=[{"form": form} for form, _ in args])
+    add("CD_POP", b"P", form=10)
+    meta = {"str_index_list": [], "read_flag_list": []}
+    helper, = english_format._statements(0, code, events, ["target", resource], meta, set(), {"target": slot})
+    return helper
+
+
 class RewriteEnglishTest(unittest.TestCase):
     def setUp(self):
         self.image = Path(self.enterContext(TemporaryDirectory())) / english.IMAGE_NAME
@@ -72,8 +96,9 @@ class RewriteEnglishTest(unittest.TestCase):
         self.common = SimpleNamespace(scene_string_xor_key=lambda sid: sid)
         self.enterContext(patch.dict(sys.modules, {"siglus_ssu.common": self.common}))
         self.check = self.enterContext(patch.object(english, "check_reader"))
-        self.jp = SimpleNamespace(names=("paired", "missing"), prefix_sha256="a" * 64, scene=Mock())
-        self.en = SimpleNamespace(slots={"paired": 4}, scene=Mock())
+        names = ("paired", *(str(i) for i in range(1, 114)), "target")
+        self.jp = SimpleNamespace(names=names, prefix_sha256="a" * 64, scene=Mock())
+        self.en = SimpleNamespace(slots={"paired": 4, "target": 118}, scene=Mock())
         self.packages = self.enterContext(patch.object(
             english, "Package", side_effect=lambda raw: self.jp if raw == b"Scene.pck" else self.en
         ))
@@ -136,6 +161,58 @@ class RewriteEnglishTest(unittest.TestCase):
             scene(4, ["exact"], before=(HELPER, VOICE, replace(NAME, entry=True))),
         ):
             self.assertUnavailable(self.reader(jp, conflict, policy="record-candidate")(key))
+
+    def test_narration_candidate_only_in_evaluation_for_the_two_direct_helper_families(self):
+        for label in (2, 17):
+            jp = scene(0, ["同じ", "次"], before=(narration_helper(114, label),))
+            en = scene(4, ["one", "neighbour"], shift=4, before=(narration_helper(118, label),))
+            key = identity(jp)
+            self.assertUnavailable(self.reader(jp, en)(key))
+            result = self.reader(jp, en, policy="record-candidate")(key)
+            self.assertEqual(result["method"], "narration-candidate")
+            self.assertEqual(result["text"], "one")
+            source = result["source"]
+            self.assertEqual(source["script_boundary"], "unverified")
+            self.assertFalse(source["runtime_page_verified"])
+            self.assertEqual(source["helper"], {"japanese_scene": 114, "english_scene": 118, "label": label})
+
+    def test_narration_rejects_unpaired_target_changed_operands_and_indirect_calls(self):
+        jp = scene(0, ["同じ"], before=(narration_helper(114, 2),))
+        key = identity(jp)
+        for helper in (
+            narration_helper(119, 2), narration_helper(118, 17),
+            narration_helper(118, 2, argument=9), narration_helper(118, 2, resource="other"),
+        ):
+            en = scene(4, ["one"], shift=4, before=(helper,))
+            self.assertUnavailable(self.reader(jp, en, policy="record-candidate")(key))
+        for label, indirect in ((9, False), (2, True)):
+            left = scene(0, ["同じ"], before=(narration_helper(114, label, indirect=indirect),))
+            right = scene(4, ["one"], before=(narration_helper(118, label, indirect=indirect),))
+            self.assertUnavailable(self.reader(left, right, policy="record-candidate")(key))
+        del self.en.slots["target"]
+        en = scene(4, ["one"], before=(narration_helper(118, 2),))
+        self.assertUnavailable(self.reader(jp, en, policy="record-candidate")(key))
+
+    def test_narration_rejects_unsupported_boundaries_even_when_both_editions_agree(self):
+        def altered(slot, target, text, edit):
+            base = scene(slot, [text], before=(narration_helper(target, 17),))
+            start, previous, helper, body, end, last = base.statements
+            changed = edit(previous, helper, body, end)
+            return replace(base, statements=(start, *changed, last))
+
+        for edit in (
+            lambda p, h, b, e: (h, b, e),
+            lambda p, h, b, e: (p, h, b),
+            lambda p, h, b, e: (p, h, b, e, e),
+            lambda p, h, b, e: (p, h, b, b, e),
+            lambda p, h, b, e: (p, replace(h, entry=True), b, e),
+            lambda p, h, b, e: (p, h, h, b, e),
+            lambda p, h, b, e: (p, h, NAME, b, e),
+            lambda p, h, b, e: (p, h, VOICE, b, e),
+            lambda p, h, b, e: (p, h, b, replace(e, line=4)),
+        ):
+            jp, en = altered(0, 114, "同じ", edit), altered(4, 118, "one", edit)
+            self.assertUnavailable(self.reader(jp, en, policy="record-candidate")(identity(jp)))
 
     def test_reject_changed_waits_split_or_merged_text_branch_and_controls(self):
         jp = scene(0, ["同じ"])

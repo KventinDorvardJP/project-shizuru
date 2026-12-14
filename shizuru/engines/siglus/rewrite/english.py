@@ -16,6 +16,7 @@ from .rewrite import IMAGE_NAME, IMAGE_SHA256
 _IMAGE = (IMAGE_NAME, 6_003_200, IMAGE_SHA256)
 _JP = ("Scene.pck", 17_338_693, "39a1d29a48f9d27035e760d5a49c27013d072da9082441589f0a18670334979b")
 _EN = ("SceneEN.pck", 22_602_718, "b176d779587c21fd661127b8223387f5a31217bb6a1f005b71108e8c1ea203ec")
+_NARRATION_TARGETS = (114, 118)
 
 
 @dataclass(frozen=True)
@@ -25,6 +26,7 @@ class _PageContext:
     speaker: str | None = field(repr=False)
     voice_args: tuple[int, ...]
     preceding_call: bytes | None = field(default=None, repr=False)
+    narration_label: int | None = None
 
 
 def _unbroken(statements):
@@ -69,8 +71,8 @@ def _align(left: Scene, right: Scene):
     return "anchored-structure", matches
 
 
-def _page_context(scene: Scene, index: int):
-    """Check a closed, single-literal script segment around the requested record."""
+def _page_context(scene: Scene, index: int, narration_target=None):
+    """Check one literal and its wait, distinguishing unresolved preceding calls."""
     statements = scene.statements
     current = statements[index]
     if (
@@ -84,6 +86,14 @@ def _page_context(scene: Scene, index: int):
     text = scene.literal(record)
     if not text or any(category(char).startswith("C") or char in ("\u2028", "\u2029") for char in text):
         return None
+    if narration_target is not None and index >= 2:
+        prior, helper = statements[index - 2:index]
+        if (prior.wait and helper.effects == ("global.farcall",) and helper.narration_helper
+                and helper.narration_helper[0] == narration_target
+                and prior.line < helper.line < current.line
+                and _unbroken(statements[index - 2:index + 2])
+                and (index + 2 == len(statements) or statements[index + 2].line != current.line)):
+            return _PageContext(text, None, (), helper.shape, helper.narration_helper[1])
     speaker, voice_args = None, ()
     previous = index - 1
     while previous >= 0:
@@ -170,6 +180,12 @@ class _Reader:
         self.files = files
         self.policy = policy
         self.cached = None
+        # The two helper signatures are only evidenced for this exact named target pair.
+        left, right = _NARRATION_TARGETS
+        self.narration_targets = (None, None)
+        if (policy == "record-candidate" and left < len(jp.names)
+                and en.slots.get(jp.names[left]) == right):
+            self.narration_targets = _NARRATION_TARGETS
 
     def __call__(self, identity):
         if not _valid(identity):
@@ -205,7 +221,8 @@ class _Reader:
         target = matches.get(index)
         if target is None:
             return _unavailable("no-matching-structure")
-        jp, en = _page_context(left, index), _page_context(right, target)
+        jp = _page_context(left, index, self.narration_targets[0])
+        en = _page_context(right, target, self.narration_targets[1])
         if not jp or not en:
             return _unavailable("unsupported-page-boundary")
         if jp.text != key["text"]:
@@ -214,7 +231,9 @@ class _Reader:
             return _unavailable("conflicting-page-context")
         voice = jp.voice_args[0] if jp.voice_args else None
         unique_voice = voice is not None and left.voices[voice] == right.voices[voice] == 1
-        if jp.preceding_call is not None:
+        if jp.narration_label is not None:
+            method = "narration-candidate"
+        elif jp.preceding_call is not None:
             if not unique_voice or self.policy != "record-candidate":
                 return _unavailable("unverified-page-boundary")
             method = "record-only"
@@ -225,11 +244,14 @@ class _Reader:
             "executable_sha256": IMAGE_SHA256,
             "storage_generation": key["storageGeneration"],
             "policy": self.policy,
-            "script_boundary": "unverified" if method == "record-only" else "single-literal",
+            "script_boundary": "unverified" if jp.preceding_call is not None else "single-literal",
             "runtime_page_verified": False,
             "japanese": _source(_JP, left, record),
             "english": _source(_EN, right, right.statements[target].records[0]),
         }
+        if jp.narration_label is not None:
+            source["helper"] = {"japanese_scene": self.narration_targets[0],
+                                "english_scene": self.narration_targets[1], "label": jp.narration_label}
         return {"state": "available", "method": method, "text": en.text, "source": source}
 
 

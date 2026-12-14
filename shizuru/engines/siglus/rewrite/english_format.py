@@ -40,6 +40,7 @@ class Statement:
     wait: bool = False
     speaker: str | None = field(default=None, repr=False)
     voice_args: tuple[int, ...] = ()
+    narration_helper: tuple[int, int] | None = None
 
     @property
     def voice(self):
@@ -157,7 +158,7 @@ class Package:
         z_labels = tuple(parsed["z_label_list"])
         commands = tuple(meta["cmd_label_list"])
         entries = set(labels + z_labels).union(offset for _, offset in commands)
-        statements = _statements(slot, code, parsed["trace"], parsed["str_list"], meta, entries)
+        statements = _statements(slot, code, parsed["trace"], parsed["str_list"], meta, entries, self.slots)
         return Scene(data, code, (labels, z_labels, commands), statements)
 
 
@@ -215,7 +216,28 @@ def _statement_details(group):
     return literal, wait, speaker, voice_args
 
 
-def _statements(slot, code, events, strings, meta, entries):
+def _narration_helper(group, strings, slots):
+    """Recognize the two direct farcall signatures observed before narration.
+
+    Statement.shape also compares every argument, including non-display strings.
+    Nested effects of the target remain unknown.
+    """
+    if (len(group) not in (9, 12) or group[0]["op"] != "CD_NL" or group[1]["op"] != "CD_ELM_POINT"
+            or _pushed(group[2], 10) != 5 or group[-1]["op"] != "CD_POP" or group[-1].get("form") != 10):
+        return None
+    label = _pushed(group[4], 10)
+    forms = {17: (20, 10, 10, 10, 10, 10, 10), 2: (20, 10, 10, 20)}.get(label)
+    args, call = group[3:-2], group[-2]
+    if (not forms or len(args) != len(forms) or any(_pushed(e, f) is None for e, f in zip(args, forms))
+            or call["op"] != "CD_COMMAND" or call.get("_call_name") != "global.farcall"
+            or call.get("arg_list_id") != 1 or call.get("ret_form") != 10 or call.get("named_ids") != []
+            or call.get("arg_layout") != [{"form": form} for form in forms]):
+        return None
+    target = slots.get(strings[args[0]["value"]])
+    return (target, label) if target is not None else None
+
+
+def _statements(slot, code, events, strings, meta, entries, slots):
     starts = [i for i, event in enumerate(events) if i == 0 or event["op"] == "CD_NL"]
     boundaries = starts[1:] + [len(events)]
     for_strings = meta["str_index_list"]
@@ -264,10 +286,12 @@ def _statements(slot, code, events, strings, meta, entries):
                 effects.append(op)
             digest.update(pack("<I", len(segment)))
             digest.update(segment)
-        literal, wait, speaker, voice_args = _statement_details(events[first:end])
+        group = events[first:end]
+        literal, wait, speaker, voice_args = _statement_details(group)
+        helper = _narration_helper(group, strings, slots) if effects == ["global.farcall"] else None
         statements.append(
             Statement(line, digest.digest(), tuple(effects), tuple(records), entry,
-                      literal, wait, strings[speaker] if speaker is not None else None, voice_args)
+                      literal, wait, strings[speaker] if speaker is not None else None, voice_args, helper)
         )
     return tuple(statements)
 

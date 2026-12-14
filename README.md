@@ -10,7 +10,7 @@ Shizuru captures Japanese dialogue from **Trails of Cold Steel III** and support
 
 CS3 support varies by text surface. Active Voice has official English only. [In-battle monster descriptions](#in-battle-monster-descriptions) support lookup and English. Japanese lookup is available without English subtitles in the [Battle Notebook](#battle-notebook-monster-descriptions) and on [book and character profile pages](#books-and-character-profiles). Scene captions and title cards are outside the current scope. [Qualification evidence and limitations](STATUS.md)
 
-For **Rewrite+**, use [`shizuru -rewrite` or `shizuru -rewrite -debug`](#everyday-powershell-launcher) to look up Japanese dialogue and narration with [Shift and the game cursor](#rewrite-yomitan-lookup). [Console capture](#rewrite-console-capture) and [native character borders](#rewrite-character-borders) also work independently.
+For **Rewrite+**, [`shizuru -rewrite`](#everyday-powershell-launcher) combines [Shift-hover lookup](#rewrite-yomitan-lookup) with [official English subtitles](#rewrite-english-subtitles), including labelled candidates for evaluation. Use `shizuru -rewrite -nosubs` for dictionary lookup alone. [Console capture](#rewrite-console-capture) and [native character borders](#rewrite-character-borders) also work independently.
 
 ## Planned features
 
@@ -24,7 +24,7 @@ For **Rewrite+**, use [`shizuru -rewrite` or `shizuru -rewrite -debug`](#everyda
 | Game | Status |
 |---|---|
 | 英雄伝説 閃の軌跡III (Trails of Cold Steel III) | Japanese Steam build 16668702. Maintenance follows observed gameplay needs. |
-| Rewrite+ | Japanese PC build 1.1.101.0. [Console capture](#rewrite-console-capture), [native character borders](#rewrite-character-borders) and [Yomitan lookup](#rewrite-yomitan-lookup). |
+| Rewrite+ | Japanese PC build 1.1.101.0. [Console capture](#rewrite-console-capture), [native character borders](#rewrite-character-borders), [Yomitan](#rewrite-yomitan-lookup) and [local English](#rewrite-english-subtitles). |
 
 ## Background
 
@@ -79,7 +79,7 @@ Use the Japanese PC Rewrite+ installation (`Rewrite_PLUS`). Start the game befor
 
 Wait for `rewrite: ready`, then advance to a fresh page. A page already visible at attachment is not replayed. Read Japanese on standard output in UTF-8, with a blank line between events. Status and errors go to standard error. Press Ctrl+C to detach without closing the game. Rerun the command to reattach. After a normal game exit the host waits for a new instance. If setup fails, check the diagnostic and retry once the supported game is running.
 
-The console works independently of positioning and Yomitan. See [tested cases and limits](docs/investigations/rewrite-capture.md). Official English subtitles and specimen collection remain specific to CS3.
+The console works independently of positioning, Yomitan and subtitles. See [tested cases and limits](docs/investigations/rewrite-capture.md). Specimen collection remains specific to CS3.
 
 ### Rewrite+ character borders
 
@@ -99,10 +99,10 @@ The diagnostic is click-through. Advancing, hiding dialogue, opening Save or lea
 Use the verified [Japanese game and Python environment](#rewrite-console-capture) with a **1280 × 720 client** fully inside one monitor. Keep the current font and make sure the picture fills the client. No calibration, OCR or separate reader process is needed.
 
 1. Install x64 Node.js 22.12 or later and the x64 .NET 10 SDK with Windows Desktop support. For a new overlay installation run `npm.cmd --prefix overlay ci` from the repository root.
-2. **Build the presenter** with `npm.cmd --prefix overlay run build:native`. Rebuild when upgrading from a version that predates Rewrite+ lookup or the arrow-key correction. The launcher presets alone need no rebuild.
+2. **Build the presenter** with `npm.cmd --prefix overlay run build:native`. Rebuild once when upgrading from #50 or earlier to enable Rewrite+ subtitles.
 3. Use the [GSM Yomitan bundle and dictionary setup](#in-game-yomitan-lookup). An existing Shizuru dictionary works for both games. Close settings before playing.
 
-With the [PowerShell alias](#everyday-powershell-launcher), run `shizuru -rewrite` for gameplay or `shizuru -rewrite -debug` for borders, zero-based indices and page status. Both save a private log. To run without logging, use one of these commands from the repository root.
+With the [PowerShell alias](#everyday-powershell-launcher), run `shizuru -rewrite -nosubs` for lookup alone or add `-debug` for borders, zero-based indices and page status. Both save a private log. To run lookup alone without logging, use one of these commands from the repository root.
 
 ```powershell
 npm.cmd --prefix overlay start -- --game rewrite --full-client --yomitan --gameplay
@@ -119,6 +119,36 @@ Wait for `rewrite: ready`, focus the game and advance to a **fresh page**. Let t
 Lookup needs a [complete, eligible native map](docs/investigations/rewrite-positioning.md) for an ordinary horizontal body of 1–128 BMP characters. The speaker is separate. The [owner confirmed lookup on wrapped dialogue](https://github.com/KventinDorvardJP/project-shizuru/issues/50#issuecomment-7700257954). See [lookup qualification and limits](docs/investigations/rewrite-yomitan.md).
 
 Unsupported pages can still print in the terminal. If lookup is unavailable, check the bundle location, Japanese scanning and enabled dictionaries in `--yomitan-settings`. The [Python diagnostic](#rewrite-character-borders) also works without Yomitan.
+
+### Rewrite+ English subtitles
+
+Use the same 720p game, Python environment, Electron and rebuilt presenter as for [lookup](#rewrite-yomitan-lookup). For subtitles, check that the supported Japanese `Scene.pck` and the official English **`SceneEN.pck`** are already beside the Japanese executable. See [supported files and provider limits](docs/specifications/rewrite-official-english.md). The reader opens them read-only. No English game process, index preparation or preview session is needed.
+
+Install the optional pinned reader once from the repository root. Launching Shizuru never installs it.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install --only-binary=:all: --require-hashes -r requirements-rewrite.txt
+npm.cmd --prefix overlay run build:native
+```
+
+Run `shizuru -rewrite` for the combined session. Wait for `rewrite: ready`, focus the game and advance to fresh dialogue. Let the Japanese finish appearing. The first English lookup in a scene can take a few seconds. The top-center subtitle stays independent of Shift and the popup. Advancing, hiding dialogue, opening Save or leaving the game retires the page. After returning, advance again.
+
+The presets explicitly select **record-candidate** evaluation. A small amber **?** marks an uncertain candidate. Use `-debug` to see its page and method in the status panel.
+
+- **RECORD ONLY** links one English literal by a unique voice and matching speaker after an unresolved script call.
+- **NARRATION** links one unvoiced literal after one of two matching helper calls, with matching surrounding script structure and a single following wait.
+- **INFERRED POSITION** relies on position within matching script structure and passes the script boundary checks.
+
+Strict mode withholds the first two cases. Even a matching script wait cannot establish English window pagination. A candidate can include more or less than the English game would show. No adjacent records are added.
+
+For strict mode with lookup, or strict subtitles alone without Yomitan, run either command below. Replace `--gameplay` with `--indices` for diagnostics. Add `--rewrite-policy record-candidate` to either command to include the limited evaluation cases.
+
+```powershell
+npm.cmd --prefix overlay start -- --game rewrite --full-client --yomitan --gameplay --official-english
+npm.cmd --prefix overlay start -- --game rewrite --full-client --gameplay --official-english
+```
+
+If a file or the reader is missing or incompatible, check the terminal message, correct the setup and restart Shizuru. Japanese capture and configured dictionary lookup continue independently. A page without a complete native map or supported correspondence gets no English literal. The [standalone #51 preview](docs/investigations/rewrite-english/PREVIEW.md) remains a separate research tool.
 
 ### Cold Steel III console capture
 
@@ -374,18 +404,27 @@ In OBS, Display Capture can include the desktop overlay in the stream. Game Capt
 In **PowerShell 7**, use the same `shizuru` alias from any directory. If it already points to this checkout, no profile change or re-registration is needed. Run one command at a time.
 
 ```powershell
-shizuru -rewrite          # Rewrite+ gameplay
-shizuru -rewrite -debug   # Rewrite+ with diagnostics
-shizuru -sen3             # Cold Steel III gameplay
-shizuru -sen3 -debug      # Cold Steel III with diagnostics
+shizuru -rewrite
+shizuru -rewrite -debug
+shizuru -rewrite -nosubs
+shizuru -rewrite -debug -nosubs
+shizuru -sen3
+shizuru -sen3 -debug
+shizuru -sen3 -nosubs
+shizuru -sen3 -debug -nosubs
 ```
 
-For either game, `-debug` replaces `--gameplay` with `--indices` to show character borders, indices and the persistent status panel. All four commands run from the repository root and save [full logs](#automatic-overlay-diagnostic-logs) in `.local/logs/`. Keep these logs private. Press **Ctrl+C** in the terminal to detach. When npm exits, the launcher restores your directory and environment.
+Choose one game first. The two optional switches can follow in either order, once each. Use the full names.
 
-**Rewrite+.** Follow the [720p lookup setup](#rewrite-yomitan-lookup). Wait for `rewrite: ready`, advance to a fresh page and let it finish appearing. Hold **Shift** and hover with the game cursor. Rewrite+ handles the arrows. These presets need only the project Python, npm, Electron, presenter and configured Yomitan. They skip CS3 OCR, official English and its index, and specimen collection.
+- Both games enable English by default. **`-nosubs`** disables all Shizuru subtitles, including CS3 dialogue, Active Voice and in-battle English. It skips the CS3 English index or the Rewrite+ reader, archives and identity checks. Capture and dictionary controls stay enabled.
+- **`-debug`** replaces `--gameplay` with `--indices` to show character borders, indices and the persistent status panel, independently of subtitles.
+
+All presets run from the repository root and save [full logs](#automatic-overlay-diagnostic-logs) in `.local/logs/`. Keep these logs private. Press **Ctrl+C** in the terminal to detach. When npm exits, the launcher restores your directory and environment.
+
+**Rewrite+.** Follow the [720p lookup setup](#rewrite-yomitan-lookup) and, for English, the [one-time reader setup](#rewrite-english-subtitles). Wait for `rewrite: ready`, advance to a fresh page and let it finish appearing. Hold **Shift** and hover with the game cursor. Rewrite+ handles the arrows. Only the subtitle-enabled presets pass `--official-english --rewrite-policy record-candidate`. All Rewrite+ presets skip OCR, CS3 indexes and specimen collection.
 
 ```powershell
-npm.cmd --prefix overlay start -- --game rewrite --full-client --yomitan --gameplay --log
+npm.cmd --prefix overlay start -- --game rewrite --full-client --yomitan --gameplay --official-english --rewrite-policy record-candidate --log
 ```
 
 **Cold Steel III.** Start Japanese CS3 in [1080p borderless mode](#1080p-fullscreen-gameplay). Wait for `sen3: ready` before opening fresh dialogue. Hold **Shift** for [mouse or keyboard lookup](#optional-shift-held-mouse-lookup). Only the CS3 presets set the [three specimen variables above](#1080p-fullscreen-gameplay).
@@ -394,11 +433,11 @@ npm.cmd --prefix overlay start -- --game rewrite --full-client --yomitan --gamep
 npm.cmd --prefix overlay start -- --full-client --gameplay --yomitan --mouse-lookup --hybrid-ocr --official-english --official-index .local/i42/reading.json.gz --specimens --log
 ```
 
-Both CS3 modes save [private specimens](docs/specifications/cs3-native-specimens.md#operational-limits) in `.local/cs3-specimens/`. The recorder keeps up to 512 specimens and 4096 MiB including image sidecars. Failures take priority, with at most 16 successful comparisons. Use the explicit npm command for other options, including [agent-assisted tests](#agent-assisted-live-validation) without collection.
+All CS3 presets save [private specimens](docs/specifications/cs3-native-specimens.md#operational-limits) in `.local/cs3-specimens/`. The recorder keeps up to 512 specimens and 4096 MiB including image sidecars. Failures take priority, with at most 16 successful comparisons. Use the explicit npm command for other options, including [agent-assisted tests](#agent-assisted-live-validation) without collection.
 
-**One-time CS3 setup.** Install the [overlay and presenter](#live-diagnostic-character-boundaries), configure [Yomitan and a dictionary](#in-game-yomitan-lookup), set up [Windows OCR](#optional-cs3-ocr-fallback) and [hybrid OCR](#opt-in-hybrid-ocr-trial), and [prepare the v2 index](docs/specifications/cs3-local-official-english.md#prepare-and-check-an-installation) at `.local/i42/reading.json.gz`. The CS3 presets require that file even if a default index exists.
+**One-time CS3 setup.** Install the [overlay and presenter](#live-diagnostic-character-boundaries), configure [Yomitan and a dictionary](#in-game-yomitan-lookup) and set up [Windows OCR](#optional-cs3-ocr-fallback) and [hybrid OCR](#opt-in-hybrid-ocr-trial). For subtitles, [prepare the v2 index](docs/specifications/cs3-local-official-english.md#prepare-and-check-an-installation) at `.local/i42/reading.json.gz` even if a default index exists. With `-nosubs`, the launcher omits both `--official-english` and `--official-index <path>`.
 
-**Updating an existing checkout.** Leave the checkout on its current revision during play or collection. After owner approval and an orderly stop, confirm the checkout is on `main` and clean with `git status --short --branch`. Run `git fetch origin`, verify the reviewed commit against the issue report and use `git merge --ff-only <reviewed-commit>` with that exact hash. Stop if the history diverges. Keep the existing alias, index and private data. If the [#50 lookup build](https://github.com/KventinDorvardJP/project-shizuru/commit/8b23ef3e8bc4c19208c3358b1520f0f718ef7190) is already installed, the launcher update needs no rebuild.
+**Updating an existing checkout.** Leave the checkout on its current revision during play or collection. After owner approval and an orderly stop, confirm the checkout is on `main` and clean with `git status --short --branch`. Run `git fetch origin`, verify the reviewed commit against the issue report and use `git merge --ff-only <reviewed-commit>` with that exact hash. Stop if the history diverges. Keep the existing alias, index and private data. For Rewrite+ subtitles, [install the reader and rebuild the presenter](#rewrite-english-subtitles) once.
 
 **First registration only.** In a PowerShell 7 session that loads local profiles, run this once from the repository root. It adds one alias to your user profile.
 

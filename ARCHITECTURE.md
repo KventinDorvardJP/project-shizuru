@@ -177,7 +177,7 @@ Engine-level abstractions should be introduced when actual supported games demon
 | Location | Responsibility |
 | --- | --- |
 | [`shizuru/engines/phyre/sen3/`](shizuru/engines/phyre/sen3/) | CS3 executable identity, Python adapter and readers, Frida scripts, prefix data, positioning, OCR, specimens and replay. The two C++ sources live in [`native/`](shizuru/engines/phyre/sen3/native/). |
-| [`shizuru/engines/siglus/rewrite/`](shizuru/engines/siglus/rewrite/) | Rewrite+ executable identity, read-only [scenario capture](docs/investigations/rewrite-capture.md), opt-in [native positioning and diagnostic presentation](docs/investigations/rewrite-positioning.md). |
+| [`shizuru/engines/siglus/rewrite/`](shizuru/engines/siglus/rewrite/) | Rewrite+ executable identity, read-only [scenario capture](docs/investigations/rewrite-capture.md), [native positioning](docs/investigations/rewrite-positioning.md) and optional [local English provider](docs/specifications/rewrite-official-english.md). |
 | [`shizuru/`](shizuru/) | Capture lifecycle, page translations, console and overlay entry points. Three small forwarders preserve [documented Python commands](README.md#building-and-running). |
 | [`overlay/`](overlay/) and [`tools/`](tools/) | Electron, Yomitan, Win32 presentation and existing build and launch commands. |
 
@@ -185,7 +185,7 @@ The [console](shizuru/__main__.py) selects one adapter with `--game`. Both suppl
 
 The [overlay backend](shizuru/overlay_backend.py) shares the private stdio transport, terminal forwarding and parent shutdown signal. CS3 assembles additional scripts and can qualify optional script identity. Its adapter and providers use CS3 event types and the [prefix table](shizuru/engines/phyre/sen3/sen3_prefix_compositions.json). The capture host handles CS3 specimen acknowledgements. [Package organization (#47)](https://github.com/KventinDorvardJP/project-shizuru/issues/47)
 
-The [PowerShell launcher](README.md#everyday-powershell-launcher) selects `-sen3` or `-rewrite` and passes the corresponding options to the same overlay. Only `-sen3` enables OCR, [CS3 mouse lookup](docs/specifications/cs3-positioning-contract.md#opt-in-mouse-lookup), official English and specimen collection.
+The [PowerShell launcher](README.md#everyday-powershell-launcher) selects `-sen3` or `-rewrite` and passes the corresponding options to the same overlay. Both presets select Yomitan and local English. `-nosubs` omits subtitle options and prerequisites independently of `-debug`. Only `-sen3` enables OCR, [CS3 mouse lookup](docs/specifications/cs3-positioning-contract.md#opt-in-mouse-lookup) and specimen collection.
 
 Both Rewrite+ views use the same per-attachment [native validation](shizuru/engines/siglus/rewrite/diagnostics.py). The [standalone diagnostic](README.md#rewrite-character-borders) sends a Python border bitmap directly to the Win32 presenter. The [lookup mode](README.md#rewrite-yomitan-lookup) sends validated client-pixel cells to Electron, which draws the selected cell, dictionary popup and optional diagnostics on the existing offscreen surface. The presenter tracks the physical client and suppresses obsolete viewport epochs.
 
@@ -452,11 +452,13 @@ Status: Established
 
 The architecture should accommodate locally stored localization databases.
 
-The [Rewrite+ investigation](docs/investigations/rewrite-english/README.md) tested independent lookup from two local Siglus archives. On the tested Japanese build the VM supplied a scene, instruction and source span. The English build changed some script and wait boundaries. A corresponding English record alone cannot establish which text is safe to show. Provider design and integration remain open.
+The [Rewrite+ provider](docs/specifications/rewrite-official-english.md) uses the existing capture attachment and `PageTranslations` worker. Only the English path observes the Siglus VM instruction, checks loaded scene storage and verifies the fully revealed literal against read-only package snapshots. The worker retains one parsed scene pair. The overlay presents plain text on the independent top-center layer. The host can revoke a page while its bitmap is still in transit to the Win32 presenter.
+
+The [#51 investigation](docs/investigations/rewrite-english/README.md) found differing script and wait boundaries. Strict lookup requires a supported single-literal script boundary. The personal Rewrite+ presets explicitly select two marked evaluation cases with unresolved preceding calls. The [original #52 scope](https://github.com/KventinDorvardJP/project-shizuru/issues/52) requires a unique voice and matching speaker. The [owner amendment](https://github.com/KventinDorvardJP/project-shizuru/issues/52#issuecomment-7703295239) also allows bounded narration with matching helper and surrounding structure. Both cases are limited to one linked Rewrite+ record. English renderer pagination remains unverified.
 
 Status: Undecided
 
-The following are not yet established:
+The following remain open for other localization sources:
 
 - Localization database format.
 - Resource extraction methodology.
