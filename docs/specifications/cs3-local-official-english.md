@@ -83,6 +83,16 @@ The click-through presenter applies foreground, full-client and fresh-page gates
 
 The [#42 display audit](../investigations/cs3-system-reading/README.md) extends the projection to verified single-letter and decimal commands, expression, motion, balloon and related bracket or underscore forms, and supported adjacent groups. In particular, a `T` control ends before an authored initial and hyphen. Numeric `P` can directly precede prose. The renderer scans the original text once, preserves the ruby base, punctuation and authored line breaks, and leaves unknown bracket families, ambiguous identifiers and possible icons literal. It never edits the installed files, index, returned text or source metadata.
 
+### In-battle monster descriptions
+
+On Japanese Steam build 16668702, `--official-english` enables [a read-only battle reader](../../shizuru/sen3_battle.py). Only a qualifying [current panel draw](cs3-positioning-contract.md#in-battle-monster-descriptions) can request this output. The Battle Notebook remains dictionary-only. No dialogue index change, script PC, dictionary match or placement request is needed for the panel.
+
+At attachment, verify the executable and the size and SHA-256 of both installed `data/text/dat/t_mons.tbl` and `data/text/dat_en/t_mons.tbl`. Require complete framing, one status record per key, identical key sets and matching metadata up to the localized name field for every keyed pair. A request contains the selected key and the exact Japanese displayed source including line feeds. The Japanese body must match the installed keyed row. Rows with the same prose can have different English. A string search, array ordinal or similar meaning cannot select a record.
+
+Recheck file stamps on lookup. Return the keyed English description verbatim, with executable and file fingerprints, path, size, zero-based English record index and half-open byte span excluding NUL. Preserve localized differences and authored line breaks. Unavailable identity, mismatches, changed files or missing English withhold the subtitle without invalidating an independently qualified Japanese lookup. Reattach after an installation change.
+
+The separate `cs3-battle` worker returns `translation-battle` keyed by session and battle occurrence. A fresh foreground draw is required. Use **fixed top center** even with Bottom or Auto selected. The shared subtitle layer keeps eligible ordinary/system and Active Voice subtitles in their prior order, then considers a still-current battle subtitle. Shift, mouse, keyboard and position updates leave that subtitle in place. Invalidation, viewport loss or session end clears eligibility. Stale results are ignored. [Evidence and limitations](../investigations/cs3-battle-panel/README.md)
+
 ### Active Voice
 
 On Japanese Steam build 16668702, `--official-english` also enables a separate read-only provider for the installed `data/text/dat/t_active.tbl` and `data/text/dat_en/t_active.tbl` pair. There is no extra preparation or change to the dialogue index. The adapter requires a fresh window preparation followed by a matching text draw. A queued record, audio start or a string setter alone cannot request English.

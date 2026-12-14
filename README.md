@@ -18,7 +18,7 @@ Named after Shizuru from Rewrite, the project aims to integrate language assista
 
 **Early development — Cold Steel III dialogue capture, in-game Yomitan and opt-in official English subtitles.**
 
-The [Extended Text Capture milestone](ROADMAP.md#2-current-development-priorities) includes official English for Active Voice and [Japanese dictionary lookup in the Battle Notebook](#battle-notebook-monster-descriptions). Scene captions and title cards are outside the current scope.
+The [Extended Text Capture milestone](ROADMAP.md#2-current-development-priorities) includes official English for Active Voice, [monster descriptions in battle](#in-battle-monster-descriptions) and [Japanese dictionary lookup in the Battle Notebook](#battle-notebook-monster-descriptions). Scene captions and title cards are outside the current scope.
 
 See `STATUS.md` for current development progress.
 
@@ -199,6 +199,20 @@ Focus CS3 and open a fresh supported page after capture is ready. Fully reveal i
 
 The input observer polls Shift and the arrows only when lookup can activate. These keys still reach the game and taps shorter than the polling interval may be missed. The trial uses the existing geometry admission rules and positive native visibility remains unverified. If Yomitan or its dictionary data is unavailable, the launcher prints the cause and continues with diagnostics. See [the issue #9 trial record](docs/investigations/cs3-yomitan-feasibility.md) for replay results and limitations.
 
+### In-battle monster descriptions
+
+Open a monster's **full-screen information panel during battle**. Shizuru reads the Japanese description in the bottom-left box. With `--yomitan` it maps the characters for dictionary lookup. With `--official-english` the corresponding installed English appears at **top center**, even with Auto or Bottom selected for dialogue. Either option works independently. No new index is needed.
+
+For the tested Japanese Steam build 16668702 at 1920 × 1080 borderless, follow the [Yomitan](#in-game-yomitan-lookup), [hybrid OCR](#opt-in-hybrid-ocr-trial) and [official English](#official-english-subtitles) setup. The qualification run used the existing local dialogue index at the path below. Use your own index path if it differs.
+
+```powershell
+npm.cmd --prefix overlay start -- --full-client --indices --yomitan --mouse-lookup --hybrid-ocr --official-english --official-index .local/i42/reading.json.gz --log
+```
+
+Wait for `sen3: ready`, focus CS3 and open a fresh panel. Hold **Shift** and hover a character, or leave the pointer still and use **Left/Right**. Input still reaches the game. If native positions are unavailable, keep holding Shift for OCR. It can miss words or rows. Releasing Shift dismisses the dictionary while the English stays visible. Close and reopen the panel after a focus or display change.
+
+Manual openings and immediate Battle Scope reveals are supported. Only a visible description on a directly identified target qualifies. Hidden placeholders, monster names, stats, rewards, resistances and other battle text are excluded. [Qualification and limits](docs/investigations/cs3-battle-panel/README.md)
+
 ### Battle Notebook monster descriptions
 
 On Japanese Steam build 16668702, use **1920 × 1080 borderless** with [Yomitan set up](#in-game-yomitan-lookup). The existing `--yomitan` option includes the Battle Notebook (戦闘ノート). For mouse lookup, [hybrid OCR](#opt-in-hybrid-ocr-trial) and diagnostic outlines, run this from the repository root.
@@ -256,7 +270,7 @@ foreach ($task in 'det','rec') {
 npm.cmd --prefix overlay start -- --full-client --gameplay --yomitan --hybrid-ocr --log
 ```
 
-Each attempt uses one foreground game frame. For dialogue, Windows OCR first tries an automatically detected textbox crop. For a Battle Notebook description, it first uses the bounds of the current rows. If the crop supplies no positions, it tries the full client. If both are empty, the optional CPU-only PP-OCRv5 worker can try the full client with a 960 px long-side cap. A missing environment or failed model still allows full-client Windows OCR. `SHIZURU_OCR_PYTHON` can point to another compatible isolated environment. Use `--ocr` for the original Windows-only path. The optional model supplies estimated character positions, and the native Japanese capture continues to supply the lookup text. [Eligibility and limitations](docs/specifications/cs3-positioning-contract.md#ocr-fallback)
+Each attempt uses one foreground game frame. For dialogue, Windows OCR first tries an automatically detected textbox crop. For an in-battle or Battle Notebook description, it first uses the bounds of the current rows. If the crop supplies no positions, it tries the full client. If both are empty, the optional CPU-only PP-OCRv5 worker can try the full client with a 960 px long-side cap. A missing environment or failed model still allows full-client Windows OCR. `SHIZURU_OCR_PYTHON` can point to another compatible isolated environment. Use `--ocr` for the original Windows-only path. The optional model supplies estimated character positions, and the native Japanese capture continues to supply the lookup text. [Eligibility and limitations](docs/specifications/cs3-positioning-contract.md#ocr-fallback)
 
 ### 1080p fullscreen gameplay
 
@@ -284,6 +298,8 @@ npm.cmd --prefix overlay start -- --full-client --gameplay --yomitan --ocr --off
 ```
 
 With `--official-english`, a new [Active Voice](docs/specifications/cs3-local-official-english.md#active-voice) line also gets a **top-center** English subtitle while it is displayed. This uses the installed Japanese and English Active Voice tables directly and needs no new index or extra flag. It ignores the dialogue placement setting and provides no character outlines or dictionary lookup for that line. After a focus or display change, wait for a new line.
+
+[In-battle monster descriptions](#in-battle-monster-descriptions) also use fixed top-center English from verified installed tables. They support independent Yomitan lookup. The Battle Notebook remains dictionary-only.
 
 For ordinary and system dialogue, open a fresh page in framed 1280 × 720 or borderless 1920 × 1080. Auto placement is the default. It tries top center first, then bottom center if the wrapped English block would overlap the protected Japanese area. It waits for current placement evidence and hides English when neither position is safe. Use `--subtitle-position top` or `--subtitle-position bottom` to force a position, which can cover Japanese text.
 
