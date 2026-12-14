@@ -16,6 +16,15 @@ internal static class Win32
     internal struct MonitorInfo { public int Size; public Rect Monitor, Work; public uint Flags; }
 
     internal delegate void EventCallback(IntPtr hook, uint kind, IntPtr handle, int objectId, int childId, uint thread, uint time);
+    internal delegate IntPtr MouseCallback(int code, UIntPtr message, IntPtr data);
+    internal static IntPtr HookMouse(MouseCallback callback) =>
+        SetWindowsHookExW(14 /* WH_MOUSE_LL */, callback, GetModuleHandleW(null), 0);
+    [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
+    private static extern IntPtr SetWindowsHookExW(int type, MouseCallback callback, IntPtr module, uint threadId);
+    [DllImport("user32.dll")] internal static extern bool UnhookWindowsHookEx(IntPtr hook);
+    [DllImport("user32.dll")] internal static extern IntPtr CallNextHookEx(IntPtr hook, int code, UIntPtr message, IntPtr data);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern IntPtr GetModuleHandleW(string? moduleName);
     [DllImport("user32.dll")] internal static extern bool SetProcessDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] internal static extern bool IsWindow(IntPtr window);
     [DllImport("user32.dll")] internal static extern bool IsWindowVisible(IntPtr window);
