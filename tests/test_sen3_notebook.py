@@ -1,5 +1,6 @@
 import io
 import json
+import struct
 import unittest
 from concurrent.futures import Future
 from pathlib import Path
@@ -9,6 +10,7 @@ from unittest.mock import Mock, patch
 from shizuru import overlay_backend
 from shizuru.sen3_active import ActivePageDiagnostics, positioning_source
 from shizuru.sen3_ocr import MS, OcrFallback
+from shizuru.sen3_ocr_hybrid import notebook_crop
 from shizuru.sen3_positioning import CharacterCell
 from shizuru.sen3_specimens import ViewportHistory
 
@@ -163,6 +165,33 @@ class NotebookOcrTests(unittest.TestCase):
         self.assertEqual((self.events[-1]["reason"], self.events[-1]["cell_count"]), ("outside-description", 0))
         self.assertFalse(any(e.get("state") == "sampled" and e["occurrence_id"] == 8 for e in self.events))
 
+    def test_hybrid_uses_current_description_crop_and_stops_on_first_valid_subset(self):
+        self.active.handle(notebook())
+        self.shift()
+        job, = self.jobs
+        self.assertEqual(notebook_crop(job.row_bounds, 1280, 720), (512, 372, 70, 46))
+        clipped = self.active.notebook.row_bounds(TEXT, {"x": 1850, "y": 1012})
+        self.assertEqual(notebook_crop(clipped, 1280, 720), (1233, 674, 47, 46))
+        scanner = self.ocr.scanner
+        pixels = bytearray(1920 * 1080 * 4)
+        start = (1920 * 558 + 768) * 4
+        pixels[start:start + 4] = b"BGRA"
+        row = [[c, i * 20, 36, 20, 24] for i, c in enumerate("北海道")]
+        scanner.windows.request = Mock(return_value={"lines": [row]})
+        scanner.optional.request = Mock()
+        frame = {}
+        cells = scanner.recognize(job, frame, pixels)
+        scanner.optional.request.assert_not_called()
+        scanner.windows.request.assert_called_once()
+        header, crop = scanner.windows.request.call_args.args[:2]
+        self.assertEqual(struct.unpack("<II", header), (104, 68))
+        self.assertEqual((len(crop), crop[:4]), (104 * 68 * 4, b"BGRA"))
+        self.assertEqual(frame["hybrid_decisions"][0]["crop"], (768, 558, 104, 68))
+        self.assertEqual([c.char_index for c in cells], [5, 6, 7])
+        self.assertEqual((cells[0].left, cells[0].top), (768, 594))
+        self.active.clear()
+        self.finish()
+
     def test_hybrid_tries_later_stages_if_windows_found_only_unrelated_interface_labels(self):
         self.active.handle(notebook())
         self.shift()
@@ -170,16 +199,19 @@ class NotebookOcrTests(unittest.TestCase):
         scanner = self.ocr.scanner
         pixels = bytes(1920 * 1080 * 4)
         row = lambda x, y: [[c, x + 20 * i, y, 20, 24] for i, c in enumerate("北海道")]
-        scanner.windows.request = Mock(return_value={"lines": [row(15, 25)]})
-        scanner.optional.request = Mock(side_effect=[{"box": [100, 100, 200, 100]},
-                                                    {"lines": [row(768, 594)]}])
+        scanner.windows.request = Mock(return_value={"lines": [row(10, 4)]})
+        scanner.optional.request = Mock(return_value={"lines": [row(768, 594)]})
         frame = {}
         cells = scanner.recognize(job, frame, pixels)
         self.assertEqual([cell.char_index for cell in cells], [5, 6, 7])
         self.assertEqual([stage["alignment"]["state"] for stage in frame["stages"]],
                          ["outside-description", "outside-description", "localized"])
+        self.assertEqual([stage["crop"] for stage in frame["stages"]],
+                         [(768, 558, 104, 68), (0, 0, 1920, 1080), (0, 0, 1920, 1080)])
+        scanner.optional.request.assert_called_once()
+        self.assertEqual(struct.unpack("<III", scanner.optional.request.call_args.args[0]), (2, 1920, 1080))
         self.assertEqual(frame["provider"], "pp-ocrv5-mobile")
-        scanner.optional.request.side_effect = [{"box": None}, {"lines": [row(768, 558)]}]
+        scanner.optional.request.return_value = {"lines": [row(768, 558)]}
         self.assertFalse(scanner.recognize(job, {}, pixels))
         self.active.clear()
         self.finish()

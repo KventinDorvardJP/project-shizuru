@@ -95,6 +95,17 @@ def valid_crop(box, width, height):
             min(box[:2]) >= 0 and min(box[2:]) > 0 and box[0] + box[2] <= width and box[1] + box[3] <= height)
 
 
+def notebook_crop(row_bounds, width, height):
+    # Round the union outward in client pixels. Per-scalar row checks still
+    # apply to the localized boxes, including on shorter authored lines.
+    rows = row_bounds.values()
+    left = max(0, math.floor(min(row[0] for row in rows) * width / 1920))
+    top = max(0, math.floor(min(row[1] for row in rows) * height / 1080))
+    right = min(width, math.ceil(max(row[2] for row in rows) * width / 1920))
+    bottom = min(height, math.ceil(max(row[3] for row in rows) * height / 1080))
+    return left, top, right - left, bottom - top
+
+
 def ambiguous_label_rows(lines):
     """Short upper text beside a longer, nearby body row may be a speaker label."""
     rows = []
@@ -216,18 +227,21 @@ class HybridScanner:
 
         if not current():
             return []
-        started = perf_counter()
         # Keep a window for the full-client Windows stage even if an optional
         # stage consumes its entire remaining budget.
         reserve = .8
-        # The subtitle retry may be the first use of the optional detector in the attachment.
-        panel_budget = 2.4 if placement else .8
-        panel = optional(1, min(deadline - reserve, started + panel_budget)) if started < deadline - reserve else {
-            "error": "stage-budget"}
-        box = panel.get("box")
-        decisions.append({"provider": "panel-detector", "crop": box,
-                          "reason": panel.get("error", "panel-found" if box else "panel-not-found"),
-                          "stage_ms": (perf_counter() - started) * 1000})
+        if job.row_bounds:
+            box = notebook_crop(job.row_bounds, width, height)
+        else:
+            started = perf_counter()
+            # The subtitle retry may be the first use of the optional detector in the attachment.
+            panel_budget = 2.4 if placement else .8
+            panel = optional(1, min(deadline - reserve, started + panel_budget)) if started < deadline - reserve else {
+                "error": "stage-budget"}
+            box = panel.get("box")
+            decisions.append({"provider": "panel-detector", "crop": box,
+                              "reason": panel.get("error", "panel-found" if box else "panel-not-found"),
+                              "stage_ms": (perf_counter() - started) * 1000})
         cells = recognize_stage("windows", "word", box, reserve=reserve) if valid_crop(box, width, height) else []
         if not cells:
             cells = recognize_stage("windows", "word", full)
