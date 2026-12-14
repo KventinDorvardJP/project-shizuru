@@ -3,16 +3,16 @@ import struct
 import sys
 from uuid import UUID
 
-from .engines.phyre.sen3 import sen3
 from .capture import CaptureError, run_capture
-from .engines.phyre.sen3.sen3_active import ActivePageDiagnostics, positioning_source
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Capture Japanese Cold Steel III dialogue.")
+    parser = argparse.ArgumentParser(description="Capture Japanese dialogue from Cold Steel III or Rewrite+.")
+    parser.add_argument("--game", choices=("sen3", "rewrite"), default="sen3",
+                        help="sen3 for Cold Steel III (default), rewrite for Rewrite+ (console only)")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--native-positioning", action="store_true",
-                      help="write experimental active-page geometry as JSON on stderr")
+                      help="write experimental CS3 active-page geometry as JSON on stderr")
     mode.add_argument("--overlay-backend", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--overlay-log", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--overlay-lookup", action="store_true", help=argparse.SUPPRESS)
@@ -26,6 +26,11 @@ def main():
     parser.add_argument("--specimens", action="store_true",
                         help="collect bounded private CS3 native positioning specimens")
     args = parser.parse_args()
+    if args.game == "rewrite":
+        for name, value in vars(args).items():
+            if name != "game" and value is not None and value is not False:
+                option = "--" + name.replace("_", "-")
+                parser.error(f"{option} requires --game sen3. Rewrite+ supports console capture only.")
     if args.overlay_log and not args.overlay_backend:
         parser.error("--overlay-log requires --overlay-backend")
     if args.overlay_lookup and not args.overlay_backend:
@@ -67,6 +72,11 @@ def main():
             parser.error(str(error))
 
     try:
+        if args.game == "rewrite":
+            from .engines.siglus.rewrite import rewrite as adapter
+        else:
+            from .engines.phyre.sen3 import sen3 as adapter
+
         if args.overlay_backend:
             from .overlay_backend import run_overlay_backend
             run_overlay_backend(frida, logging=args.overlay_log, lookup=args.overlay_lookup, shadow=args.shadow_native,
@@ -74,11 +84,12 @@ def main():
                                 specimens=limits, ocr=args.overlay_ocr, hybrid_ocr=args.overlay_hybrid_ocr,
                                 official_index=args.overlay_official_index, auto_subtitles=args.overlay_auto_subtitles)
         elif args.native_positioning:
-            run_capture(frida, sen3, source=positioning_source(shadow=args.shadow_native, specimens=args.specimens),
+            from .engines.phyre.sen3.sen3_active import ActivePageDiagnostics, positioning_source
+            run_capture(frida, adapter, source=positioning_source(shadow=args.shadow_native, specimens=args.specimens),
                         diagnostics_factory=lambda: ActivePageDiagnostics(shadow=args.shadow_native),
                         specimen_factory=(lambda *args: SpecimenWriter(limits, *args)) if limits else None)
         else:
-            run_capture(frida, sen3)
+            run_capture(frida, adapter)
     except KeyboardInterrupt:
         print("Capture stopped.", file=sys.stderr)
     except (

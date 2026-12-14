@@ -85,21 +85,21 @@ def receive(events, game_id, diagnostics=None, detached=None, *, stop=None, spec
             if specimen_message is not None:
                 specimen_message(payload)
             continue
-        if specimen_diagnostics is not None and (ended or (stop is not None and stop.is_set())):
-            specimen_diagnostics(payload)
+        if ended or (stop is not None and stop.is_set()):
+            if specimen_diagnostics is not None:
+                specimen_diagnostics(payload)
             continue
-        live = ready and not ended and (stop is None or not stop.is_set())
-        if (live and qualify_dialogue is not None and payload.get("type") in ("dialogue", "script-identity")
+        if (ready and qualify_dialogue is not None and payload.get("type") in ("dialogue", "script-identity")
                 and payload.get("game") == game_id):
             payload = qualify_dialogue(payload)
-        if live and diagnostics is not None:
+        if ready and diagnostics is not None:
             diagnostics.handle(payload)
         if payload.get("type") == "ready" and not ready:
             ready = True
             status(f"{game_id}: ready. Open a fresh conversation. Ctrl+C detaches.")
         elif ready and payload.get("type") == "decode-error":
             status(f"{game_id}: skipped dialogue buffer: {payload.get('detail')}")
-        elif live and payload.get("type") == "dialogue":
+        elif ready and payload.get("type") == "dialogue":
             text = payload.get("text")
             if payload.get("game") == game_id and isinstance(text, str):
                 sys.stdout.write(f"{text}\n\n")
