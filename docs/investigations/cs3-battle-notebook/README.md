@@ -1,6 +1,6 @@
 # CS3 Battle Notebook monster descriptions
 
-**2026-12-14 · [Issue #44](https://github.com/KventinDorvardJP/project-shizuru/issues/44) · Ready for owner review.** Native character mapping and Shift-held mouse and keyboard Yomitan worked on the tested Japanese descriptions. When native measurement is unavailable, Shift OCR can recover some positions. It can miss entire rows or descriptions.
+**2026-12-14 · [Issue #44](https://github.com/KventinDorvardJP/project-shizuru/issues/44) · [Accepted at `5180425`](https://github.com/KventinDorvardJP/project-shizuru/issues/44#issuecomment-7692049661).** Native character mapping and Shift-held mouse and keyboard Yomitan worked on the tested Japanese descriptions. When native measurement is unavailable, Shift OCR can recover some positions. It can miss entire rows or descriptions.
 
 The [Stage 1 amendment](https://github.com/KventinDorvardJP/project-shizuru/issues/44#issuecomment-7690159945) covers the selected unlocked description in 戦闘ノート. It excludes notebook English and other fields. The [Stage 2 amendment](https://github.com/KventinDorvardJP/project-shizuru/issues/44#issuecomment-7691204601) subsequently authorized the second hook for [in-battle reading](../cs3-battle-panel/README.md). There is no notebook translation request, index, subtitle or new input mode. See [usage](../../../README.md#battle-notebook-monster-descriptions) and the [positioning contract](../../specifications/cs3-positioning-contract.md#battle-notebook-descriptions).
 

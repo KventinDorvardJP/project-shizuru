@@ -18,7 +18,7 @@ Named after Shizuru from Rewrite, the project aims to integrate language assista
 
 **Early development — Cold Steel III dialogue capture, in-game Yomitan and opt-in official English subtitles.**
 
-The [Extended Text Capture milestone](ROADMAP.md#2-current-development-priorities) includes official English for Active Voice, [monster descriptions in battle](#in-battle-monster-descriptions) and [Japanese dictionary lookup in the Battle Notebook](#battle-notebook-monster-descriptions). Scene captions and title cards are outside the current scope.
+The [Extended Text Capture milestone](ROADMAP.md#2-current-development-priorities) includes official English for Active Voice, [monster descriptions in battle](#in-battle-monster-descriptions) and Japanese dictionary lookup in the [Battle Notebook](#battle-notebook-monster-descriptions), [books and character profiles](#books-and-character-profiles). Scene captions and title cards are outside the current scope.
 
 See `STATUS.md` for current development progress.
 
@@ -199,6 +199,25 @@ Focus CS3 and open a fresh supported page after capture is ready. Fully reveal i
 
 The input observer polls Shift and the arrows only when lookup can activate. These keys still reach the game and taps shorter than the polling interval may be missed. The trial uses the existing geometry admission rules and positive native visibility remains unverified. If Yomitan or its dictionary data is unavailable, the launcher prints the cause and continues with diagnostics. See [the issue #9 trial record](docs/investigations/cs3-yomitan-feasibility.md) for replay results and limitations.
 
+### Books and character profiles
+
+With [Yomitan configured](#in-game-yomitan-lookup), use the existing `--yomitan` option. The following command enables diagnostic outlines, captured character indices, mouse lookup and [hybrid OCR](#opt-in-hybrid-ocr-trial) on Japanese Steam build 16668702 in 1920 × 1080 borderless mode.
+
+```powershell
+npm.cmd --prefix overlay start -- --full-client --indices --yomitan --mouse-lookup --hybrid-ocr --log
+```
+
+Wait for `sen3: ready` and the `book-hook` and `profile-hook` reports. Focus CS3 and choose an entry inside a notebook category. A category preview alone does not activate lookup.
+
+- **Books.** Select a book and turn pages normally. A separately drawn title has its own indices and lookup text. Go back or reopen the book to look up a page again.
+- **Character profiles.** Select a character. The name, title, main description and each visible unlocked heading and description are separate dictionary targets. Let scrolling finish before targeting an entry. Locked details stay unavailable.
+
+Hold **Shift** and point at a character. With the mouse still, **Left/Right** step through the available characters in reading order. A query stops at the end of its block. Keys still reach CS3. Release **Shift** to dismiss the popup. After switching away from the game or changing viewport, select a fresh entry or page.
+
+The status panel shows the session and Book or Profile occurrence. When reporting a miss, include those IDs, the affected text block and its character index. The same index can appear in several blocks. Native measurement takes priority. If a bound block lacks geometry, keep **Shift** held for OCR. Unmatched characters may have no outline.
+
+Both surfaces are dictionary-only. No English index is required for them. The usual official English options still apply to other supported surfaces. [Evidence and limits](docs/investigations/cs3-reading/README.md) · [Positioning contract](docs/specifications/cs3-positioning-contract.md#books-and-character-profiles)
+
 ### In-battle monster descriptions
 
 Open a monster's **full-screen information panel during battle**. Shizuru reads the Japanese description in the bottom-left box. With `--yomitan` it maps the characters for dictionary lookup. With `--official-english` the corresponding installed English appears at **top center**, even with Auto or Bottom selected for dialogue. Either option works independently. No new index is needed.
@@ -270,7 +289,7 @@ foreach ($task in 'det','rec') {
 npm.cmd --prefix overlay start -- --full-client --gameplay --yomitan --hybrid-ocr --log
 ```
 
-Each attempt uses one foreground game frame. For dialogue, Windows OCR first tries an automatically detected textbox crop. For an in-battle or Battle Notebook description, it first uses the bounds of the current rows. If the crop supplies no positions, it tries the full client. If both are empty, the optional CPU-only PP-OCRv5 worker can try the full client with a 960 px long-side cap. A missing environment or failed model still allows full-client Windows OCR. `SHIZURU_OCR_PYTHON` can point to another compatible isolated environment. Use `--ocr` for the original Windows-only path. The optional model supplies estimated character positions, and the native Japanese capture continues to supply the lookup text. [Eligibility and limitations](docs/specifications/cs3-positioning-contract.md#ocr-fallback)
+Each attempt uses one foreground game frame. For dialogue, Windows OCR first tries an automatically detected textbox crop. For battle descriptions, books and profiles, it first uses the bounds of the current eligible rows in the requested block. If the crop supplies no positions, it tries the full client. If both are empty, the optional CPU-only PP-OCRv5 worker can try the full client with a 960 px long-side cap. A missing environment or failed model still allows full-client Windows OCR. `SHIZURU_OCR_PYTHON` can point to another compatible isolated environment. Use `--ocr` for the original Windows-only path. The optional model supplies estimated character positions, and the native Japanese capture continues to supply the lookup text. [Eligibility and limitations](docs/specifications/cs3-positioning-contract.md#ocr-fallback)
 
 ### 1080p fullscreen gameplay
 
