@@ -153,7 +153,7 @@ Game-specific behavior must remain separate from reusable application infrastruc
 
 Each supported game should have an individual identifier and configuration.
 
-CS3 uses `sen3` (console default). Rewrite+ uses `rewrite` (explicit console selection).
+CS3 uses `sen3` (console default). Rewrite+ uses `rewrite` (explicit selection).
 
 Additional Kiseki titles should receive individual identifiers rather than share a single generic Kiseki profile.
 
@@ -177,13 +177,15 @@ Engine-level abstractions should be introduced when actual supported games demon
 | Location | Responsibility |
 | --- | --- |
 | [`shizuru/engines/phyre/sen3/`](shizuru/engines/phyre/sen3/) | CS3 executable identity, Python adapter and readers, Frida scripts, prefix data, positioning, OCR, specimens and replay. The two C++ sources live in [`native/`](shizuru/engines/phyre/sen3/native/). |
-| [`shizuru/engines/siglus/rewrite/`](shizuru/engines/siglus/rewrite/) | Rewrite+ executable identity and read-only [scenario capture](docs/investigations/rewrite-capture.md), including caller selection, UTF-16 decoding and page boundaries. |
+| [`shizuru/engines/siglus/rewrite/`](shizuru/engines/siglus/rewrite/) | Rewrite+ executable identity, read-only [scenario capture](docs/investigations/rewrite-capture.md), opt-in [native positioning and diagnostic presentation](docs/investigations/rewrite-positioning.md). |
 | [`shizuru/`](shizuru/) | Capture lifecycle, page translations, console and overlay entry points. Three small forwarders preserve [documented Python commands](README.md#building-and-running). |
 | [`overlay/`](overlay/) and [`tools/`](tools/) | Electron, Yomitan, Win32 presentation and existing build and launch commands. |
 
 The [console](shizuru/__main__.py) selects one adapter with `--game`. Both supply a game ID, executable name, SHA-256 and script. The [host](shizuru/capture.py) rejects ambiguous processes, checks the file before attaching, rechecks the PID and path, and creates a fresh script and message queue for each session. After hook readiness it prints the selected game’s `dialogue` text to stdout. Diagnostics go to stderr. A normal exit returns to detection. Ctrl+C detaches. Unexpected session loss or initialization failure ends the command with a diagnostic.
 
-CS3 still assembles additional scripts and can qualify optional script identity. The capture host handles CS3 specimen acknowledgements. The overlay backend selects the CS3 adapter and providers, and the overlay uses CS3 event types and the [prefix table](shizuru/engines/phyre/sen3/sen3_prefix_compositions.json). The PowerShell launcher selects only `-sen3`. [Package organization (#47)](https://github.com/KventinDorvardJP/project-shizuru/issues/47)
+CS3 still assembles additional scripts and can qualify optional script identity. The capture host handles CS3 specimen acknowledgements. The Electron overlay backend selects the CS3 adapter and providers, and uses CS3 event types and the [prefix table](shizuru/engines/phyre/sen3/sen3_prefix_compositions.json). The PowerShell launcher selects only `-sen3`. [Package organization (#47)](https://github.com/KventinDorvardJP/project-shizuru/issues/47)
+
+The [Rewrite+ diagnostic](README.md#rewrite-character-borders) uses the capture host's per-attachment overlay context. Its Python adapter supplies a border and index bitmap directly to the existing Win32 presenter. The presenter tracks the physical client and suppresses obsolete viewport epochs. Native layout, page lifetime and cell validation stay in the Rewrite+ adapter.
 
 ## 6. Dialogue event model
 
@@ -286,6 +288,8 @@ Potential sources include:
 - Font metrics and character advances.
 - Dialogue box geometry.
 - Coordinate transformations.
+
+On the verified Rewrite+ build, the opt-in diagnostic binds a fresh scenario submission to its destination and ordered layout records. It waits for completed reveal and native glyph collection in the current dialogue wait state. It converts the engine's transformed glyph origins and layout sizes to client cells. Session, occurrence, native visibility and viewport checks govern publication independently of console output. [Evidence and limits (#49)](docs/investigations/rewrite-positioning.md)
 
 Cold Steel III has a verified native layout for Jessica’s ordinary authored multiline textbox. The automatic diagnostic ties a bounded sample to the effective source cursor of the captured page within one parser invocation, then checks the ordered body runs and fixed metrics. Character cells use decoded Unicode code-point indices. Visibility, other layout cases and interactive readiness remain open. See [the positioning evidence](docs/investigations/cs3-native-character-positioning.md).
 

@@ -10,7 +10,7 @@ Shizuru captures Japanese dialogue from **Trails of Cold Steel III** and support
 
 CS3 support varies by text surface. Active Voice has official English only. [In-battle monster descriptions](#in-battle-monster-descriptions) support lookup and English. Japanese lookup is available without English subtitles in the [Battle Notebook](#battle-notebook-monster-descriptions) and on [book and character profile pages](#books-and-character-profiles). Scene captions and title cards are outside the current scope. [Qualification evidence and limitations](STATUS.md)
 
-For **Rewrite+**, use [`--game rewrite`](#rewrite-console-capture) to read Japanese dialogue and narration in the terminal.
+For **Rewrite+**, use [`--game rewrite`](#rewrite-console-capture) to read Japanese dialogue and narration in the terminal. Add [`--indices`](#rewrite-character-borders) to check native character positions over the game.
 
 ## Planned features
 
@@ -24,7 +24,7 @@ For **Rewrite+**, use [`--game rewrite`](#rewrite-console-capture) to read Japan
 | Game | Status |
 |---|---|
 | 英雄伝説 閃の軌跡III (Trails of Cold Steel III) | Japanese Steam build 16668702. Maintenance follows observed gameplay needs. |
-| Rewrite+ | [Japanese PC console capture](#rewrite-console-capture) on the verified version 1.1.101.0 build. |
+| Rewrite+ | [Japanese PC console capture](#rewrite-console-capture) and [diagnostic character borders](#rewrite-character-borders) on the verified version 1.1.101.0 build. |
 
 ## Background
 
@@ -79,7 +79,20 @@ Use the Japanese PC Rewrite+ installation (`Rewrite_PLUS`). Start the game befor
 
 Wait for `rewrite: ready`, then advance to a fresh page. A page already visible at attachment is not replayed. Read Japanese on standard output in UTF-8, with a blank line between events. Status and errors go to standard error. Press Ctrl+C to detach without closing the game. Rerun the command to reattach. After a normal game exit the host waits for a new instance. If setup fails, check the diagnostic and retry once the supported game is running.
 
-This mode captures scenario text only. The overlay, lookup, subtitles, positioning flags, specimens and PowerShell launcher remain specific to CS3. See [tested cases and limits](docs/investigations/rewrite-capture.md).
+The console works independently of positioning. See [tested cases and limits](docs/investigations/rewrite-capture.md). Lookup, subtitles, specimens and the PowerShell launcher remain specific to CS3.
+
+### Rewrite+ character borders
+
+For a visual check, install the x64 .NET 10 SDK with Windows Desktop support alongside the [Python environment](#building-and-running). Build the Win32 presenter once from the repository root, then run the diagnostic. This mode needs no Electron or dictionary setup.
+
+```powershell
+dotnet build overlay/native -c Release
+.\.venv\Scripts\python.exe -m shizuru --game rewrite --indices
+```
+
+Use the Japanese build above with a **1280 × 720 game client** fully within one monitor. Wait for `rewrite: ready`, focus the game and advance to a fresh page. Let the text finish appearing. Check the first and last outlines and the start of each wrapped row. The numbers are zero-based Unicode code-point positions in the captured body. A visual wrap adds no character. The speaker label is separate.
+
+The diagnostic is click-through. Advancing, hiding dialogue, opening Save or leaving the game clears the outlines. After returning to the game or restoring the window, advance to a fresh page. Press Ctrl+C to detach. Unsupported or incomplete layouts can still print in the console. See [native mapping evidence and limits](docs/investigations/rewrite-positioning.md).
 
 ### Cold Steel III console capture
 
