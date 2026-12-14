@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from . import sen3
 from .capture import status
-from .sen3_positioning import map_page, map_ruby_page, map_trailing_empty_page
+from .sen3_positioning import bind_reading_rows, map_page, map_reading_block, map_ruby_page, map_trailing_empty_page
 
 
 SYSTEM_COLOR = {"family": "system-color", "entry": "exact-start"}
@@ -20,6 +20,7 @@ NOTEBOOK_MAX_ADVANCE = 26
 BATTLE_HEIGHT = 36
 BATTLE_PITCH = 40
 BATTLE_MAX_ADVANCE = 29.25
+BOOK_CONTROL = re.compile(r"#(?:00[03]c|[0-9]+R[^#\n]+#|-(?:656|706|810)y)")
 
 
 def native_cells_in_bounds(cells):
@@ -27,7 +28,7 @@ def native_cells_in_bounds(cells):
 
 
 def positioning_source(*, shadow=False, specimens=False, ocr=False, mouse_lookup=None,
-                       active_voice=False, notebook=False, battle=False, battle_lookup=False):
+                       active_voice=False, notebook=False, battle=False, battle_lookup=False, book=False, profile=False):
     names = ("sen3_sample.js", "sen3_active.js")
     if shadow:
         names += ("sen3_shadow.js",)
@@ -41,7 +42,9 @@ def positioning_source(*, shadow=False, specimens=False, ocr=False, mouse_lookup
         flags += "const SHIZURU_BATTLE_LOOKUP = true;\n"
     for enabled, label, filename in ((active_voice, "Active Voice", "sen3_active_voice.js"),
                                      (notebook, "Battle Notebook", "sen3_notebook.js"),
-                                     (battle or battle_lookup, "Battle panel", "sen3_battle.js")):
+                                     (battle or battle_lookup, "Battle panel", "sen3_battle.js"),
+                                     (book, "Book", "sen3_book.js"),
+                                     (profile, "Character profile", "sen3_profile.js")):
         if enabled:
             try:
                 flags += sen3.SCRIPT.with_name(filename).read_text(encoding="utf-8") + "\n"
@@ -195,9 +198,7 @@ class MonsterDescription:
                 self.ocr.reset(stamp, row_bounds=bounds)
                 if bounds:
                     self.ocr.bound_ns = int(stamp)
-                worker = self.active.ocr
-                if worker.running is not None and worker.running is not worker.current_surface():
-                    worker.running.interrupt(int(stamp))
+                self.active.ocr.interrupt_obsolete(int(stamp))
             detail = {}
             identity = payload.get("identity")
             if self.english and isinstance(identity, dict) and identity.keys() == {"key"}:
@@ -234,9 +235,132 @@ class MonsterDescription:
                          dismissal_bound=True, lookup_text=text)
 
 
+class ReadingBlock:
+    """An independently positioned dictionary source within a book or profile."""
+
+    specimens = None
+
+    def __init__(self, display, occurrence, index, stamp, block):
+        self.display = display
+        self.session_id = display.active.session_id
+        self.page_id = occurrence
+        self.index = index
+        self.position_revision = 0
+        self.native = False
+        self.text = text = block["text"]
+        if (not isinstance(text, str) or "\\" in text
+                or any(c != "\n" and category(c) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for c in text)):
+            raise ValueError("invalid reading text")
+        hidden = block.get("hidden", [])
+        if display.surface == "book":
+            expected = [list(m.span()) for m in BOOK_CONTROL.finditer(text)]
+        else:
+            # The profile name precedes the separately drawn colored title.
+            expected = [[0, 5]] if index == 1 and text.startswith("#147c") else []
+        if hidden != expected:
+            raise ValueError("unexpected reading controls")
+        self.projection = projected, indices = lookup_projection(text, hidden)
+        if not projected.strip() or "#" in projected:
+            raise ValueError("unsupported reading text")
+        self.rows = bounds = None
+        if "rows" in block:
+            self.rows, bounds = bind_reading_rows(text, indices, block["rows"])
+        self.ocr = None
+        if display.active.ocr is not None:
+            self.ocr = display.active.ocr.lookup_surface(self)
+            self.ocr.reset(stamp, row_bounds=bounds)
+            if bounds:
+                self.ocr.bound_ns = int(stamp)
+
+    def emit(self, event):
+        # A late OCR diagnostic still belongs to its original display and block.
+        event.pop("page_id")
+        self.display.active.emit({**event, "type": self.display.surface + "-ocr",
+                                  "occurrence_id": self.page_id, "block_index": self.index})
+
+    def publish(self, state, cells, **detail):
+        self.display.publish(state, block_index=self.index, cells=[asdict(cell) for cell in cells], **detail)
+
+    def measure(self, runs):
+        if self.native:
+            return
+        text, indices = self.projection
+        try:
+            cells = map_reading_block(self.text, indices, self.rows, runs)
+            if not native_cells_in_bounds(cells):
+                raise ValueError("reading block outside native viewport")
+        except (KeyError, TypeError, ValueError, OverflowError):
+            self.display.active.emit({"type": self.display.surface + "-native", "session_id": self.session_id,
+                                      "occurrence_id": self.page_id, "block_index": self.index,
+                                      "state": "unavailable", "reason": "invalid-rows"})
+            return
+        self.native = True
+        if self.ocr is not None:
+            self.ocr.native = "qualified"
+        self.position_revision += 1
+        self.publish("sampled", cells, position_revision=self.position_revision, position_source="native-qualified",
+                     dismissal_bound=True, lookup_text=text, lookup_indices=indices)
+
+
+class ReadingDisplay:
+    """One currently displayed set. Replacement retires every block together."""
+
+    def __init__(self, active, surface):
+        self.active = active
+        self.surface = surface
+        self.last_id = 0
+        self.occurrence = None
+        self.blocks = ()
+
+    def publish(self, state, **detail):
+        self.active.emit({"type": self.surface, "session_id": self.active.session_id,
+                          "occurrence_id": self.occurrence, "state": state, **detail})
+
+    def retire(self, reason):
+        if self.occurrence is None:
+            return
+        now = perf_counter_ns()
+        for block in self.blocks:
+            if block.ocr is not None:
+                block.ocr.retire(now)
+        self.publish("invalidated", reason=reason)
+        self.blocks = ()
+        self.occurrence = None
+
+    def handle(self, payload):
+        occurrence, state = payload.get("occurrenceId"), payload.get("state")
+        if type(occurrence) is not int or not 0 < occurrence < 2 ** 53:
+            return
+        if state == "pending" and occurrence > self.last_id:
+            self.retire("replaced")
+            self.last_id = occurrence
+            stamp, blocks = payload.get("capturedNs"), payload.get("blocks")
+            if not capture_clock(stamp) or not isinstance(blocks, list) or not blocks:
+                return
+            try:
+                # Apply the overlay's existing bound to the whole visible set.
+                count = sum(len(block["text"]) for block in blocks)
+                if count > 4096:
+                    return
+                self.blocks = tuple(ReadingBlock(self, occurrence, i, stamp, block) for i, block in enumerate(blocks))
+            except (KeyError, TypeError, ValueError, OverflowError):
+                return
+            self.occurrence = occurrence
+            if self.active.ocr is not None:
+                self.active.ocr.interrupt_obsolete(int(stamp))
+            self.publish("pending", captured_ns=stamp, dismissal_bound=True, block_count=len(blocks), scalar_count=count)
+        elif occurrence == self.occurrence and state == "invalidated":
+            reason = payload.get("reason")
+            self.retire(reason if isinstance(reason, str) and re.fullmatch("[a-z0-9-]+", reason) else "retired")
+        elif occurrence == self.occurrence and state == "sampled":
+            index = payload.get("blockIndex")
+            if type(index) is int and 0 <= index < len(self.blocks):
+                self.blocks[index].measure(payload.get("runs"))
+
+
 class ActivePageDiagnostics:
     def __init__(self, emit=None, *, shadow=False, active_voice=False, notebook=False,
-                 battle=False, battle_lookup=False):
+                 battle=False, battle_lookup=False, book=False, profile=False):
         self.session_id = uuid4().hex
         self.emit = emit if emit is not None else self.log
         self.last_id = 0
@@ -245,6 +369,8 @@ class ActivePageDiagnostics:
         self.last_voice_id = 0
         self.voice_id = None
         self.notebook = self.battle = None
+        self.book = ReadingDisplay(self, "book") if book and emit is not None else None
+        self.profile = ReadingDisplay(self, "profile") if profile and emit is not None else None
         if notebook and emit is not None:
             layout = NOTEBOOK_HEIGHT, NOTEBOOK_PITCH, NOTEBOOK_MAX_ADVANCE
             self.notebook = MonsterDescription(self, "notebook", layout)
@@ -268,7 +394,7 @@ class ActivePageDiagnostics:
         diagnostics.emit = lambda _event: None
         diagnostics.ocr = None
         diagnostics.active_voice = False
-        diagnostics.notebook = diagnostics.battle = None
+        diagnostics.notebook = diagnostics.battle = diagnostics.book = diagnostics.profile = None
         return diagnostics
 
     @staticmethod
@@ -333,7 +459,7 @@ class ActivePageDiagnostics:
         # The capture host clears the attachment before draining the OCR worker.
         if reason is None:
             self.retire_voice("session-end")
-            for description in (self.notebook, self.battle):
+            for description in (self.notebook, self.battle, self.book, self.profile):
                 if description is not None:
                     description.retire("session-end")
         self.clear_page(reason, retired_ns)
@@ -375,8 +501,8 @@ class ActivePageDiagnostics:
 
     def handle(self, payload):
         kind = payload.get("type")
-        if kind in ("notebook", "notebook-hook", "battle", "battle-hook"):
-            description = self.notebook if kind.startswith("notebook") else self.battle
+        if kind in ("notebook", "notebook-hook", "battle", "battle-hook", "book", "book-hook", "profile", "profile-hook"):
+            description = getattr(self, kind.removesuffix("-hook"))
             if description is not None and payload.get("game") == sen3.GAME_ID:
                 if kind == description.surface:
                     description.handle(payload)

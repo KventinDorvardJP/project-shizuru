@@ -82,6 +82,8 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
         def publish(event):
             if event["type"] in ("position-ocr", "subtitle-area", "mouse-lookup", "active-voice-hook",
                                   "notebook", "notebook-hook", "notebook-native", "notebook-ocr",
+                                  "book", "book-hook", "book-native", "book-ocr",
+                                  "profile", "profile-hook", "profile-native", "profile-ocr",
                                   "battle-hook", "battle-native", "battle-ocr"):
                 emit(event)
                 return
@@ -135,7 +137,8 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
                 status(terminal)
 
         diagnostic = ActivePageDiagnostics(emit=publish, shadow=shadow, active_voice=voices is not None,
-                                           notebook=lookup, battle=battles is not None, battle_lookup=lookup)
+                                           notebook=lookup, battle=battles is not None, battle_lookup=lookup,
+                                           book=lookup, profile=lookup)
         if ocr or auto_subtitles:
             from .sen3_ocr import OcrFallback
             diagnostic.ocr = OcrFallback(diagnostic, pid, viewport, lookup, specimens.controls if specimens else 0,
@@ -160,7 +163,8 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
             emit({"type": "session-end", **identity})
 
     flags = dict(shadow=shadow, specimens=specimens is not None, ocr=ocr or auto_subtitles,
-                 active_voice=voices is not None, notebook=lookup, battle=battles is not None, battle_lookup=lookup)
+                 active_voice=voices is not None, notebook=lookup, battle=battles is not None, battle_lookup=lookup,
+                 book=lookup, profile=lookup)
     mouse_source_error = None
     try:
         source = positioning_source(**flags, mouse_lookup=mouse_lookup)

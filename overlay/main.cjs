@@ -177,13 +177,21 @@ function updateSubtitle(next) {
 function readingIdentity() {
   const session_id = state.session.session_id;
   const description = state.description;
-  return description ? { session_id, surface: description.type, occurrence_id: description.occurrence_id }
+  const block = selectedBlock();
+  return description ? { session_id, surface: description.type, occurrence_id: description.occurrence_id,
+    ...(block ? { block_index: block.block_index } : {}) }
     : { session_id, page_id: state.page.page_id };
+}
+
+function selectedBlock() {
+  return state.description?.blocks?.[lookup.selection()?.box.blockIndex];
 }
 
 function readingLabel() {
   const description = state.description;
-  return description ? `${description.type} ${description.occurrence_id}` : `page ${state.page?.page_id ?? '—'}`;
+  const block = selectedBlock();
+  return description ? `${description.type} ${description.occurrence_id}${block ? ` block ${block.block_index}` : ''}`
+    : `page ${state.page?.page_id ?? '—'}`;
 }
 
 function update() {
@@ -406,8 +414,8 @@ async function start() {
         overlayMessage(`Yomitan result ${popup.id}: ${label} at ${JSON.stringify(popup.bounds)}.`, true);
         if (pendingShift && pendingShift.page === state.readingId) {
           log?.record('lookup-first-popup', { ...readingIdentity(),
-            viewport_epoch: state.view.epoch, gesture: ocrGesture, source: state.reading.position_source,
-            provider: state.reading.provider, shift_to_popup_ms: performance.now() - pendingShift.time });
+            viewport_epoch: state.view.epoch, gesture: ocrGesture, source: (selectedBlock() ?? state.reading).position_source,
+            provider: (selectedBlock() ?? state.reading).provider, shift_to_popup_ms: performance.now() - pendingShift.time });
         }
         pendingShift = undefined;
       }
@@ -470,10 +478,11 @@ async function start() {
       if (lookup.request !== previous) {
         const selection = lookup.selection();
         if (logMode === 'full' && selection && (state.description || (snapshot.pointerActive && lookup.pointerSelected))) {
+          const block = selectedBlock();
           log?.record(state.description ? `${state.description.type}-selection` : 'mouse-lookup-selection', { ...readingIdentity(),
-            viewport_epoch: snapshot.epoch, position_revision: state.readingRevision,
+            viewport_epoch: snapshot.epoch, position_revision: block?.position_revision ?? state.readingRevision,
             input: lookup.pointerSelected ? 'mouse' : 'keyboard',
-            source: state.reading.position_source, captured_index: selection.box.index, request: selection.id });
+            source: (block ?? state.reading).position_source, captured_index: selection.box.index, request: selection.id });
         }
         const form = selection && state.testTarget();
         if (form) {
@@ -558,13 +567,15 @@ async function start() {
       return;
     }
     if (['notebook', 'notebook-hook', 'notebook-ocr', 'notebook-native',
+      'book', 'book-hook', 'book-ocr', 'book-native',
+      'profile', 'profile-hook', 'profile-ocr', 'profile-native',
       'battle', 'battle-hook', 'battle-ocr', 'battle-native'].includes(event.type)) {
       if (stopping || event.session_id !== state.session?.session_id) return;
       const { type, cells, text, identity, lookup_text, lookup_indices, ...detail } = event;
       if (cells) detail.cell_count = cells.length;
       log?.record(type, detail);
       console.error(JSON.stringify({ type, ...detail }));
-      if (type === 'notebook' || type === 'battle') {
+      if (['notebook', 'battle', 'book', 'profile'].includes(type)) {
         state.backend(event);
         update();
       }

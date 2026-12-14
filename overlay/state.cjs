@@ -1,6 +1,7 @@
 const MAX_WIDTH = 1920;
 const MAX_HEIGHT = 1080;
 const NATIVE_FAILURE_NOTICE_MS = 2500;
+const DESCRIPTION_LABELS = { notebook: 'Notebook', battle: 'Battle', book: 'Book', profile: 'Profile' };
 const prefixCompositions = require('../shizuru/sen3_prefix_compositions.json');
 
 function viewportStatus(view, fullClient) {
@@ -61,6 +62,14 @@ function positionRevision(event, previous, legacyUnavailable) {
     ? event.position_revision : null;
 }
 
+function lookupBlock(block, view) {
+  return {
+    text: block.lookup_text,
+    ...(block.lookup_indices === undefined ? {} : { indices: block.lookup_indices }),
+    cells: block.cells.map(cell => projectCell(cell, view)),
+  };
+}
+
 class OverlayState {
   constructor(options) {
     this.options = options;
@@ -68,9 +77,7 @@ class OverlayState {
     this.session = null;
     this.view = null;
     this.page = null;
-    this.notebook = null;
-    this.battle = null;
-    this.lastDescriptionId = { notebook: 0, battle: 0 };
+    this.resetDescriptions();
     this.official = null;
     this.activeVoice = null;
     this.subtitleArea = null;
@@ -78,11 +85,18 @@ class OverlayState {
     this.positionRevision = 0;
   }
 
+  resetDescriptions() {
+    this.lastDescriptionId = {};
+    for (const surface of Object.keys(DESCRIPTION_LABELS)) {
+      this[surface] = null;
+      this.lastDescriptionId[surface] = 0;
+    }
+  }
+
   end() {
     this.session = this.view = this.page = this.notice = this.official = this.subtitleArea = null;
     this.activeVoice = null;
-    this.notebook = this.battle = null;
-    this.lastDescriptionId = { notebook: 0, battle: 0 };
+    this.resetDescriptions();
     this.positionRevision = 0;
     this.revision++;
   }
@@ -108,8 +122,9 @@ class OverlayState {
           this.battle && event.occurrence_id === this.battle.occurrence_id) this.battle.official = event;
       return;
     }
-    if (event.type === 'notebook' || event.type === 'battle') {
+    if (Object.hasOwn(DESCRIPTION_LABELS, event.type)) {
       const surface = event.type;
+      const grouped = surface === 'book' || surface === 'profile';
       const current = this[surface];
       const id = event.occurrence_id;
       if ((!this.options.lookup && !(surface === 'battle' && this.options.subtitlePosition)) ||
@@ -118,22 +133,39 @@ class OverlayState {
         this.lastDescriptionId[surface] = id;
         const stamp = event.captured_ns;
         const openedNs = typeof stamp === 'string' && /^\d{1,20}$/.test(stamp) ? BigInt(stamp) : null;
+        const count = event.block_count;
         this[surface] = event.dismissal_bound === true && openedNs !== null &&
+          (!grouped || (Number.isSafeInteger(count) && count > 0 && count <= 4096)) &&
           (!this.view || openedNs > BigInt(this.view.epoch_ns))
-          ? { ...event, openedNs, position_revision: 0, official: null } : null;
+          ? { ...event, openedNs, position_revision: 0, official: null,
+            ...(grouped ? { blocks: Array(count).fill(null), cells: [] } : {}) } : null;
       } else if (current?.occurrence_id === id) {
         if (event.state === 'invalidated') {
           this[surface] = null;
           return;
         }
+        const index = event.block_index;
+        if (grouped && (!Number.isSafeInteger(index) || index < 0 || index >= current.blocks.length)) return;
+        const previous = grouped ? current.blocks[index] : current;
         if (!this.options.lookup || event.state !== 'sampled' || event.dismissal_bound !== true ||
             typeof event.lookup_text !== 'string' ||
             !validCells(event.cells) || !Number.isSafeInteger(event.position_revision) ||
-            event.position_revision <= current.position_revision ||
+            event.position_revision <= (previous?.position_revision ?? 0) ||
             !['ocr', 'native-qualified'].includes(event.position_source) ||
-            (event.position_source === 'ocr' && current.position_source === 'native-qualified') ||
+            (event.position_source === 'ocr' && previous?.position_source === 'native-qualified') ||
             ((event.position_source === 'ocr' || event.viewport_epoch !== undefined) &&
               (!this.view || this.view.epoch !== event.viewport_epoch))) return;
+        if (grouped) {
+          // Each block has its own native/OCR revision. Any accepted change
+          // revokes the old input gate for the displayed set as a whole.
+          current.blocks[index] = event;
+          current.state = 'sampled';
+          current.position_revision++;
+          current.cells = current.blocks.flatMap(block => block?.cells ?? []);
+          current.position_source = current.blocks.some(block => block && block.position_source !== event.position_source)
+            ? 'mixed' : event.position_source;
+          return;
+        }
         this[surface] = { ...event, openedNs: current.openedNs, official: current.official };
       }
       return;
@@ -219,8 +251,9 @@ class OverlayState {
     if (view.revision === this.revision && view.pid === this.session?.pid &&
         (!this.view || view.epoch >= this.view.epoch)) {
       this.view = view;
-      if (this.notebook && this.notebook.openedNs <= BigInt(view.epoch_ns)) this.notebook = null;
-      if (this.battle && this.battle.openedNs <= BigInt(view.epoch_ns)) this.battle = null;
+      for (const surface of Object.keys(DESCRIPTION_LABELS)) {
+        if (this[surface] && this[surface].openedNs <= BigInt(view.epoch_ns)) this[surface] = null;
+      }
     }
   }
 
@@ -235,7 +268,7 @@ class OverlayState {
   // A displayed description owns lookup even while OCR is pending. Dialogue
   // keeps its own positioning, translation and retirement state underneath.
   get description() {
-    return this.notebook ?? this.battle;
+    return this.notebook ?? this.battle ?? this.book ?? this.profile;
   }
 
   get reading() {
@@ -267,13 +300,10 @@ class OverlayState {
   lookupPage() {
     const { reading: page, view, session, options } = this;
     if (!options.lookup || !session || page?.state !== 'sampled' || page.dismissal_bound !== true ||
-        typeof page.lookup_text !== 'string' || this.presentation()) return null;
-    return {
-      key: `${session.session_id}:${this.readingId}:${view.epoch}:${this.readingRevision}`,
-      text: page.lookup_text,
-      ...(page.lookup_indices === undefined ? {} : { indices: page.lookup_indices }),
-      cells: page.cells.map(cell => projectCell(cell, view)),
-    };
+        this.presentation()) return null;
+    const key = `${session.session_id}:${this.readingId}:${view.epoch}:${this.readingRevision}`;
+    if (page.blocks) return { key, blocks: page.blocks.map(block => block && lookupBlock(block, view)) };
+    return typeof page.lookup_text === 'string' ? { key, ...lookupBlock(page, view) } : null;
   }
 
   testTarget() {
@@ -391,8 +421,8 @@ class OverlayState {
       subtitle,
       status: options.status ? [
         `Session ${session.session_id}   ${this.description
-          ? `${this.notebook ? 'Notebook' : 'Battle'} ${page.occurrence_id}` : `Page ${page?.page_id ?? '—'}`}`,
-        `Backend ${outcome}${page?.position_source === 'ocr' ? ' (OCR)' : ''}   Cells ${page?.cells?.length ?? 0}   Visits ${page?.visits ?? '—'}   Dismissal ${binding}`,
+          ? `${DESCRIPTION_LABELS[page.type]} ${page.occurrence_id}` : `Page ${page?.page_id ?? '—'}`}`,
+        `Backend ${outcome}${page?.position_source === 'ocr' ? ' (OCR)' : page?.position_source === 'mixed' ? ' (native + OCR)' : ''}   Cells ${page?.cells?.length ?? 0}   Visits ${page?.visits ?? '—'}   Dismissal ${binding}`,
         `Overlay ${suppression ?? (eligible ? 'eligible' : 'waiting for bound cells')}   ${viewport}   ${view.Width}×${view.Height}   DPI ${view.Dpi}`,
         'Native visibility unverified',
         ...(detail ? [`Backend detail ${detail}`] : []),

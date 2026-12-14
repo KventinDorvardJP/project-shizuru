@@ -1,3 +1,18 @@
+function lookupCells({ text, indices, cells }) {
+  const characters = Array.from(text ?? '');
+  const projected = indices === undefined ? null : new Map();
+  if (Array.isArray(indices) && indices.length === characters.length &&
+      indices.every((index, i) => Number.isSafeInteger(index) && index >= 0 && (i === 0 || index > indices[i - 1]))) {
+    indices.forEach((index, i) => projected.set(index, i));
+  }
+  return cells.flatMap(cell => {
+    const index = projected ? projected.get(cell.index) : cell.index;
+    const character = characters[index];
+    if (!character || /^[\r\n]$/u.test(character)) return [];
+    return [projected ? { ...cell, lookupIndex: index } : cell];
+  }).sort((left, right) => left.index - right.index);
+}
+
 class LookupState {
   page = null;
   gate = 0;
@@ -8,19 +23,12 @@ class LookupState {
 
   setPage(page) {
     if (this.page?.key === page?.key) return false;
-    const characters = Array.from(page?.text ?? '');
-    const indices = page?.indices;
-    const projected = indices === undefined ? null : new Map();
-    if (Array.isArray(indices) && indices.length === characters.length &&
-        indices.every((index, i) => Number.isSafeInteger(index) && index >= 0 && (i === 0 || index > indices[i - 1]))) {
-      indices.forEach((index, i) => projected.set(index, i));
-    }
-    const cells = page?.cells.flatMap(cell => {
-      const index = projected ? projected.get(cell.index) : cell.index;
-      const character = characters[index];
-      if (!character || /^[\r\n]$/u.test(character)) return [];
-      return [projected ? { ...cell, lookupIndex: index } : cell];
-    }).sort((left, right) => left.index - right.index);
+    // The keyboard traverses blocks in display order. Scalar offsets and the
+    // text passed to Yomitan always belong to one block.
+    const cells = page?.blocks
+      ? page.blocks.flatMap((block, blockIndex) =>
+        block ? lookupCells(block).map(cell => ({ ...cell, blockIndex })) : [])
+      : page && lookupCells(page);
     this.page = cells?.length ? { ...page, cells } : null;
     this.gate++;
     this.pointerSelected = false;
@@ -77,7 +85,9 @@ class LookupState {
 
   selection() {
     if (this.position < 0) return null;
-    return { id: this.request, text: this.page.text, box: this.page.cells[this.position] };
+    const box = this.page.cells[this.position];
+    const { text } = this.page.blocks ? this.page.blocks[box.blockIndex] : this.page;
+    return { id: this.request, text, box };
   }
 }
 

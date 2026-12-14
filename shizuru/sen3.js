@@ -918,38 +918,26 @@ function installHooks() {
         for (const listener of listeners) listener.detach();
         throw error;
     }
-    let activeVoice;
-    if (typeof installActiveVoice === "function") {
+    // Each optional observer rolls back its own listeners. Keep independent
+    // readiness reports behind the ordinary capture acknowledgement.
+    const observers = [];
+    function optional(type, install) {
+        if (!install) return;
+        let state = "ready";
         try {
-            installActiveVoice(image, positioning.captureTime);
-            activeVoice = "ready";
+            install(image, positioning.captureTime);
         } catch (_) {
-            // Optional subtitles must not disable ordinary capture or dictionary lookup.
-            activeVoice = "unavailable";
+            state = "unavailable";
         }
+        observers.push({ type, game: "sen3", state });
     }
-    let notebook;
-    if (typeof installNotebook === "function") {
-        try {
-            installNotebook(image, positioning.captureTime);
-            notebook = "ready";
-        } catch (_) {
-            notebook = "unavailable";
-        }
-    }
-    let battle;
-    if (typeof installBattle === "function") {
-        try {
-            installBattle(image, positioning.captureTime);
-            battle = "ready";
-        } catch (_) {
-            battle = "unavailable";
-        }
-    }
+    optional("active-voice-hook", typeof installActiveVoice === "function" && installActiveVoice);
+    optional("notebook-hook", typeof installNotebook === "function" && installNotebook);
+    optional("battle-hook", typeof installBattle === "function" && installBattle);
+    optional("book-hook", typeof installBook === "function" && installBook);
+    optional("profile-hook", typeof installProfile === "function" && installProfile);
     send({ type: "ready" });
-    if (activeVoice) send({ type: "active-voice-hook", game: "sen3", state: activeVoice });
-    if (notebook) send({ type: "notebook-hook", game: "sen3", state: notebook });
-    if (battle) send({ type: "battle-hook", game: "sen3", state: battle });
+    for (const report of observers) send(report);
     if (typeof SHIZURU_MOUSE_EVENT !== "undefined") {
         try {
             installMouseRecenter(image, SHIZURU_MOUSE_EVENT);

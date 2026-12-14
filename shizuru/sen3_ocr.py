@@ -387,8 +387,7 @@ class OcrFallback(_OcrSurface):
         super().__init__(active, pid, viewport, lookup, controls, hybrid, dictionary_ocr, subtitle_placement)
         for description in (active.notebook, active.battle):
             if description is not None:
-                description.ocr = _OcrSurface(description, pid, viewport, lookup, 0, hybrid,
-                                              dictionary_ocr, subtitle_placement=False)
+                description.ocr = self.lookup_surface(description)
         self.subtitle_worker = (lambda job: scan(job, current=lambda: self.stage_current(job))) if worker is scan else worker
         self.closing = False
         self.scanner = None
@@ -400,14 +399,26 @@ class OcrFallback(_OcrSurface):
         self.future = None
         self.running = None
 
-    def current_surface(self):
+    def lookup_surface(self, source):
+        return _OcrSurface(source, self.pid, self.viewport, self.lookup, 0, self.hybrid,
+                           self.dictionary_ocr, subtitle_placement=False)
+
+    def current_surfaces(self):
         for description in (self.active.notebook, self.active.battle):
             if description is not None and description.page_id is not None and description.ocr.current_view():
-                return description.ocr
-        return self
+                return (description.ocr,)
+        for display in (self.active.book, self.active.profile):
+            blocks = display.blocks if display is not None else ()
+            if blocks and blocks[0].ocr.current_view():
+                return tuple(block.ocr for block in blocks)
+        return (self,)
+
+    def interrupt_obsolete(self, stamp):
+        if self.running is not None and self.running not in self.current_surfaces():
+            self.running.interrupt(stamp)
 
     def stage_current(self, job):
-        return (not self.closing and self.running is self.current_surface() and
+        return (not self.closing and self.running in self.current_surfaces() and
                 self.running.job is job and self.running.job_current(job))
 
     def poll(self, *, closing=False):
@@ -416,15 +427,17 @@ class OcrFallback(_OcrSurface):
             self.running.job = self.future = self.running = None
         if closing or self.future:
             return
-        surface = self.current_surface()
-        view = surface.current_view() if surface.capture_ns else None
-        if not view:
-            return
         now = perf_counter_ns()
-        job = surface.dictionary_job(view, now) if surface.dictionary_ocr and not surface.disabled else None
-        if job is None and surface.subtitle_placement:
-            job = surface.subtitle_job(view, now)
-        if job is not None:
+        # Give each visible block its first scan before retrying any of them.
+        for surface in sorted(self.current_surfaces(), key=lambda item: item.attempts):
+            view = surface.current_view() if surface.capture_ns else None
+            if not view:
+                continue
+            job = surface.dictionary_job(view, now) if surface.dictionary_ocr and not surface.disabled else None
+            if job is None and surface.subtitle_placement:
+                job = surface.subtitle_job(view, now)
+            if job is None:
+                continue
             self.running = surface
             surface.job = job
             worker = self.worker
@@ -433,6 +446,7 @@ class OcrFallback(_OcrSurface):
                 if job.attempt > 1 and self.scanner and self.scanner.panel_installed:
                     worker = self.scanner
             self.future = self.pool.submit(worker, job)
+            return
 
     def close(self):
         self.closing = True

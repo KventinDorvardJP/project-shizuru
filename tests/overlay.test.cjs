@@ -302,6 +302,134 @@ test('notebook needs active lookup and a fresh draw after foreground, viewport o
   assert.ok(state.lookupPage());
 });
 
+function reading(state, type, occurrence_id, fields) {
+  state.backend({ type, session_id: 'a', occurrence_id, dismissal_bound: true, state: 'pending',
+    captured_ns: '101', block_count: 2, ...fields });
+}
+
+const title = { ...description, block_index: 0, lookup_text: '見出し', lookup_indices: [6, 7, 8],
+  cells: description.cells.map((c, i) => ({ ...c, char_index: i + 6, top: 12, bottom: 44 })) };
+const body = { ...description, block_index: 1 };
+
+test('book lookup preserves block order and limits each keyboard or pointer query to the selected block', () => {
+  const state = started({ lookup: true, indices: true });
+  const lookup = new LookupState();
+  reading(state, 'book', 1);
+  reading(state, 'book', 1, body);
+  lookup.setPage(state.lookupPage());
+  const input = (keys = [], pointer, gate = lookup.gate) =>
+    lookup.input({ shift: true, keys, lookupInput: gate, pointerActive: !!pointer, pointer });
+  input();
+  assert.equal(lookup.selection().text, body.lookup_text);
+  const previousGate = lookup.gate;
+  const oldId = lookup.selection().id;
+  reading(state, 'book', 1, title);
+  lookup.setPage(state.lookupPage());
+  input([], null, previousGate);
+  assert.equal(lookup.selection(), null);
+  assert.equal(lookup.setPopup(oldId, true), false);
+  assert.deepEqual(state.scene().cells.map(c => c.index), [6, 7, 8, 0, 1, 3]);
+  assert.match(state.scene().status[0], /Book 1/);
+  input(['right', 'right']);
+  assert.equal(lookup.selection().text, title.lookup_text);
+  assert.equal(lookup.selection().box.lookupIndex, 2);
+  const titleId = lookup.selection().id;
+  input(['right']);
+  assert.equal(lookup.selection().box.index, 0);
+  assert.equal(lookup.selection().text, body.lookup_text);
+  assert.equal(lookup.setPopup(titleId, true), false);
+  const last = lookup.page.cells.at(-1);
+  input([], [last.x, last.y]);
+  assert.equal(lookup.selection().box.index, 3);
+  assert.equal(lookup.selection().box.blockIndex, 1);
+  input([], [last.x + last.width + 1, last.y]);
+  assert.equal(lookup.selection(), null);
+  const first = lookup.page.cells[0];
+  input([], [first.x, first.y]);
+  assert.equal(lookup.selection().box.lookupIndex, 0);
+  assert.equal(lookup.selection().text, title.lookup_text);
+  input([], null);
+  const request = lookup.selection().id;
+  reading(state, 'book', 2);
+  reading(state, 'book', 2, title);
+  lookup.setPage(state.lookupPage());
+  input();
+  assert.equal(lookup.setPopup(request, true), false);
+  reading(state, 'book', 1, body);
+  reading(state, 'book', 1, { state: 'invalidated' });
+  assert.equal(lookup.setPage(state.lookupPage()), false);
+  assert.equal(lookup.page.cells.length, 3);
+});
+
+test('profile blocks reject stale OCR, input and popup results after replacement, focus loss and detach', () => {
+  const state = started({ lookup: true });
+  const lookup = new LookupState();
+  const sync = () => lookup.setPage(state.lookupPage());
+  const scan = { ...body, position_source: 'ocr', viewport_epoch: 3, cells: body.cells.slice(0, 1) };
+  reading(state, 'profile', 1);
+  for (const bad of [{ block_index: 2 }, { block_index: -1 }, { viewport_epoch: 2 },
+    { session_id: 'stale' }, { dismissal_bound: false }, { position_revision: 0 }]) {
+    reading(state, 'profile', 1, { ...scan, ...bad });
+    assert.equal(state.lookupPage(), null);
+  }
+  reading(state, 'profile', 1, title);
+  reading(state, 'profile', 1, scan);
+  sync();
+  assert.equal(state.reading.position_source, 'mixed');
+  const old = lookup.gate;
+  lookup.input({ lookupInput: old, shift: true, keys: ['right'] });
+  const request = lookup.selection().id;
+  reading(state, 'profile', 1, { ...body, position_revision: 2 });
+  sync();
+  assert.equal(lookup.page.cells.length, 6);
+  assert.equal(lookup.setPopup(request, true), false);
+  reading(state, 'profile', 1, { ...scan, position_revision: 3 });
+  assert.equal(sync(), false);
+  lookup.input({ lookupInput: old, shift: true, keys: [] });
+  assert.equal(lookup.selection(), null);
+  state.viewport({ ...layout, epoch: 4, epoch_ns: '102', State: 'background' });
+  sync();
+  state.viewport({ ...layout, epoch: 5, epoch_ns: '103' });
+  reading(state, 'profile', 1, { ...title, position_revision: 2 });
+  assert.equal(state.lookupPage(), null);
+  reading(state, 'profile', 2, { captured_ns: '104' });
+  reading(state, 'profile', 2, title);
+  assert.ok(state.lookupPage());
+  state.backend({ type: 'session-end', session_id: 'a' });
+  assert.equal(state.lookupPage(), null);
+});
+
+test('book and profile keep separate lifetimes beneath monster lookup without affecting dialogue subtitles', () => {
+  const state = started({ lookup: true, subtitlePosition: 'auto' });
+  event(state, 1, { state: 'pending', captured_ns: '101' });
+  event(state, 1, { ...description, dismissal_bound: true });
+  official(state, 1);
+  const ordinary = state.lookupPage();
+  const subtitle = state.scene().subtitleKey;
+  reading(state, 'profile', 1);
+  reading(state, 'profile', 1, body);
+  const profile = state.lookupPage();
+  reading(state, 'book', 1);
+  assert.equal(state.lookupPage(), null);
+  reading(state, 'book', 1, body);
+  const book = state.lookupPage();
+  assert.notEqual(book.key, profile.key);
+  battle(state, 1);
+  battle(state, 1, description);
+  notebook(state, 1);
+  assert.equal(state.reading.type, 'notebook');
+  notebook(state, 1, { state: 'invalidated' });
+  assert.equal(state.reading.type, 'battle');
+  battle(state, 1, { state: 'invalidated' });
+  assert.deepEqual(state.lookupPage(), book);
+  reading(state, 'book', 1, { state: 'invalidated' });
+  assert.deepEqual(state.lookupPage(), profile);
+  assert.equal(state.scene().subtitleKey, subtitle);
+  reading(state, 'profile', 1, { state: 'invalidated' });
+  assert.deepEqual(state.lookupPage(), ordinary);
+  assert.equal(state.scene().subtitleKey, subtitle);
+});
+
 test('Active Voice takes only the fixed top position without a page, area, lookup or mapping', () => {
   const options = { gameplay: true, status: false, lookup: true };
   for (const subtitlePosition of ['auto', 'bottom', 'top']) {

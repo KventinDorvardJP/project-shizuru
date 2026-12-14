@@ -110,6 +110,56 @@ def map_page(page, runs, *, measured_advances=False):
     return tuple(cells)
 
 
+def bind_reading_rows(text, indices, rows):
+    """Pair drawn rows with captured scalars and any independent OCR envelopes."""
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("missing reading rows")
+    cursor = 0
+    remaining = {i for i in indices if text[i] != "\n"}
+    bound = []
+    bounds = {}
+    for row in rows:
+        start, end = row["start"], row["end"]
+        x, y, height = row["x"], row["y"], row["height"]
+        # Wraps can consume no LF. Spacer and command-only lines have no draw.
+        if (type(start) is not int or type(end) is not int or not cursor <= start < end <= len(text)
+                or "\n" in text[start:end]
+                or any(type(n) not in (float, int) for n in (x, y, height))
+                or not 0 <= x < 1920 or not 0 <= y < y + height <= 1080):
+            raise ValueError("invalid reading row")
+        cursor = end
+        visible = [i for i in range(start, end) if i in remaining]
+        if not visible:
+            raise ValueError("empty reading row")
+        remaining.difference_update(visible)
+        bound.append((row, visible))
+        width = row.get("width")
+        if type(width) in (int, float) and 0 < width <= 1920:
+            area = x, y, min(1920, x + width), y + height
+            bounds.update(dict.fromkeys(visible, area))
+    if any(not text[i].isspace() for i in remaining):
+        raise ValueError("incomplete reading rows")
+    return bound, bounds
+
+
+def map_reading_block(text, indices, rows, runs):
+    """Map by captured span and draw order, including repeated and indented rows."""
+    if not isinstance(runs, list) or not runs:
+        raise ValueError("missing measured rows")
+    if rows is None:
+        # Measurements can qualify without an earlier OCR envelope.
+        rows, _ = bind_reading_rows(text, indices, runs)
+    cells = []
+    for (row, visible), run in zip(rows, runs, strict=True):
+        if (run["text"] != "".join(text[i] for i in visible) or not isinstance(run["advances"], list)
+                or any(type(run[key]) not in (int, float) or run[key] != row[key] for key in ("x", "y", "height"))
+                or any(key in run and (type(run[key]) is not int or run[key] != row[key]) for key in ("start", "end"))):
+            raise ValueError("measurement does not match reading row")
+        cells.extend(character_cells(text, origin=(run["x"], run["y"]), height=run["height"],
+                                     advances=run["advances"], char_indices=visible))
+    return tuple(cells)
+
+
 def map_ruby_page(page, runs):
     """Reconstruct the two-line C2 source plan and verify its only segment join."""
     lines = page_lines(page)

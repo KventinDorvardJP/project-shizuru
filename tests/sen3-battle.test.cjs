@@ -260,7 +260,7 @@ test("guard or install failure detaches only battle hooks", () => {
     }
 });
 
-test("optional battle status follows ready and stays independent of notebook availability", () => {
+test("optional observers report independent installation results after ordinary readiness", () => {
     for (const status of [undefined, "ready", "unavailable"]) {
         const events = [];
         const mainModule = {
@@ -280,11 +280,21 @@ test("optional battle status follows ready and stays independent of notebook ava
                 assert.equal(captureTime, clock);
                 if (status === "unavailable") throw new Error("mock private details");
             }),
+            installBook: status && (() => {
+                if (status === "ready") throw new Error("mock book failure");
+            }),
+            installProfile: status && (() => {
+                if (status === "unavailable") throw new Error("mock profile failure");
+            }),
             send: e => events.push(structuredClone(e)),
         });
         assert.deepEqual(events, [
             { type: "ready" }, { type: "notebook-hook", game: "sen3", state: "unavailable" },
-            ...(status ? [{ type: "battle-hook", game: "sen3", state: status }] : []),
+            ...(status ? [
+                { type: "battle-hook", game: "sen3", state: status },
+                { type: "book-hook", game: "sen3", state: status === "ready" ? "unavailable" : "ready" },
+                { type: "profile-hook", game: "sen3", state: status },
+            ] : []),
         ]);
     }
 });

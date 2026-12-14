@@ -68,7 +68,8 @@ if (!process.versions.electron) {
       assert.equal(bytes.length, width * height * 4);
       const pixel = (x, y) => bytes.readUInt32LE(4 * (y * width + x));
       frame.pixels = { top: pixel(960, 66), bottom: pixel(960, 960),
-        first: pixel(739, 139), second: pixel(779, 139), popup: pixel(540, 370), banner: pixel(820, 480) };
+        first: pixel(739, 139), second: pixel(779, 139), lower: pixel(739, 219), later: pixel(779, 219),
+        popup: pixel(540, 370), banner: pixel(820, 480) };
     }
     const complete = frame;
     frame = null;
@@ -325,6 +326,39 @@ if (!process.versions.electron) {
     assert.equal(records.slice(exited).some(record => record.kind === 9), false);
     assert.deepEqual(subtitleCommands(notebookStart), [], 'notebook input leaves Active Voice visible');
     assert.equal(viewportWrites, writesBefore, 'notebook lookup never requests subtitle placement');
+    for (const type of ['book', 'profile']) {
+      const start = records.length;
+      const display = fields => backend.send({ type, session_id, occurrence_id: page_id, dismissal_bound: true, ...fields });
+      display({ state: 'pending', captured_ns: '302', block_count: 2 });
+      display({ state: 'sampled', position_source: 'native-qualified', position_revision: 1, block_index: 0,
+        lookup_text: '目次', cells: [740, 780].map((left, char_index) => ({ char_index, ...bounds(left, 120) })) });
+      const first = await waitFor(3, start, record => record.id > 0);
+      display({ state: 'sampled', position_source: 'native-qualified', position_revision: 1, block_index: 1,
+        lookup_text: '𠮷\n川', lookup_indices: [5, 6, 7], cells: [740, 780].map((left, i) =>
+          ({ char_index: 5 + 2 * i, ...bounds(left, 200) })) });
+      const complete = await waitFor(3, start, record => record.id > first.id);
+      input(complete.id, true, []);
+      await waitFor(9, start, record => record.id === complete.id && record.pixels.first);
+      assert.equal(await lookupContents.executeJavaScript('lookupTarget.textContent'), '目次');
+      const titleId = await lookupContents.executeJavaScript('fixtureResult(request, "目次"); request');
+      await waitFor(9, start, record => record.id === complete.id && record.pixels.popup);
+      const keyboard = records.length;
+      input(complete.id, true, ['right', 'right']);
+      await waitFor(9, keyboard, record => record.id === complete.id && record.pixels.lower && !record.pixels.popup);
+      assert.equal(await lookupContents.executeJavaScript('lookupTarget.textContent'), '𠮷川');
+      await lookupContents.executeJavaScript(`fixtureResult(${titleId})`);
+      assert.equal(await lookupContents.executeJavaScript("fixturePopup.hasAttribute('data-shizuru-popup-ready')"), false);
+      const pointer = records.length;
+      input(complete.id, true, [], [800, 220]);
+      await waitFor(9, pointer, record => record.id === complete.id && record.pixels.later);
+      assert.equal(await lookupContents.executeJavaScript('lookupTarget.textContent'), '川');
+      const close = records.length;
+      display({ state: 'invalidated' });
+      await waitFor(0, close);
+      await waitFor(3, close, record => record.id > complete.id);
+      assert.deepEqual(subtitleCommands(start), [], 'dictionary blocks leave Active Voice visible');
+      assert.equal(viewportWrites, writesBefore, 'dictionary blocks never request placement');
+    }
     const clearedVoice = records.length;
     voice(4, 'invalidated');
     await waitFor(7, clearedVoice);
@@ -359,12 +393,17 @@ if (!process.versions.electron) {
     assert.deepEqual(subtitleCommands(closedPanel).map(record => record.kind), [7]);
     assert.equal(viewportWrites, writesBefore, 'battle English does not request Auto placement');
     const raw = readFileSync(logPath, 'utf8');
-    assert.doesNotMatch(raw, /検証|実験|仮の見出し|Battle fixture|lookup_text/);
+    assert.doesNotMatch(raw, /検証|実験|目次|𠮷|仮の見出し|Battle fixture|lookup_text/);
     const logs = raw.trim().split('\n').map(line => JSON.parse(line));
     assert.deepEqual(logs.filter(e => e.type === 'notebook-selection').map(e => [e.input, e.captured_index]),
       [['keyboard', 0], ['mouse', 1]]);
     assert.ok(logs.some(e => e.type === 'notebook-popup' && e.occurrence_id === page_id &&
       e.request === notebookId && e.visible));
+    for (const type of ['book', 'profile']) {
+      assert.deepEqual(logs.filter(e => e.type === `${type}-selection`).map(e => [e.input, e.block_index, e.captured_index]),
+        [['keyboard', 0, 0], ['keyboard', 1, 5], ['mouse', 1, 7]]);
+      assert.ok(logs.some(e => e.type === `${type}-popup` && e.block_index === 0 && e.visible));
+    }
     assert.deepEqual(logs.filter(e => e.type === 'battle-selection').map(e => [e.input, e.captured_index]),
       [['mouse', 1], ['keyboard', 0]]);
     assert.ok(logs.some(e => e.type === 'battle-popup' && e.occurrence_id === page_id &&
