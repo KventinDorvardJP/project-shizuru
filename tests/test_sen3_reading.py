@@ -140,6 +140,15 @@ class ReadingTests(unittest.TestCase):
         active.handle(reading(state="sampled", blockIndex=0, runs=runs))
         self.assertEqual([c["char_index"] for c in events[-1]["cells"]], list(range(6)))
 
+    def test_book_ruby_requires_one_or_two_ascii_digits_without_a_leading_zero(self):
+        for number in ("0", "01", "100", "1２", "1", "99"):
+            with self.subTest(number=number):
+                events = []
+                active = ActivePageDiagnostics(events.append, book=True)
+                text = f"日#{number}Rひ#"
+                active.handle(reading(blocks=[{"text": text, "hidden": [[1, len(text)]]}]))
+                self.assertEqual([event["state"] for event in events], ["pending"] if number in ("1", "99") else [])
+
     def test_profile_title_control_and_duplicate_detail_text_are_scoped_by_block(self):
         events = []
         active = ActivePageDiagnostics(events.append, book=True, profile=True)
@@ -236,6 +245,47 @@ class ReadingOcrTests(unittest.TestCase):
         self.assertIsNone(self.ocr.future)
         self.active.clear()
         self.assertEqual(self.events[-1]["reason"], "session-end")
+
+    def test_profile_ocr_projects_the_title_and_scopes_same_row_blocks_until_scroll(self):
+        # An unlocked heading and detail can share a baseline and repeat the same text.
+        pair = [{"text": "雪の町", "rows": [dict(start=0, end=3, x=x, y=574, height=36, width=87.75)]}
+                for x in (802, 1026)]
+        self.active.handle(reading(type="profile", blocks=[*PROFILE[:3], *pair]))
+        self.ocr.poll()
+        self.assertFalse(self.jobs)
+        self.shift()
+        title, = self.jobs
+        self.assertEqual((title.text, title.indices), ("見出し", [5, 6, 7]))
+        scanner = self.ocr.scanner
+        line = [[c, 28 * i, 0, 28, 32] for i, c in enumerate("見出し")]
+        scanner.windows.request = Mock(return_value={"lines": [line]})
+        scanner.optional.request = Mock(return_value={"lines": []})
+        frame = {}
+        cells = scanner.recognize(title, frame, bytes(1920 * 1080 * 4))
+        self.assertEqual(frame["stages"][0]["crop"], (720, 140, 90, 36))
+        scanner.optional.request.assert_not_called()
+        self.finish(*cells)
+        sample = self.events[-2]
+        self.assertEqual((sample["type"], sample["block_index"], sample["lookup_text"]), ("profile", 1, "見出し"))
+        self.assertEqual([cell["char_index"] for cell in sample["cells"]], [5, 6, 7])
+
+        heading = self.jobs[-1]
+        self.assertEqual(description_crop(heading.row_bounds, 1920, 1080), (802, 574, 88, 36))
+        self.finish(CharacterCell(0, 802, 574, 830, 610), CharacterCell(1, 1054, 574, 1082, 610))
+        self.assertEqual(self.events[-2]["block_index"], 3)
+        self.assertEqual([cell["char_index"] for cell in self.events[-2]["cells"]], [0])
+        detail = self.jobs[-1]
+        self.assertEqual(description_crop(detail.row_bounds, 1920, 1080), (1026, 574, 88, 36))
+        self.assertTrue(self.ocr.stage_current(detail))
+        self.active.handle(reading(state="invalidated", type="profile", reason="scroll"))
+        self.assertFalse(self.ocr.stage_current(detail))
+        self.finish(CharacterCell(1, 1054, 574, 1082, 610))
+        self.assertEqual(self.events[-2]["state"], "invalidated")
+        summary = self.events[-1]
+        self.assertEqual((summary["type"], summary["block_index"], summary["disposition"]),
+                         ("profile-ocr", 4, "stale"))
+        self.assertTrue(all(job.purpose == "fallback" and not job.share_subtitle for job in self.jobs))
+        self.assertFalse(any(event["type"] == "subtitle-area" for event in self.events))
 
 
 if __name__ == "__main__":

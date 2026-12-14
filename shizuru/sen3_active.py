@@ -20,7 +20,7 @@ NOTEBOOK_MAX_ADVANCE = 26
 BATTLE_HEIGHT = 36
 BATTLE_PITCH = 40
 BATTLE_MAX_ADVANCE = 29.25
-BOOK_CONTROL = re.compile(r"#(?:00[03]c|[0-9]+R[^#\n]+#|-(?:656|706|810)y)")
+BOOK_CONTROL = re.compile(r"#(?:00[03]c|[1-9][0-9]?R[^#\n]+#|-(?:656|706|810)y)")
 
 
 def native_cells_in_bounds(cells):
