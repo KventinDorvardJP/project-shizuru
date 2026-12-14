@@ -2,17 +2,21 @@
 
 import io
 import json
+import mmap
 import os
 import sys
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 from queue import Queue
 from threading import Event, Thread
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from shizuru import capture, overlay_backend
-from shizuru.engines.siglus.rewrite import diagnostics, rewrite
+from shizuru.engines.siglus.rewrite import diagnostics, english, rewrite
 from shizuru.engines.siglus.rewrite.overlay import RewriteOverlay
+from shizuru.engines.siglus.rewrite.subtitles import RewriteSubtitles
+from shizuru.translation import ProviderUnavailable
 
 
 def viewport(session, **changes):
@@ -32,16 +36,31 @@ def sample(page=1, at=1020):
     return native("rewrite-map", page, at, hwnd=345, width=1280, height=720, cells=cells)
 
 
+def qualified(page=1, at=1020, **changes):
+    key = dict(page=page, scene=3, pc=39, stringId=4, readFlag=7, line=31, stringOffset=14,
+               units=3, sceneBytes=5000, prefixSha256="a" * 64, sceneSha256="b" * 64, storageGeneration=1)
+    return dict(sample(page, at), identity=dict(key, **changes),
+                identity_timing={"entry_ms": 0, "hash_ms": 9, "recheck_ms": 1})
+
+
+def available(identity):
+    return dict(state="available", text="Literal #0T", method="unique-voice",
+                source={"storage_generation": identity["storageGeneration"]})
+
+
 class OverlayTests(unittest.TestCase):
     def setUp(self):
         self.log = self.enterContext(redirect_stderr(io.StringIO()))
         self.clock = self.enterContext(patch.object(diagnostics, "time_ns", return_value=1_000_000_000))
         self.overlay = RewriteOverlay(logging=True, lookup=True)
         self.events = []
+        self.translations = Queue()
         self.retired = Event()
 
     def emit(self, event, *, final=False):
         self.events.append(event)
+        if event["type"].startswith("translation-"):
+            self.translations.put(event)
         if event.get("state") == "invalidated":
             self.retired.set()
 
@@ -124,6 +143,7 @@ class OverlayTests(unittest.TestCase):
         def capture_session(frida, adapter, *, source, overlay, stop):
             self.assertIs(adapter, rewrite)
             self.assertEqual(source, diagnostics.positioning_source())
+            self.assertNotIn("function createRewriteIdentity(", source)
             with overlay(12, None) as host:
                 self.send_viewport()
                 self.clock.return_value = 1_020_000_000
@@ -136,7 +156,9 @@ class OverlayTests(unittest.TestCase):
                 self.writer.close()
                 self.assertTrue(stop.wait(2))
 
-        self.transport(capture_session)
+        with patch("shizuru.engines.siglus.rewrite.subtitles.RewriteSubtitles") as worker:
+            self.transport(capture_session)
+        worker.assert_not_called()
         events = list(map(json.loads, self.protocol.getvalue().splitlines()))
         self.assertEqual([e["message"] for e in events if e["type"] == "terminal-dialogue"], ["「字」\n\n", "𠮷\n語\n\n"])
         self.assertEqual([e["state"] for e in events if e["type"] == "active-page"],
@@ -183,11 +205,11 @@ class OverlayTests(unittest.TestCase):
         self.assertIn("invalid or changed cells", self.log.getvalue())
 
     def send_viewport(self):
-        start = json.loads(self.protocol.getvalue())
+        start = json.loads(self.protocol.getvalue().splitlines()[0])
         self.writer.write(b"bad input\n" + json.dumps(viewport(start["session_id"])).encode() + b"\n")
         self.assertTrue(self.received.wait(2))
 
-    def transport(self, run, *, logging=True, lookup=False):
+    def transport(self, run, *, logging=True, lookup=False, english=None):
         # A daemon blocked on sys.stdin.buffer can deadlock interpreter exit
         # after a capture failure. Supply only the descriptor of a real pipe.
         read_fd, write_fd = os.pipe()
@@ -205,9 +227,255 @@ class OverlayTests(unittest.TestCase):
               patch.object(overlay_backend, "run_capture", side_effect=run),
               patch.object(diagnostics, "status", side_effect=lambda _: self.received.set())):
             try:
-                overlay_backend.run_rewrite_overlay_backend(None, logging=logging, lookup=lookup)
+                overlay_backend.run_rewrite_overlay_backend(None, logging=logging, lookup=lookup, english=english)
             finally:
                 self.writer.close()
                 for thread in readers:
                     thread.join(2)
                     self.assertFalse(thread.is_alive())
+
+    def subtitles(self, reader=available, emit=None):
+        self.opened = self.enterContext(patch.object(english, "open_official_english", return_value=reader))
+        subtitles = RewriteSubtitles(emit or self.emit, "record-candidate")
+        self.addCleanup(subtitles.close)
+        return subtitles
+
+    def attach(self, subtitles):
+        image = Path(rewrite.IMAGE_NAME)
+        host = self.enterContext(self.overlay.session(12, image, emit=self.emit, subtitles=subtitles))
+        ready = self.translations.get(timeout=2)
+        self.assertEqual((ready["type"], ready["state"]), ("translation-provider", "ready"))
+        self.assertGreaterEqual(ready["open_ms"], 0)
+        self.opened.assert_called_with(image, policy="record-candidate")
+        session = ready["session_id"]
+        self.overlay.viewport(viewport(session))
+        return host, session
+
+    def permit(self, session):
+        return self.enterContext(mmap.mmap(-1, 4, tagname=rf"Local\ShizuruRewrite-{session}", access=mmap.ACCESS_READ))
+
+    def test_only_revealed_span_requests_once_and_storage_loss_is_terminal_for_english_only(self):
+        reader = Mock(side_effect=available)
+        host, session = self.attach(self.subtitles(reader))
+        permit = self.permit(session)
+        self.start(host)
+        host.handle(dict(sample(), identity=dict(page=1, reason="pending")))
+        self.assertEqual(self.events[-1]["state"], "sampled")
+        reader.assert_not_called()
+        self.assertEqual(permit[:], bytes(4))
+        self.clock.return_value = 1_200_000_000
+        host.handle(qualified(at=1100))
+        result = self.translations.get(timeout=2)
+        reader.assert_called_once_with(dict(qualified()["identity"], text="「字」"))
+        self.assertEqual((result["session_id"], result["page_id"], result["viewport_epoch"]), (session, 1, 2))
+        self.assertEqual((result["provider"], result["output"], result["text"]),
+                         ("rewrite-local", "official-en", "Literal #0T"))
+        self.assertEqual(result["timing"]["hash_ms"], 9)
+        self.assertGreaterEqual(result["timing"]["lookup_ms"], 0)
+        self.assertEqual(int.from_bytes(permit[:], "little"), 1)
+        host.handle(qualified(at=1180))
+        self.assertTrue(self.translations.empty())
+        host.handle(qualified(at=1190, storageGeneration=2))
+        self.assertEqual(permit[:], bytes(4))
+        lost = self.translations.get(timeout=2)
+        self.assertEqual((lost["state"], lost["identity_status"]), ("unavailable", "storage-changed"))
+        host.handle(qualified(at=1200))
+        self.assertEqual(host.page.text, "「字」")
+        self.assertEqual(self.events[-1]["state"], "renewed")
+        self.assertFalse(any("identity" in e or "sceneSha256" in str(e) for e in self.events))
+        self.assertEqual(permit[:], bytes(4))
+        self.assertEqual(reader.call_count, 1)
+
+    def test_slow_result_cannot_cross_replacement_focus_loss_or_return_to_same_page(self):
+        entered, release = Event(), Event()
+        seen = []
+
+        def reader(key):
+            seen.append(key["page"])
+            if key["page"] == 1:
+                entered.set()
+                release.wait(3)
+            return available(key)
+
+        host, session = self.attach(self.subtitles(reader))
+        self.addCleanup(release.set)
+        permit = self.permit(session)
+        self.start(host)
+        host.handle(qualified())
+        self.assertTrue(entered.wait(2))
+        for n in (2, 3):
+            self.start(host, n)
+            host.handle(qualified(n))
+        release.set()
+        self.assertEqual(self.translations.get(timeout=2)["page_id"], 3)
+        self.assertEqual(seen, [1, 3])
+        self.assertEqual(int.from_bytes(permit[:], "little"), 3)
+        self.overlay.viewport(viewport(session, epoch=3, State="background"))
+        self.assertEqual(permit[:], bytes(4))
+        self.overlay.viewport(viewport(session, epoch=4))
+        host.handle(qualified(3))
+        self.assertIsNone(host.page)
+        self.assertTrue(self.translations.empty())
+
+    def test_slow_lookup_loses_to_a_changed_storage_witness_before_delivery(self):
+        entered, release = Event(), Event()
+
+        def reader(key):
+            entered.set()
+            release.wait(3)
+            return available(key)
+
+        host, session = self.attach(self.subtitles(reader))
+        self.addCleanup(release.set)
+        permit = self.permit(session)
+        self.start(host)
+        host.handle(qualified())
+        self.assertTrue(entered.wait(2))
+        self.clock.return_value = 1_100_000_000
+        host.handle(dict(sample(at=1100), identity=dict(page=1, reason="storage-changed")))
+        release.set()
+        lost = self.translations.get(timeout=2)
+        self.assertEqual((lost["state"], lost["identity_status"]), ("unavailable", "storage-changed"))
+        self.assertEqual(permit[:], bytes(4))
+        self.assertEqual(len(host.page.cells), 3)
+
+    def test_no_map_renewal_expires_both_the_permit_and_the_occurrence(self):
+        host, session = self.attach(self.subtitles())
+        permit = self.permit(session)
+        self.start(host)
+        host.handle(qualified())
+        self.assertEqual(self.translations.get(timeout=2)["state"], "available")
+        self.assertTrue(self.retired.wait(2))
+        self.assertEqual(permit[:], bytes(4))
+        self.assertEqual(self.events[-1]["reason"], "expired")
+        host.handle(qualified())
+        self.assertIsNone(host.page)
+
+    def test_malformed_or_missing_identity_preserves_the_japanese_map(self):
+        reader = Mock(side_effect=available)
+        host, session = self.attach(self.subtitles(reader))
+        permit = self.permit(session)
+        for page, packet in enumerate((sample(), qualified(2, units=4), qualified(3, storageGeneration=True),
+                                       dict(sample(4), identity={"page": 3}), qualified(5, reason="caller")), 1):
+            self.start(host, page)
+            host.handle(packet)
+            self.assertEqual(self.translations.get(timeout=2)["state"], "unavailable")
+            self.assertEqual(permit[:], bytes(4))
+            self.assertEqual(host.page.text, "「字」")
+        reader.assert_not_called()
+
+    def test_revokes_permit_before_waiting_on_in_flight_translation_pipe_write(self):
+        entered, release, revoked = Event(), Event(), Event()
+
+        def blocked_emit(event):
+            if event["type"] == "translation-page":
+                entered.set()
+                release.wait(3)
+            self.emit(event)
+
+        subtitles = self.subtitles(emit=blocked_emit)
+        host, session = self.attach(subtitles)
+        permit = self.permit(session)
+        self.start(host)
+        host.handle(qualified())
+        self.assertTrue(entered.wait(2))
+        self.assertEqual(int.from_bytes(permit[:], "little"), 1)
+        retire = subtitles.worker.retire
+
+        def seen_retirement(*args):
+            revoked.set()
+            retire(*args)
+
+        with patch.object(subtitles.worker, "retire", side_effect=seen_retirement):
+            thread = Thread(target=host.handle, args=(native("rewrite-clear"),))
+            thread.start()
+            try:
+                self.assertTrue(revoked.wait(2))
+                self.assertEqual(permit[:], bytes(4))
+                self.assertFalse(self.retired.is_set())
+            finally:
+                release.set()
+                thread.join(2)
+        self.assertFalse(thread.is_alive())
+        self.assertTrue(self.retired.is_set())
+
+    def test_new_attachment_cannot_reuse_a_live_word_or_the_old_slow_result(self):
+        entered, release = Event(), Event()
+
+        def reader(key):
+            entered.set()
+            release.wait(3)
+            return available(key)
+
+        subtitles = self.subtitles(reader)
+        self.addCleanup(release.set)
+        with self.overlay.session(12, Path(rewrite.IMAGE_NAME), emit=self.emit, subtitles=subtitles) as old:
+            session = self.translations.get(timeout=2)["session_id"]
+            old_permit = self.permit(session)
+            self.overlay.viewport(viewport(session))
+            self.start(old)
+            old.handle(qualified())
+            self.assertTrue(entered.wait(2))
+        release.set()
+        self.clock.return_value = 1_000_000_000
+        host, new = self.attach(subtitles)
+        self.assertNotEqual(session, new)
+        self.start(host)
+        host.handle(qualified())
+        self.assertEqual(self.translations.get(timeout=2)["session_id"], new)
+        self.assertEqual(old_permit[:], bytes(4))
+        fresh_permit = self.permit(new)
+        self.assertEqual(int.from_bytes(fresh_permit[:], "little"), 1)
+        host.clear()
+        self.assertEqual(fresh_permit[:], bytes(4))
+
+    def test_missing_reader_or_shared_word_preserves_dictionary_and_capture(self):
+        for broken_map in (False, True):
+            with self.subTest(broken_map=broken_map):
+                self.clock.return_value = 1_000_000_000
+                subtitles = self.subtitles()
+                self.opened.side_effect = ProviderUnavailable("Install requirements-rewrite.txt")
+                if broken_map:
+                    self.enterContext(patch.object(mmap, "mmap", side_effect=OSError))
+                with self.overlay.session(12, None, emit=self.emit, subtitles=subtitles) as host:
+                    setup = self.translations.get(timeout=2)
+                    self.assertEqual(setup["state"], "unavailable")
+                    self.assertIn("presenter" if broken_map else "requirements-rewrite.txt", setup["reason"])
+                    self.overlay.viewport(viewport(setup["session_id"]))
+                    self.start(host)
+                    host.handle(qualified())
+                    if not broken_map:
+                        self.assertEqual(self.translations.get(timeout=2)["state"], "unavailable")
+                    self.assertEqual(host.page.text, "「字」")
+                    mapped = next(e for e in reversed(self.events) if e["type"] == "active-page")
+                    self.assertEqual(mapped["lookup_text"], host.page.text)
+
+    def test_subtitles_without_lookup_use_the_single_capture_and_private_transport(self):
+        written = Event()
+
+        def capture_session(frida, adapter, *, source, overlay, stop):
+            self.assertIs(adapter, rewrite)
+            self.assertEqual(source, diagnostics.positioning_source(english=True))
+            self.assertEqual(source.count("function createRewriteIdentity("), 1)
+            with overlay(12, Path(rewrite.IMAGE_NAME)) as host:
+                self.send_viewport()
+                self.start(host)
+                host.handle(qualified())
+                self.assertTrue(written.wait(2))
+                host.handle(native("rewrite-clear"))
+
+        publish = RewriteSubtitles._publish
+
+        def observe(instance, event):
+            publish(instance, event)
+            if event["type"] == "translation-page":
+                written.set()
+
+        with (patch.object(english, "open_official_english", return_value=available) as opened,
+              patch.object(RewriteSubtitles, "_publish", observe)):
+            self.transport(capture_session, english="strict")
+        opened.assert_called_once_with(Path(rewrite.IMAGE_NAME), policy="strict")
+        events = list(map(json.loads, self.protocol.getvalue().splitlines()))
+        self.assertFalse(any("lookup_text" in event for event in events))
+        self.assertEqual([event["state"] for event in events if event["type"] in ("translation-page", "active-page")],
+                         ["pending", "sampled", "available", "invalidated"])

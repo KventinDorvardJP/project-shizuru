@@ -1,23 +1,81 @@
 const assert = require("node:assert/strict");
+const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const test = require("node:test");
 const vm = require("node:vm");
 
-const source = new vm.Script(["positioning", "rewrite"].map(name =>
+const script = (...names) => new vm.Script(names.map(name =>
     fs.readFileSync(require.resolve("../shizuru/engines/siglus/rewrite/" + name + ".js"), "utf8")
 ).join("\n"));
+const source = script("positioning", "rewrite");
+const subtitles = script("identity", "positioning", "rewrite");
 const entry = 0x1b5740, call = 0x2234e6, collect = 0x1b4f20, collectCall = 0x1afe79, reset = 0x1b3cf0;
 const owner = 0x700000, renderer = 0x701000, records = 0x710000, stride = 0x3b4;
 const wait = 0x740000, scene = 0x741000, windowObject = 0x742000, settings = 0x743000;
 const hide = 0x754000, layer = 0x755000, input = 0x756000, output = 0x757000;
+const frame = 0x11000, machine = 0x13000, slots = 0x14000, pack = 0x300000;
+const slot = slots + 0x54, item = pack + 0x3b44 + 8, start = pack + 0x4044 + 0x101;
+const code = 0x9c, flags = 0x24000, length = flags + 8;
+const prefix = "68503aeeeb092be83c4964d4a2896d98cc21c06dce06af62dcf243dac0b1e706";
+
+class Checksum {
+    constructor(type) { this.hash = createHash(type); }
+    update(bytes) { this.hash.update(new Uint8Array(bytes)); }
+    getString() { return this.hash.digest("hex"); }
+    static compute(type, bytes) {
+        // Only the known retail prefix is stubbed. Hash actual synthetic scene bytes.
+        assert.equal(type, "sha256");
+        assert.equal(bytes.byteLength, 0x3b44);
+        return new Uint8Array(bytes)[0] === 0 ? prefix : "wrong";
+    }
+}
+
+function englishFixture() {
+    const f = fixture({ english: true });
+    const { address, write, memory } = f;
+    const fields = (offset, ...values) => values.forEach((v, i) => write(offset + i * 4, v));
+    address(0x6d3d38, machine);
+    address(frame + 4, 0x24931d);
+    fields(frame + 8, 1, 1);
+    fields(wait + 0x328, 1, 1);
+    const end = slots + 160 * 0x54;
+    for (const [at, offset] of [
+        [machine, pack], [machine + 4, pack + 0x234c6d2], [machine + 8, pack + 0x234c6d2],
+        [machine + 0x34, pack + 0x3b44], [machine + 0x38, pack + 0x4044],
+        [machine + 0x54, slots], [machine + 0x58, end], [machine + 0x5c, end],
+        [machine + 0x60, start + code + 14], [slot, start], [slot + 4, start],
+        [slot + 8, start + code], [slot + 0x14, start + 0x84], [slot + 0x18, start + 0x94],
+        [slot + 0x40, start + flags],
+    ]) address(at, offset);
+    fields(machine + 0x64, 1, 77);
+    fields(item, 0x101, length);
+    fields(start, 0x84, code, flags - code, 0x84, 2, 0x94, 2);
+    fields(start + 0x7c, flags, 2);
+    fields(start + 0x84, 0, 2, 2, 2);
+    fields(start + flags, 44, 77);
+    for (const op of [start + code, start + code + 14]) {
+        memory[op] = 2;
+        fields(op + 1, 20, 1);
+        memory[op + 9] = 0x31;
+        write(op + 10, 1);
+    }
+    f.finish = () => {
+        for (let i = 0; i < 3 && f.deferred.size; i++) f.pump();
+        assert.equal(f.deferred.size, 0);
+        f.sample();
+        assert.equal(f.last().type, "rewrite-map");
+        return f.last().identity;
+    };
+    return f;
+}
 
 // All game structures here are synthetic. Exercise the concatenated production
 // scripts through their hook callbacks, with address arithmetic relative to an
 // arbitrary executable base and time advanced independently of collection.
-function fixture({ corrupt, failAttach, width = 1280, size = 30, gap = 0 } = {}) {
+function fixture({ corrupt, failAttach, width = 1280, size = 30, gap = 0, english = false } = {}) {
     const base = 0x1000000;
     const memory = Buffer.alloc(0x760000);
-    const events = [], reads = [], hooks = new Map();
+    const events = [], reads = [], hooks = new Map(), deferred = new Set();
     let now = 1000, timer;
     const pointer = rva => ({
         toUInt32: () => base + rva,
@@ -31,6 +89,7 @@ function fixture({ corrupt, failAttach, width = 1280, size = 30, gap = 0 } = {})
             reads.push([rva, n]);
             return Uint8Array.from(memory.subarray(rva, rva + n)).buffer;
         },
+        readVolatile(n) { return this.readByteArray(n); },
     });
     const write = (offset, value) => memory.writeUInt32LE(value >>> 0, offset);
     const address = (offset, value) => write(offset, base + value);
@@ -65,7 +124,7 @@ function fixture({ corrupt, failAttach, width = 1280, size = 30, gap = 0 } = {})
     memory[owner + 0x1d6] = 1;
     memory[owner + 127] = 42;
     memory.copy(memory, wait + 4, owner, owner + 128);
-    source.runInNewContext({
+    (english ? subtitles : source).runInNewContext({
         Process: { mainModule: image, arch: "ia32", pointerSize: 4, findRangeByAddress: () => range },
         Interceptor: {
             attach(p, callbacks) {
@@ -78,6 +137,9 @@ function fixture({ corrupt, failAttach, width = 1280, size = 30, gap = 0 } = {})
         },
         ptr: n => pointer(n - base), Date: { now: () => now },
         setInterval(callback) { timer = callback; },
+        setImmediate(callback) { deferred.add(callback); return callback; },
+        clearImmediate(callback) { deferred.delete(callback); },
+        Checksum,
         send(event) { events.push(structuredClone(event)); },
     });
 
@@ -89,7 +151,8 @@ function fixture({ corrupt, failAttach, width = 1280, size = 30, gap = 0 } = {})
     }
     function enter(text, caller = call + 5) {
         string(input, text);
-        const invocation = { context: { ecx: pointer(renderer), edi: pointer(owner) }, returnAddress: pointer(caller) };
+        const invocation = { context: { ecx: pointer(renderer), edi: pointer(owner), ebp: pointer(frame) },
+            returnAddress: pointer(caller) };
         hooks.get(entry).onEnter.call(invocation, [pointer(input), pointer(output)]);
         return (suffix = "") => {
             string(output, suffix);
@@ -138,7 +201,12 @@ function fixture({ corrupt, failAttach, width = 1280, size = 30, gap = 0 } = {})
         hooks.get(collect).onEnter.call({ context: { ecx: pointer(r), esi: pointer(o) }, returnAddress: pointer(caller) });
     }
     return {
-        events, hooks, memory, reads, write, address, float, enter, place, reveal, submit, sample,
+        events, hooks, memory, reads, write, address, float, enter, place, reveal, submit, sample, deferred,
+        pump() {
+            const [callback] = deferred;
+            deferred.delete(callback);
+            callback();
+        },
         tick(elapsed) { now += elapsed; timer(); },
         reset(r = renderer) { hooks.get(reset).onEnter.call({ context: { ecx: pointer(r) } }); },
         maps: () => events.filter(e => e.type === "rewrite-map"),
@@ -354,5 +422,141 @@ test("mismatched mapped code or failed optional installation preserves capture a
         assert.deepEqual(f.events, [{ type: "ready" }, { type: "rewrite-unavailable", game: "rewrite" }]);
         f.submit();
         assert.deepEqual(f.last(), { type: "dialogue", game: "rewrite", page: 1, text: "文字" });
+    }
+});
+
+test("English snapshots the executing instruction and defers bounded hashing until full consumption", () => {
+    const f = englishFixture();
+    const leave = f.enter("文字");
+    assert.equal(f.deferred.size, 0);
+    f.place("文字");
+    leave();
+    f.reveal(2);
+    assert.equal(f.deferred.size, 1);
+    f.address(machine + 0x60, start + code + 46); // IP is already past the original CD_TEXT.
+    f.write(machine + 0x68, 78);
+    f.sample();
+    assert.deepEqual(f.last().identity, { page: 1, reason: "pending" });
+    const sceneReads = () => f.reads.filter(([at, size]) => at >= pack && at < start + length && size > 0x84);
+    assert.deepEqual(sceneReads(), []);
+    const result = f.finish();
+    const sha = createHash("sha256").update(f.memory.subarray(start, start + length)).digest("hex");
+    assert.deepEqual(result, { page: 1, scene: 1, pc: 9, stringId: 1, readFlag: 1, line: 77, stringOffset: 2,
+        units: 2, sceneBytes: length, sceneSha256: sha, prefixSha256: prefix, storageGeneration: 1 });
+    assert.equal(f.last().identity_timing.hash_ms, 80);
+    f.sample();
+    assert.deepEqual(f.last().identity, result);
+    assert.deepEqual(sceneReads(), [[pack, 0x3b44], [start, 0x10000],
+        [start + 0x10000, 0x10000], [start + 0x20000, length - 0x20000]]);
+});
+
+test("new executions rehash reused storage and preserve independent PCs for the same literal", () => {
+    const f = englishFixture();
+    f.submit();
+    const first = f.finish();
+    f.address(machine + 0x60, start + code + 28);
+    f.submit();
+    assert.deepEqual(f.finish(), { ...first, page: 2, pc: 23 });
+    f.write(start + 0x8000, 1);
+    f.submit();
+    const changed = f.finish();
+    assert.notEqual(changed.sceneSha256, first.sceneSha256);
+    assert.equal(changed.storageGeneration, 2);
+    const moved = slots + 0x8000;
+    f.memory.copy(f.memory, moved, slots, slots + 160 * 0x54);
+    f.address(machine + 0x54, moved);
+    f.address(machine + 0x58, moved + 160 * 0x54);
+    f.address(machine + 0x5c, moved + 160 * 0x54);
+    f.submit();
+    assert.deepEqual(f.finish(), { ...changed, page: 4, storageGeneration: 3 });
+});
+
+test("a reset, partial consumption or rapid replacement cannot finish obsolete native work", () => {
+    const f = englishFixture();
+    const leave = f.enter("文字");
+    f.place("文");
+    leave("字");
+    assert.equal(f.deferred.size, 0);
+    f.submit();
+    f.pump();
+    const [obsolete] = f.deferred;
+    f.reset();
+    assert.equal(f.deferred.size, 0);
+    for (let i = 0; i < 20; i++) f.submit();
+    assert.equal(f.deferred.size, 1);
+    obsolete();
+    assert.equal(f.finish().page, 22);
+    assert.equal(f.maps().length, 1);
+});
+
+test("storage changes while hashing or during renewal withdraw only English for the occurrence", () => {
+    for (const at of [machine, machine + 0x54, item, slot, start + 0x7c, start + code,
+        start + 0x8c, start + 0x98, start + flags + 4]) {
+        for (const inFlight of [false, true]) {
+            const f = englishFixture();
+            f.submit();
+            if (inFlight) f.pump();
+            else assert.equal(f.finish().storageGeneration, 1);
+            f.memory[at] ^= 1;
+            const reason = inFlight ? "storage-changed-during-hash" : "storage-changed-at-collection";
+            assert.deepEqual(f.finish(), { page: 1, reason });
+            f.memory[at] ^= 1;
+            f.sample();
+            assert.equal(f.last().identity.reason, reason);
+            assert.equal(f.last().cells.length, 2);
+        }
+    }
+});
+
+test("deferred work checks storage during a temporary task switch and leaves wait evidence to collection", () => {
+    const f = englishFixture();
+    f.submit();
+    for (const at of [wait, machine + 0x64, wait + 0x328, wait + 0x32c]) f.write(at, 5);
+    for (let i = 0; i < 3; i++) f.pump();
+    assert.equal(f.maps().length, 0);
+    for (const at of [machine + 0x64, wait + 0x328, wait + 0x32c]) f.write(at, 1);
+    f.write(wait, 26);
+    assert.equal(f.finish().storageGeneration, 1);
+
+    f.submit();
+    f.write(machine + 0x64, 5);
+    f.write(machine + 0x54, 0);
+    f.pump();
+    f.write(machine + 0x64, 1);
+    assert.deepEqual(f.finish(), { page: 2, reason: "storage-changed-before-hash" });
+});
+
+test("a conflicting dispatcher at the matched collector always withdraws the English evidence", () => {
+    for (const at of [machine + 0x64, wait + 0x328, wait + 0x32c]) {
+        const f = englishFixture();
+        f.submit();
+        f.write(at, 5);
+        const reason = at === machine + 0x64 ? "active-scene-changed" : "staged-identity-changed";
+        assert.deepEqual(f.finish(), { page: 1, reason });
+        f.write(at, 1);
+        f.sample();
+        assert.equal(f.last().identity.reason, reason);
+        assert.equal(f.last().cells.length, 2);
+    }
+});
+
+test("unsupported wrapper, VM, package, instruction or span never suppress the Japanese map", () => {
+    for (const [at, value, reason] of [
+        [frame + 4, 0x1288f7, "caller"], [frame + 12, 0, "caller"], [wait + 0x328, 0, "scene"],
+        [machine + 4, 0, "package"], [machine + 0x34, 1, "package"], [pack, 1, "prefix"],
+        [item + 4, 0xffffffff, "extent"], [slot + 8, 0, "header"], [start + 0x80, 0xffffffff, "header"],
+        [machine + 0x60, 0, "instruction"], [start + code + 1, 10, "instruction"],
+        [start + code + 9, 0x32, "instruction"], [start + code + 5, 2, "string"],
+        [frame + 8, 0, "flag"], [wait + 0x32c, 0, "flag"], [machine + 0x68, 44, "flag"],
+        [start + 0x90, 1, "span"], [start + 0x90, 3, "span"], [0x6d3d38, 0xffffffff, "unreadable-at-entry"],
+    ]) {
+        const f = englishFixture();
+        f.write(at, value);
+        f.submit();
+        assert.deepEqual(f.finish(), { page: 1, reason });
+        assert.equal(f.last().cells.length, 2);
+        assert.deepEqual(f.events.find(e => e.type === "dialogue"), {
+            type: "dialogue", page: 1, game: "rewrite", text: "文字",
+        });
     }
 });

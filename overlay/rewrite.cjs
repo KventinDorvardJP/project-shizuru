@@ -130,13 +130,15 @@ class RewriteState extends OverlayState {
     if (!map) selection = null;
     const cells = map && (options.indices || options.boundaries) ? map.cells : [];
     const subtitle = map && official?.state === 'available' ? {
-      text: official.text, position: 'top', rewriteLabel: `p${map.page_id} · ${englishLabels.get(official.method)}`,
+      text: official.text, position: 'top', rewrite: true,
+      uncertain: official.method === 'record-only' || official.method === 'anchored-structure',
     } : null;
     const subtitleKey = subtitle && JSON.stringify([map.key, official.source.storage_generation, official.method]);
     // Never repaint a popup just because the English result changed.
-    const unavailable = options.status && !selection && official?.state === 'unavailable';
+    const english = options.status && !selection && official
+      ? 'English ' + (subtitle ? englishLabels.get(official.method) : 'unavailable') : null;
     const overlayKey = selection || cells.length || options.status
-      ? JSON.stringify([this.revision, view.epoch, page?.page_id, page?.state, selection?.id, unavailable]) : null;
+      ? JSON.stringify([this.revision, view.epoch, page?.page_id, page?.state, selection?.id, english]) : null;
     if (!subtitle && !overlayKey) return null;
     return {
       overlayKey, subtitleKey, subtitle, epoch: view.epoch, width: view.Width, height: view.Height,
@@ -146,7 +148,7 @@ class RewriteState extends OverlayState {
         'Rewrite+   Session ' + session.session_id + '   Page ' + (page?.page_id ?? '—'),
         'Native ' + (page?.state ?? 'waiting for dialogue') + '   Cells ' + (map?.cells.length ?? 0) +
           '   Yomitan ' + (options.lookup ? 'enabled' : 'unavailable'),
-        ...(unavailable ? ['English unavailable'] : []),
+        ...(english ? [english] : []),
         ...(page?.reason ? [page.reason] : []),
       ] : null,
     };

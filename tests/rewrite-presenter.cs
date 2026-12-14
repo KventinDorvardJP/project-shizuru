@@ -76,7 +76,7 @@ internal static class Fixture
         Check(subtitles.Presentations == 0, "revoked while copying pixels");
         subtitles.BeforeShow = null;
         permit.Write(0, 1u);
-        Subtitle(1, 1);
+        Program.ReadCommands(new MemoryStream(delayed.ToArray(), 0, 36 + pixels.Length), window, tracker);
         Check(subtitles.Shown && !Timer.Running(10), "subtitle without input");
         Paint(1, -1, 0);
         Check(window.Shown && !Timer.Running(10), "diagnostic without input");

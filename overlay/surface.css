@@ -20,20 +20,30 @@ canvas { display: block; }
 }
 #official-subtitle[data-position="bottom"] { top: auto; bottom: 5.5%; }
 #official-subtitle[data-position="bottom"][data-status] { bottom: max(5.5%, 100px); }
-#official-subtitle[data-rewrite-label] { max-width: min(76vw, 78ch); }
+#official-subtitle[data-rewrite] { max-width: min(76vw, 78ch); }
 /* The top-left Rewrite+ diagnostic has up to three lines, ending at y=62. */
-#official-subtitle[data-rewrite-label][data-status] { top: max(5.5%, 72px); }
-#official-subtitle[data-rewrite-label]::before {
-  content: attr(data-rewrite-label);
+#official-subtitle[data-rewrite][data-status] { top: max(5.5%, 72px); }
+#official-subtitle[data-rewrite][data-uncertain] { padding-inline: 1.1em; }
+#official-subtitle[data-rewrite][data-uncertain]::before {
+  content: '?';
+  position: absolute;
+  top: .65em;
+  right: .5em;
+  font-size: .7em;
+  font-weight: 700;
+  color: #ffcd72;
+}
+#official-subtitle[data-rewrite][data-clipped]::after {
+  content: 'TEXT CLIPPED';
   display: block;
-  margin-bottom: .35em;
+  margin-top: .35em;
   font-size: .7em;
   font-weight: 700;
   color: #ffdc91;
   letter-spacing: .04em;
 }
-#official-subtitle[data-rewrite-label] span { display: block; max-height: 10lh; overflow: hidden; }
-#official-subtitle[data-rewrite-label] span[data-compact] { font-size: .85em; }
+#official-subtitle[data-rewrite] span { display: block; max-height: 10lh; overflow: hidden; }
+#official-subtitle[data-rewrite] span[data-compact] { font-size: .85em; }
 #lookup-line {
   position: absolute;
   color: transparent;

@@ -1,7 +1,8 @@
 # Keep argument parsing literal so PowerShell cannot abbreviate the switches.
-if ($args.Count -lt 1 -or $args.Count -gt 2 -or $args[0] -isnot [string] -or $args[0] -notin '-sen3', '-rewrite' -or
-    ($args.Count -eq 2 -and ($args[1] -isnot [string] -or $args[1] -ne '-debug'))) {
-    Write-Error 'Usage: shizuru -sen3 [-debug] or shizuru -rewrite [-debug].' -ErrorAction Continue
+if ($args.Count -lt 1 -or $args.Count -gt 3 -or $args[0] -isnot [string] -or $args[0] -notin '-sen3', '-rewrite' -or
+    ($args.Count -ge 2 -and ($args[1] -isnot [string] -or $args[1] -notin '-debug', '-nosubs')) -or
+    ($args.Count -eq 3 -and ($args[2] -isnot [string] -or $args[2] -notin '-debug', '-nosubs' -or $args[2] -eq $args[1]))) {
+    Write-Error 'Usage: shizuru -sen3 [-debug] [-nosubs] or shizuru -rewrite [-debug] [-nosubs].' -ErrorAction Continue
     exit 2
 }
 
@@ -9,7 +10,8 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
 $isRewrite = $args[0] -eq '-rewrite'
-$mode = if ($args.Count -eq 2) { '--indices' } else { '--gameplay' }
+$mode = if ('-debug' -in $args) { '--indices' } else { '--gameplay' }
+$subtitles = '-nosubs' -notin $args
 $exitCode = 1
 
 try {
@@ -37,9 +39,17 @@ try {
             'Electron binary' = Join-Path $electronDist 'electron.exe'
             'Native presenter' = 'overlay/native/bin/Release/net10.0-windows/Presenter.exe'
         }
+        $subtitleArgs = @()
+        if ($subtitles) {
+            if ($isRewrite) {
+                $subtitleArgs = '--official-english', '--rewrite-policy', 'record-candidate'
+            } else {
+                $index = '.local/i42/reading.json.gz'
+                $requiredFiles.Insert(0, 'Custom official English index', $index)
+                $subtitleArgs = '--official-english', '--official-index', $index
+            }
+        }
         if (-not $isRewrite) {
-            $index = '.local/i42/reading.json.gz'
-            $requiredFiles.Insert(0, 'Custom official English index', $index)
             $requiredFiles['Windows OCR helper'] = '.local/cs3-ocr.exe'
             $requiredFiles['Hybrid OCR Python'] = $env:SHIZURU_OCR_PYTHON ?? '.local/ocr-env/Scripts/python.exe'
             $requiredFiles['Hybrid OCR detector'] = '.local/ch_PP-OCRv5_det_mobile.onnx'
@@ -54,7 +64,7 @@ try {
         }
 
         if ($isRewrite) {
-            & $npm.Source --prefix overlay start -- --game rewrite --full-client --yomitan $mode --log
+            & $npm.Source --prefix overlay start -- --game rewrite --full-client --yomitan $mode @subtitleArgs --log
             $exitCode = $LASTEXITCODE
         } else {
             $previousFiles = $env:SHIZURU_SPECIMEN_FILES
@@ -64,7 +74,7 @@ try {
                 $env:SHIZURU_SPECIMEN_FILES = '512'
                 $env:SHIZURU_SPECIMEN_MIB = '4096'
                 $env:SHIZURU_SPECIMEN_CONTROLS = '16'
-                & $npm.Source --prefix overlay start -- --full-client $mode --yomitan --mouse-lookup --hybrid-ocr --official-english --official-index $index --specimens --log
+                & $npm.Source --prefix overlay start -- --full-client $mode --yomitan --mouse-lookup --hybrid-ocr @subtitleArgs --specimens --log
                 $exitCode = $LASTEXITCODE
             } finally {
                 $env:SHIZURU_SPECIMEN_FILES = $previousFiles

@@ -32,11 +32,13 @@ function createRewriteIdentity(image) {
         const frame = read(context.ebp.toUInt32(), 16);
         if (u32(frame, 4) !== base + 0x24931d || u32(frame, 12) !== 1) return { reason: "caller" };
         const roots = watch(base + 0x6d3d34, 8);
-        const state = watch(u32(roots, 0) + 0x328, 8);
+        const staged = u32(roots, 0) + 0x328;
+        const state = read(staged, 8);
         const machine = u32(roots, 4);
         const vm = read(machine, 0x6c);
-        // The IP and current line can legitimately advance to the wait.
-        for (const [offset, size] of [[0, 12], [0x34, 8], [0x54, 12], [0x64, 4]]) {
+        // Watch storage independently of the active dispatcher task. The IP
+        // and line can advance to the wait. Check its scene/flag at collection.
+        for (const [offset, size] of [[0, 12], [0x34, 8], [0x54, 12]]) {
             guards.push([machine + offset, new Uint8Array(vm.buffer, offset, size)]);
         }
         const scene = u32(vm, 0x64), line = u32(vm, 0x68);
@@ -78,11 +80,12 @@ function createRewriteIdentity(image) {
         const stringOffset = u32(span, 0), units = u32(span, 4);
         if (!units || units > 128 || text + 2 * (stringOffset + units) > code) return { reason: "span" };
         watch(start + text + 2 * stringOffset, 2 * units);
-        return { guards, pack, start, storage: [machine, pack, end, u32(vm, 8), first, u32(vm, 0x5c), scene, start],
+        return { guards, pack, start, machine, staged,
+            storage: [machine, pack, end, u32(vm, 8), first, u32(vm, 0x5c), scene, start],
             key: { page, scene, pc, stringId, readFlag, line, stringOffset, units, sceneBytes } };
     }
 
-    function unchanged(q) {
+    function sameStorage(q) {
         return q.guards.every(([at, expected]) => {
             const bytes = new Uint8Array(read(at, expected.length).buffer);
             return expected.every((byte, index) => bytes[index] === byte);
@@ -106,7 +109,7 @@ function createRewriteIdentity(image) {
             current = capture(context, page);
             current.timing = { entry_ms: Date.now() - before };
         } catch (_) {
-            reject("unreadable");
+            reject("unreadable-at-entry");
         }
     }
 
@@ -123,7 +126,7 @@ function createRewriteIdentity(image) {
             wake = null;
             try {
                 if (!hash) {
-                    if (!unchanged(q)) return reject("storage-changed");
+                    if (!sameStorage(q)) return reject("storage-changed-before-hash");
                     if (Checksum.compute("sha256", read(q.pack, directory).buffer) !== prefix) return reject("prefix");
                     hash = new Checksum("sha256");
                 }
@@ -134,7 +137,7 @@ function createRewriteIdentity(image) {
                     wake = setImmediate(qualify);
                     return;
                 }
-                if (!unchanged(q)) return reject("storage-changed");
+                if (!sameStorage(q)) return reject("storage-changed-during-hash");
                 const sceneSha256 = hash.getString();
                 q.storage.push(sceneSha256);
                 if (!storage || !q.storage.every((value, i) => value === storage[i])) {
@@ -144,7 +147,7 @@ function createRewriteIdentity(image) {
                 q.result = { ...q.key, sceneSha256, prefixSha256: prefix, storageGeneration: generation };
                 q.timing.hash_ms = Date.now() - before;
             } catch (_) {
-                reject("unreadable");
+                reject("unreadable-during-hash");
             }
         }
         wake = setImmediate(qualify);
@@ -152,10 +155,22 @@ function createRewriteIdentity(image) {
 
     function sample(event) {
         const before = Date.now();
+        const q = current;
         try {
-            if (current?.key && !unchanged(current)) reject("storage-changed");
+            // Only this collector has verified the matching state-26 wait
+            // and owner. A task running between collections cannot prove it.
+            if (q?.key) {
+                if (!sameStorage(q)) reject("storage-changed-at-collection");
+                else if (u32(read(q.machine + 0x64, 4), 0) !== q.key.scene) reject("active-scene-changed");
+                else {
+                    const state = read(q.staged, 8);
+                    if (u32(state, 0) !== q.key.scene || u32(state, 4) !== q.key.readFlag) {
+                        reject("staged-identity-changed");
+                    }
+                }
+            }
         } catch (_) {
-            reject("unreadable");
+            reject("unreadable-at-collection");
         }
         event.identity = current?.result ?? { page: event.page, reason: current?.reason ?? "pending" };
         if (current?.result && current.timing) {

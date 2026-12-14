@@ -106,20 +106,41 @@ exit /b 0
                     Remove-Item -LiteralPath (Join-Path $repo $relativePath)
                 }
                 $requiredFiles = $commonFiles
-                $gameplay = '--prefix overlay start -- --game rewrite --full-client --yomitan --gameplay --log'
+                $command = '--prefix overlay start -- --game rewrite --full-client --yomitan --gameplay'
+                $subtitles = '--official-english --rewrite-policy record-candidate'
+                $tail = '--log'
                 $limits = '[9][][0]'
             } else {
                 $requiredFiles = $commonFiles + $cs3Files
-                $gameplay = '--prefix overlay start -- --full-client --gameplay --yomitan --mouse-lookup --hybrid-ocr --official-english --official-index .local/i42/reading.json.gz --specimens --log'
+                $command = '--prefix overlay start -- --full-client --gameplay --yomitan --mouse-lookup --hybrid-ocr'
+                $subtitles = '--official-english --official-index .local/i42/reading.json.gz'
+                $tail = '--specimens --log'
                 $limits = '[512][4096][16]'
             }
+            $gameplay = "$command $subtitles $tail"
+            $gameplayWithoutSubtitles = "$command $tail"
+            $debugWithoutSubtitles = $gameplayWithoutSubtitles.Replace('--gameplay', '--indices')
             Assert-Launch @($game) 0 $gameplay $limits
             Assert-Launch @($game, '-debug') 37 ($gameplay.Replace('--gameplay', '--indices')) $limits
+
+            if ($game -eq '-sen3') {
+                $index = Join-Path $repo $cs3Files['Custom official English index']
+                Remove-Item -LiteralPath $index
+            }
+            Assert-Launch @($game, '-nosubs') 0 $gameplayWithoutSubtitles $limits
+            Assert-Launch @($game, '-debug', '-nosubs') 37 $debugWithoutSubtitles $limits
+            Assert-Launch @($game, '-nosubs', '-debug') 37 $debugWithoutSubtitles $limits
+            if ($game -eq '-sen3') {
+                New-Item -ItemType File -Path $index | Out-Null
+            }
 
             foreach ($name in $requiredFiles.Keys) {
                 $path = Join-Path $repo $requiredFiles[$name]
                 Remove-Item -LiteralPath $path
                 Assert-LaunchFailure @($game) 1 "$name missing at"
+                if ($name -ne 'Custom official English index') {
+                    Assert-LaunchFailure @($game, '-nosubs') 1 "$name missing at"
+                }
                 New-Item -ItemType File -Path $path | Out-Null
             }
 
@@ -133,11 +154,15 @@ exit /b 0
             New-Item -ItemType File -Path $defaultElectron | Out-Null
         }
 
-        foreach ($invalid in @(@(), @('-debug'), @('-sen4'), @('-sen'), @('-rew'), @('-sen3', '-deb'),
+        foreach ($invalid in @(@(), @('-debug'), @('-nosubs'), @('-sen4'), @('-sen'), @('-rew'), @('-sen3', '-deb'),
             @('-rewrite', '-deb'), @('-sen3', '-sen3'), @('-rewrite', '-rewrite'), @('-sen3', '-rewrite'), @('-rewrite', '-sen3'),
             @('-sen3', '-debug', 'extra'), @('-rewrite', '-debug', 'extra'), @('-debug', '-sen3'), @('-debug', '-rewrite'),
-            @('-sen3:true'), @('-rewrite:true'), @($true), (,@()), @('-sen3', $true), @('-rewrite', $true))) {
-            Assert-LaunchFailure -Switches $invalid -ExpectedExitCode 2 -ExpectedError 'Usage: shizuru -sen3 [-debug] or shizuru -rewrite [-debug].'
+            @('-sen3:true'), @('-rewrite:true'), @($true), (,@()), @('-sen3', $true), @('-rewrite', $true),
+            @('-nosubs', '-sen3'), @('-nosubs', '-rewrite'), @('-sen3', '-nosub'), @('-rewrite', '-nosub'),
+            @('-sen3', '-nosubs', '-NoSubs'), @('-rewrite', '-nosubs', '-nosubs'), @('-sen3', '-debug', '-debug'),
+            @('-rewrite', '-debug', '-debug'), @('-sen3', '-nosubs', '-rewrite'), @('-rewrite', '-nosubs', $true),
+            @('-sen3', '-nosubs:true'), @('-rewrite', '-nosubs', '-debug', 'extra'))) {
+            Assert-LaunchFailure -Switches $invalid -ExpectedExitCode 2 -ExpectedError 'Usage: shizuru -sen3 [-debug] [-nosubs] or shizuru -rewrite [-debug] [-nosubs].'
         }
 
         Remove-Item -LiteralPath $fakeNpm
