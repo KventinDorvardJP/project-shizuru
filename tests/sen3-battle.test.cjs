@@ -13,7 +13,7 @@ const guards = new Map([
 const battle = 0x20000, panel = 0x24000, actor = 0x28000, row = actor + 0x18, box = 0x30000, key = 0x31000;
 const { parser, scratch, stack, frame } = frames(0x6b0);
 
-function fixture(options) {
+function fixture({ mode = 2, ...options } = {}) {
     const f = descriptionFixture({ observer, guards, parser, scratch, stack, frame,
         x: 100, y: 728, height: 36, pitch: 40 }, options);
     const { write, word, int, float, memory, fire } = f;
@@ -26,7 +26,7 @@ function fixture(options) {
     ]) write(a, v);
     memory[field + 0x5a774] = memory[panel + 0x13e2] = 1;
     int(actor + 0x360, 1);
-    int(panel + 0x870, 2);
+    int(panel + 0x870, mode);
     memory[panel + 0xb0] = 9;
     memory[panel + 0x13d1] = 127;
     memory.write("test-key", key);
@@ -95,7 +95,39 @@ test("the battle panel binds exact Japanese and key once, measuring only each un
     assert.equal(f.timers.size, 0);
 });
 
-test("no binding outside the verified pass, ordinary player selection and opaque full panel", () => {
+test("an action reveal binds the full panel, with a fresh lifetime on each change of mode", () => {
+    const f = fixture({ mode: 3 });
+    f.install();
+    for (const mode of [3, 3, 2, 3]) {
+        f.int(panel + 0x870, mode);
+        f.enter(); f.before(); f.rows(); f.after(); f.finish();
+    }
+    f.fire(0x2008c0, { rcx: panel });
+    assert.deepEqual(f.events.map(e => [e.occurrenceId, e.reason ?? e.state]), [
+        [1, "pending"], [1, "sampled"], [1, "replaced"],
+        [2, "pending"], [2, "sampled"], [2, "replaced"],
+        [3, "pending"], [3, "sampled"], [3, "panel-close"],
+    ]);
+    assert.deepEqual(f.events[0].identity, { key: "test-key" });
+    assert.equal(f.events[0].text, text);
+    assert.deepEqual(f.events[1].runs.map(r => [r.x, r.y, r.height]), [[100, 728, 36], [100, 768, 36]]);
+});
+
+test("mode changes during measurement and the action placeholder retire pending rows", () => {
+    const f = fixture({ mode: 3 });
+    f.install(); f.enter(); f.before(); f.rows();
+    f.int(panel + 0x870, 2);
+    f.after(); f.finish();
+    f.int(panel + 0x870, 3);
+    f.enter(); f.before(); f.rows();
+    f.fire(0x20253f, { rdi: panel });
+    f.after(); f.finish();
+    assert.deepEqual(f.events.map(e => e.reason ?? e.state), ["pending", "binding-lost", "pending", "placeholder"]);
+    assert.equal(f.timers.size, 0);
+    assert.equal(f.callbacks.size, guards.size);
+});
+
+test("both modes require a verified pass, direct selection and opaque full panel", () => {
     const outside = fixture();
     outside.install();
     outside.before();
@@ -111,17 +143,19 @@ test("no binding outside the verified pass, ordinary player selection and opaque
         ...[field + 0x5a774, panel + 0xb0, panel + 0x13e2, panel + 0x13d1, panel + 0x13b0, key]
             .map(address => f => { f.memory[address] = 0; }),
         f => { f.memory[panel + 0x13b0] ^= 1; }, f => { f.memory[panel + 0x1688] = 1; },
-        f => { f.int(panel + 0x870, 1); }, f => { f.int(panel + 0x870, 3); },
+        f => { f.int(panel + 0x870, 1); }, f => { f.int(panel + 0x870, 4); },
         f => { f.int(actor + 0x360, 0x4001); }, f => { f.int(actor + 0x360, 0x200001); },
         f => { f.float(panel + 0x13e4, 0.05); }, f => { f.float(panel + 0x5c, 0.5); },
         f => { f.float(rbp + 0x94, NaN); }, f => { f.int(rsp + 0x20, 0); },
         ...[0x30, 0x38, 0x40, 0x48, 0x50, 0x58, 0xb8, 0xc0].map(n => f => { f.float(rsp + n, 2); }),
     ]) {
-        const f = fixture();
-        f.install(); f.enter(); f.before(); f.after(); f.finish();
-        const regs = change(f);
-        f.enter(); f.before(regs); f.before(regs);
-        assert.deepEqual(f.events.map(e => e.reason ?? e.state), ["pending", "binding-lost"], String(change));
+        for (const mode of [2, 3]) {
+            const f = fixture({ mode });
+            f.install(); f.enter(); f.before(); f.after(); f.finish();
+            const regs = change(f);
+            f.enter(); f.before(regs); f.before(regs);
+            assert.deepEqual(f.events.map(e => e.reason ?? e.state), ["pending", "binding-lost"], String(change));
+        }
     }
 });
 

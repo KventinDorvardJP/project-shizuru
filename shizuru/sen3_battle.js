@@ -22,12 +22,15 @@ function installBattle(image, captureTime) {
             field.add(0x5a774).readU8() !== 1) return null;
         const battle = field.add(0x5a778).readPointer();
         if (!battle.readPointer().equals(at(0x7f07f0)) || !battle.add(0x2d80).readPointer().equals(panel) ||
-            !panel.readPointer().equals(at(0x7f8218)) || (panel.add(0xb0).readU8() & 5) !== 1 ||
-            panel.add(0x870).readU32() !== 2 || panel.add(0x13e2).readU8() !== 1 ||
+            !panel.readPointer().equals(at(0x7f8218)) || (panel.add(0xb0).readU8() & 5) !== 1) return null;
+        // 204849 stores 2 for a manual open and 3 for an action. Both
+        // dispatch to the full panel at 201eb0 and close through 2008c0.
+        const mode = panel.add(0x870).readU32();
+        if ((mode !== 2 && mode !== 3) || panel.add(0x13e2).readU8() !== 1 ||
             !(panel.add(0x13e4).readFloat() <= 0) || panel.add(0x1688).readU8() & 1 ||
             panel.add(0x5c).readFloat() !== 1) return null;
 
-        // Only the player's direct selection. The two alias paths at 201f08
+        // Only the panel's direct selection. The two alias paths at 201f08
         // and 156420 can substitute a different actor or embedded record.
         if (!panel.add(0x868).readPointer().equals(actor) || !actor.readPointer().equals(at(0x7ebb58)) ||
             !actor.add(8).readPointer().equals(battle) || (actor.add(0x360).readU32() & 0x204001) !== 1 ||
@@ -59,7 +62,7 @@ function installBattle(image, captureTime) {
         const y = Math.fround(rbp.add(0x94).readFloat() + 0.75 * box.add(0x2b4).readS16());
         if (!(x >= 0 && x < 1920 && y >= 0 && y + 36 <= 1080)) return null;
         return { app, field, battle, panel, actor, row, box, cursor, name, origin: { x, y },
-            variant: learned ? "learned" : copied ? "bonus" : "bonus-only",
+            variant: mode + (learned ? "-learned" : copied ? "-bonus" : "-bonus-only"),
             identity: copied ? { key: name } : null };
     }
 
