@@ -32,7 +32,8 @@ const state = new State({
   testTarget: values['test-target'],
   status: !values.gameplay && !values['no-status'],
   ...(values.yomitan ? { lookup: true } : {}),
-  ...(values['official-english'] ? { subtitlePosition: values['subtitle-position'] ?? 'auto' } : {}),
+  ...(values['rewrite-policy'] ? { subtitlePosition: 'top', rewritePolicy: values['rewrite-policy'] }
+    : values['official-english'] ? { subtitlePosition: values['subtitle-position'] ?? 'auto' } : {}),
 });
 const autoSubtitles = state.options.subtitlePosition === 'auto';
 const lookup = rewrite ? new RewriteLookup() : new LookupState();
@@ -208,6 +209,7 @@ function updateSubtitle(next) {
     return;
   }
   renderLayer(subtitleLayer, next && { subtitle: next.subtitle, subtitleKey: next.subtitleKey,
+    ...(rewrite && next.subtitle ? { lookupGate: lookup.gate, sessionId: state.map.session_id, pageId: state.map.page_id } : {}),
     subtitleStatus: Boolean(next.status), width: next.width, height: next.height, epoch: next.epoch }, key);
 }
 
@@ -279,7 +281,8 @@ function suppressFrame(layer, reason) {
   layer.surface.webContents.stopPainting();
   conceal(layer);
   if (rewrite && state.map) {
-    state.retire(reason);
+    if (layer === subtitleLayer) state.official = { state: 'unavailable', reason };
+    else state.retire(reason);
     update();
   } else if (layer === overlayLayer && lookup.page) {
     lookupBlocked = lookup.page.key;
@@ -291,6 +294,8 @@ function paint(layer, image) {
   const { scene } = layer;
   if (stopping || !scene || (!layer.waiting && !scene.selection) || image.isEmpty()) return;
   if (mapExpired()) return;
+  const rewriteSubtitle = rewrite && layer === subtitleLayer;
+  if (rewriteSubtitle && (!state.map || scene.lookupGate !== lookup.gate)) return;
   if (writingFrame) {
     layer.missed = true;
     return;
@@ -324,9 +329,16 @@ function paint(layer, image) {
   clearTimeout(layer.timeout);
   if (!scene.selection) layer.surface.webContents.stopPainting();
   const guardedLookup = scene.selection && scene.lookupHold !== undefined;
-  const kind = scene.mapped ? 10 : layer === subtitleLayer ? 8 : guardedLookup ? 9 : scene.selection ? 4 : 2;
-  command(kind, scene.mapped || scene.selection ? scene.lookupGate : epoch, width, height);
-  if (scene.mapped) {
+  const kind = rewriteSubtitle ? 12 : scene.mapped ? 10 : layer === subtitleLayer ? 8 : guardedLookup ? 9 : scene.selection ? 4 : 2;
+  command(kind, rewriteSubtitle || scene.mapped || scene.selection ? scene.lookupGate : epoch, width, height);
+  if (rewriteSubtitle) {
+    // A clear can be queued behind this bitmap. The presenter also checks
+    // the host's independent page permit after the last byte arrives.
+    const guard = Buffer.alloc(20);
+    guard.writeUInt32LE(scene.pageId);
+    guard.write(scene.sessionId, 4, 16, 'hex');
+    tracker.stdin.write(guard);
+  } else if (scene.mapped) {
     const guard = Buffer.alloc(24);
     guard.writeInt32LE(scene.selection ? scene.lookupHold : -1);
     guard.writeInt32LE(scene.selection?.id ?? 0, 4);
@@ -592,6 +604,10 @@ async function start() {
       fail(new Error('Rebuild the native presenter for Rewrite+ lookup.'));
       return;
     }
+    if (state.options.rewritePolicy && state.view === snapshot && snapshot.rewriteSubtitles !== true) {
+      overlayMessage('Rewrite+ English unavailable. Rebuild the native presenter with npm --prefix overlay run build:native.');
+      state.options.rewritePolicy = state.options.subtitlePosition = undefined;
+    }
     if (state.options.subtitlePosition && state.view === snapshot && snapshot.subtitleLayer !== true) {
       fail(new Error('Rebuild the native presenter for official English presentation.'));
       return;
@@ -622,7 +638,9 @@ async function start() {
   if (log) parameters.push('--overlay-log');
   if (runtime) parameters.push('--overlay-lookup');
   if (mouseId) parameters.push('--overlay-mouse-lookup', mouseId);
-  if (state.options.subtitlePosition) {
+  if (state.options.rewritePolicy) {
+    parameters.push('--overlay-rewrite-english', state.options.rewritePolicy);
+  } else if (state.options.subtitlePosition) {
     parameters.push('--overlay-official-index',
       resolve(root, values['official-index'] ?? '.local/cs3-localization.json.gz'));
   }
@@ -678,6 +696,9 @@ async function start() {
           : `${label} unavailable (${event.reason}).`, event.state === 'ready');
       } else {
         state.backend(event);
+        if (rewrite && state.official === event && event.state === 'unavailable') {
+          overlayMessage(`Rewrite+ ${readingLabel()} English unavailable (${event.reason}).`);
+        }
         if (type === 'translation-page' && autoSubtitles) sendViewport(state.view);
         update();
       }

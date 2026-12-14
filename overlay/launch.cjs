@@ -8,7 +8,8 @@ function launch() {
   const values = parseOptions(process.argv.slice(2));
   if (values.help) {
     console.log('npm --prefix overlay start -- --full-client [--indices] [--no-status] [--no-boundaries] [--log | --log=failed]');
-    console.log('For Rewrite+ use --game rewrite --full-client --yomitan with --indices or --gameplay.');
+    console.log('For Rewrite+ use --game rewrite --full-client with --indices or --gameplay and --yomitan, --official-english or both.');
+    console.log('Rewrite+ shows English at top center. --rewrite-policy strict (default) or record-candidate selects the page checks.');
     console.log('In Rewrite+, hold Shift and hover with the game cursor. Scroll with the wheel over the popup.');
     console.log('--full-client confirms the game fills its physical client without letterboxing.');
     console.log('--gameplay shows enabled subtitles, active lookup and brief native positioning failure notices.');
@@ -20,7 +21,7 @@ function launch() {
     console.log('--hybrid-ocr tries a textbox crop, full-client Windows OCR and optional local PP-OCRv5.');
     console.log('--full-client --yomitan enables lookup at 1280×720 or 1920×1080.');
     console.log('--mouse-lookup adds Shift-held pointer targeting to Yomitan in 1920×1080 borderless CS3.');
-    console.log('--full-client --official-english enables subtitles from .local/cs3-localization.json.gz.');
+    console.log('For CS3, --full-client --official-english enables subtitles from .local/cs3-localization.json.gz.');
     console.log('--official-index <path> selects a prepared index. --subtitle-position auto|top|bottom defaults to auto.');
     console.log('--yomitan-settings [--import-dictionary <local zip>] opens the isolated Yomitan profile.');
     return;

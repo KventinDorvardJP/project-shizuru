@@ -4,6 +4,12 @@ const { LookupState } = require('./lookup-state.cjs');
 // Match the Rewrite+ host. Transit time consumes the lease. Never buy
 // additional time from a small Windows clock skew or a wall clock adjustment.
 const MAX_AGE_MS = 300;
+const englishLabels = new Map([
+  ['exact-structure', 'EXACT STRUCTURE · SCRIPT ONLY'],
+  ['unique-voice', 'UNIQUE VOICE · SCRIPT ONLY'],
+  ['anchored-structure', 'INFERRED POSITION — PAGE UNVERIFIED'],
+  ['record-only', 'RECORD ONLY — PAGE UNVERIFIED'],
+]);
 
 function validMap({ cells, lookup_text: text, lookup_indices: projection }, view, lookup) {
   if (!Array.isArray(cells) || !cells.length || cells.length > 128 || projection !== undefined) return false;
@@ -33,6 +39,7 @@ class RewriteState extends OverlayState {
   retire(reason) {
     if (!this.page || this.page.state === 'invalidated') return;
     this.page = { page_id: this.page.page_id, state: 'invalidated', reason };
+    this.official = null;
     this.positionRevision = 0;
   }
 
@@ -62,14 +69,30 @@ class RewriteState extends OverlayState {
       return;
     }
     const { page_id, session_id, viewport_epoch, state, at } = event;
-    if (event.type !== 'active-page' || !this.session || session_id !== this.session.session_id ||
+    if (!this.session || session_id !== this.session.session_id ||
         !Number.isSafeInteger(page_id) || page_id <= 0 || page_id < this.page?.page_id) return;
     this.expire(now, tick);
     const current = this.view && viewport_epoch === this.view.epoch && !this.presentation();
+    if (event.type === 'translation-page') {
+      const policy = this.options.rewritePolicy;
+      if (!policy || !current || this.map?.page_id !== page_id || this.map.viewport_epoch !== viewport_epoch ||
+          event.provider !== 'rewrite-local' || event.output !== 'official-en') return;
+      // The host makes one request per map. Resource loss can withdraw that
+      // result while the Japanese map and a visible popup remain valid.
+      if (state === 'unavailable') this.official = event;
+      else if (!this.official && state === 'available' && englishLabels.has(event.method) &&
+          (event.method !== 'record-only' || policy === 'record-candidate') &&
+          Number.isSafeInteger(event.source?.storage_generation) && event.source.storage_generation > 0 &&
+          typeof event.text === 'string' && event.text.trim() && page_id <= 0xffffffff &&
+          /^[a-f0-9]{32}$/.test(session_id)) this.official = event;
+      return;
+    }
+    if (event.type !== 'active-page') return;
     const age = now - at;
     const fresh = Number.isSafeInteger(at) && age >= -16 && age < MAX_AGE_MS;
     if (page_id !== this.page?.page_id) {
       this.page = { page_id, state: 'pending', viewport_epoch, at };
+      this.official = null;
       this.positionRevision = 0;
       if (state !== 'pending' || !current || !fresh) this.retire('no fresh start');
       return;
@@ -102,20 +125,28 @@ class RewriteState extends OverlayState {
   }
 
   scene(selection) {
-    const { session, view, page, map, options } = this;
+    const { session, view, page, map, options, official } = this;
     if (!session || !view || this.presentation()) return null;
     if (!map) selection = null;
     const cells = map && (options.indices || options.boundaries) ? map.cells : [];
-    if (!selection && !cells.length && !options.status) return null;
-    const overlayKey = JSON.stringify([this.revision, view.epoch, page?.page_id, page?.state, selection?.id]);
+    const subtitle = map && official?.state === 'available' ? {
+      text: official.text, position: 'top', rewriteLabel: `p${map.page_id} · ${englishLabels.get(official.method)}`,
+    } : null;
+    const subtitleKey = subtitle && JSON.stringify([map.key, official.source.storage_generation, official.method]);
+    // Never repaint a popup just because the English result changed.
+    const unavailable = options.status && !selection && official?.state === 'unavailable';
+    const overlayKey = selection || cells.length || options.status
+      ? JSON.stringify([this.revision, view.epoch, page?.page_id, page?.state, selection?.id, unavailable]) : null;
+    if (!subtitle && !overlayKey) return null;
     return {
-      overlayKey, epoch: view.epoch, width: view.Width, height: view.Height,
+      overlayKey, subtitleKey, subtitle, epoch: view.epoch, width: view.Width, height: view.Height,
       cells, boundaries: options.boundaries, indices: options.indices, selection, mapped: Boolean(map),
       statusTop: true,
       status: options.status ? [
         'Rewrite+   Session ' + session.session_id + '   Page ' + (page?.page_id ?? '—'),
         'Native ' + (page?.state ?? 'waiting for dialogue') + '   Cells ' + (map?.cells.length ?? 0) +
           '   Yomitan ' + (options.lookup ? 'enabled' : 'unavailable'),
+        ...(unavailable ? ['English unavailable'] : []),
         ...(page?.reason ? [page.reason] : []),
       ] : null,
     };

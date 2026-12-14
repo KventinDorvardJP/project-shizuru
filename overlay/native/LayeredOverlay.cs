@@ -53,7 +53,7 @@ internal sealed class LayeredOverlay : Form
             throw new Win32Exception();
     }
 
-    public void Present(Point origin, Point size, byte[] pixels)
+    public void Present(Point origin, Point size, byte[] pixels, Func<bool>? current = null)
     {
         var header = new BitmapHeader
         {
@@ -74,9 +74,12 @@ internal sealed class LayeredOverlay : Form
             Marshal.Copy(pixels, 0, bits, pixels.Length);
             var source = new Point();
             var blend = new Blend { ConstantAlpha = 255, AlphaFormat = 1 };
-            if (!UpdateLayeredWindow(Handle, IntPtr.Zero, ref origin, ref size, dc, ref source, 0, ref blend, 2))
+            var handle = Handle;
+            if (current is not null && !current()) return;
+            if (!UpdateLayeredWindow(handle, IntPtr.Zero, ref origin, ref size, dc, ref source, 0, ref blend, 2))
                 throw new Win32Exception();
-            if (!SetWindowPos(Handle, Topmost, 0, 0, 0, 0, KeepPositionAndSize | ShowWithoutFocus))
+            if (current is not null && !current()) return;
+            if (!SetWindowPos(handle, Topmost, 0, 0, 0, 0, KeepPositionAndSize | ShowWithoutFocus))
                 throw new Win32Exception();
             showing = true;
         }

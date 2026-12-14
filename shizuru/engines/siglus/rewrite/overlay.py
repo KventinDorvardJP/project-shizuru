@@ -35,13 +35,15 @@ class RewriteOverlay:
         diagnostic.viewport(snapshot)
 
     @contextmanager
-    def session(self, pid, image, *, emit):
+    def session(self, pid, image, *, emit, subtitles=None):
         session_id = uuid4().hex
         identity = {"session_id": session_id, "pid": pid, "game": rewrite.GAME_ID}
         if self.logging:
             identity.update(executable=rewrite.IMAGE_NAME, executable_sha256=rewrite.IMAGE_SHA256)
 
-        def publish(state, page, epoch, **detail):
+        def publish(state, page, epoch, *, native_identity=None, identity_timing=None, **detail):
+            if subtitles and state == "invalidated":
+                subtitles.retire(page)
             event = dict(type="active-page", state=state, session_id=session_id, page_id=page.number,
                          viewport_epoch=epoch, **detail)
             if state != "invalidated":
@@ -50,6 +52,8 @@ class RewriteOverlay:
                 event["position_revision"] = 1
             if state == "renewed":
                 # Refresh the original sample without resending any cells or text.
+                if subtitles:
+                    subtitles.sample(page, epoch, native_identity, identity_timing)
                 emit(event)
                 return
             if state == "sampled":
@@ -63,6 +67,8 @@ class RewriteOverlay:
                 if self.lookup:
                     event["lookup_text"] = page.text
             emit(event, final=state == "invalidated")
+            if subtitles and state == "sampled":
+                subtitles.sample(page, epoch, native_identity, identity_timing)
             if not self.logging:
                 status(summary)
 
@@ -71,10 +77,16 @@ class RewriteOverlay:
         monitor.start()
         self.current = session_id, diagnostic
         try:
+            if subtitles:
+                subtitles.prepare(session_id)
             emit({"type": "session-start", **identity})
+            if subtitles:
+                subtitles.attach(image)
             yield diagnostic
         finally:
             self.current = None
             diagnostic.clear()
+            if subtitles:
+                subtitles.detach()
             monitor.join()
             emit({"type": "session-end", **identity}, final=True)

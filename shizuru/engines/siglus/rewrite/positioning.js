@@ -1,6 +1,6 @@
 "use strict";
 
-// Prepended to rewrite.js only in the diagnostic mode. All offsets refer to
+// Prepended to rewrite.js only for native mapping. All offsets refer to
 // the fingerprinted Japanese Rewrite+ 1.1.101.0 image after unpacking.
 function createRewritePositioning(image) {
     const at = rva => image.base.add(rva);
@@ -9,6 +9,7 @@ function createRewritePositioning(image) {
     // At most 118.5 KiB per record snapshot, once at submission and then
     // at most once per refresh while the ordinary dialogue wait is active.
     const MAX_CELLS = 128, REFRESH_MS = 80;
+    const identity = typeof createRewriteIdentity === "function" ? createRewriteIdentity(image) : null;
     let serial = 0, current = null, available = false;
 
     function check(condition) {
@@ -122,6 +123,7 @@ function createRewritePositioning(image) {
     function clear(page) {
         if (current?.page !== page) return;
         current = null;
+        identity?.clear();
         send({ type: "rewrite-clear", game: "rewrite", page, at: Date.now() });
     }
 
@@ -138,6 +140,7 @@ function createRewritePositioning(image) {
             check(records.count === 0); // No append or guessed prefix offset.
             current.key = new Uint32Array(owner.buffer, 0, 32);
             current.view = viewport();
+            identity?.start(context, page);
         } catch (_) {
             clear(page);
         }
@@ -154,6 +157,7 @@ function createRewritePositioning(image) {
             current.layout = layout(text, renderer, records.first);
             current.lastSeen = Date.now();
             current.nextSample = 0;
+            identity?.submitted(text.length);
         } catch (_) {
             clear(page);
         }
@@ -198,7 +202,9 @@ function createRewritePositioning(image) {
             check(q.key[i] === owner.getUint32(i * 4, true) && q.key[i] === key.getUint32(i * 4, true));
         }
         q.cells = validateDraw(q, owner);
-        send({ type: "rewrite-map", game: "rewrite", page: q.page, at: now, ...view, cells: q.cells });
+        const event = { type: "rewrite-map", game: "rewrite", page: q.page, at: now, ...view, cells: q.cells };
+        identity?.sample(event);
+        send(event);
     }
 
     const hooks = [];

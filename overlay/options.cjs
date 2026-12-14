@@ -25,6 +25,7 @@ function parseOptions(args) {
       'yomitan-settings': { type: 'boolean' },
       'import-dictionary': { type: 'string' },
       'official-english': { type: 'boolean' },
+      'rewrite-policy': { type: 'string' },
       'official-index': { type: 'string' },
       'subtitle-position': { type: 'string' },
       log: { type: 'boolean' },
@@ -33,12 +34,19 @@ function parseOptions(args) {
   if (values.game !== undefined && !['sen3', 'rewrite'].includes(values.game)) {
     throw new Error('Use --game sen3 (default) or --game rewrite.');
   }
+  if (values['rewrite-policy'] !== undefined &&
+      (values.game !== 'rewrite' || !values['official-english'] ||
+       !['strict', 'record-candidate'].includes(values['rewrite-policy']) ||
+       args.filter(arg => arg === '--rewrite-policy' || arg.startsWith('--rewrite-policy=')).length !== 1)) {
+    throw new Error('Use --rewrite-policy strict or record-candidate once with --game rewrite --official-english.');
+  }
   if (values.game === 'rewrite' && !values.help) {
-    if (!values.yomitan || !values['full-client'] || (!values.indices && !values.gameplay)) {
-      throw new Error('Use --game rewrite --full-client --yomitan with --indices or --gameplay.');
+    if (!(values.yomitan || values['official-english']) || !values['full-client'] || (!values.indices && !values.gameplay)) {
+      throw new Error('Use --game rewrite --full-client with --yomitan or --official-english and --indices or --gameplay.');
     }
+    if (values['official-english']) values['rewrite-policy'] ??= 'strict';
     for (const option of ['mouse-lookup', 'test-target', 'shadow-native', 'specimens', 'ocr', 'hybrid-ocr',
-      'official-english', 'official-index', 'subtitle-position']) {
+      'official-index', 'subtitle-position']) {
       if (values[option] !== undefined) throw new Error(`--${option} is for CS3. Rewrite+ uses the normal game cursor.`);
     }
   }

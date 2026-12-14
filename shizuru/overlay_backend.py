@@ -70,15 +70,24 @@ def _transport(logging, viewport, *, acknowledge):
         emit({"type": "overlay-capture-stopped"}, final=True)
 
 
-def run_rewrite_overlay_backend(frida, *, logging=False, lookup=False):
+def run_rewrite_overlay_backend(frida, *, logging=False, lookup=False, english=None):
     from .engines.siglus.rewrite import rewrite
     from .engines.siglus.rewrite.diagnostics import positioning_source as rewrite_source
     from .engines.siglus.rewrite.overlay import RewriteOverlay
 
-    source = rewrite_source()
+    source = rewrite_source(english=english is not None)
     overlay = RewriteOverlay(logging=logging, lookup=lookup)
     with _transport(logging, overlay.viewport, acknowledge=True) as (emit, stop):
-        run_capture(frida, rewrite, source=source, overlay=partial(overlay.session, emit=emit), stop=stop)
+        subtitles = None
+        if english is not None:
+            from .engines.siglus.rewrite.subtitles import RewriteSubtitles
+            subtitles = RewriteSubtitles(emit, english)
+        try:
+            session = partial(overlay.session, emit=emit, subtitles=subtitles)
+            run_capture(frida, rewrite, source=source, overlay=session, stop=stop)
+        finally:
+            if subtitles:
+                subtitles.close()
 
 
 def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, specimens=None, ocr=False,

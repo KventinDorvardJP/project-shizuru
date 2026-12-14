@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.MemoryMappedFiles;
 using System.Text.Json;
 
 // Tracking follows Rewrite Reader native/Program.cs and kiseki-texthooker's GameOverlay.cs.
@@ -18,15 +19,14 @@ internal static class Program
         using var tracker = new Tracker(window, subtitles, mouseSession, args is ["--rewrite"]);
         _ = window.Handle;
         if (mouseSession.HasValue) Console.WriteLine("{\"mouseCapability\":true}");
-        var input = new Thread(() => ReadCommands(window, tracker)) { IsBackground = true };
+        var input = new Thread(() => ReadCommands(Console.OpenStandardInput(), window, tracker)) { IsBackground = true };
         input.Start();
         Application.Run();
         return tracker.ExitCode;
     }
 
-    private static void ReadCommands(LayeredOverlay window, Tracker tracker)
+    internal static void ReadCommands(Stream stream, LayeredOverlay window, Tracker tracker)
     {
-        using var stream = Console.OpenStandardInput();
         using var reader = new BinaryReader(stream);
         try
         {
@@ -44,14 +44,18 @@ internal static class Program
                     case 1:
                         window.Invoke(() => tracker.SetTarget(checked((uint)argument), width));
                         break;
-                    case 2 or 4 or 8 or 9 or 10 when Tracker.IsSupportedSize(width, height) &&
-                        (command == 2 || (command == 10) == tracker.Rewrite):
+                    case 2 or 4 or 8 or 9 or 10 or 12 when Tracker.IsSupportedSize(width, height) &&
+                        (command == 2 || (command is 10 or 12) == tracker.Rewrite):
                         int? hold = command is 9 or 10 ? reader.ReadInt32() : null;
                         RewriteFrame? frame = command == 10 ? new(reader.ReadInt32(),
                             new Rectangle(reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32())) : null;
+                        uint page = command == 12 ? reader.ReadUInt32() : 0;
+                        string? attachment = command == 12 ? Convert.ToHexStringLower(reader.ReadBytes(16)) : null;
                         var pixels = new byte[width * height * 4];
                         stream.ReadExactly(pixels);
-                        window.Invoke(() => tracker.Present(argument, width, height, pixels, command, hold, frame));
+                        if (attachment is not null)
+                            window.Invoke(() => tracker.PresentRewriteSubtitle(argument, width, height, pixels, attachment, page));
+                        else window.Invoke(() => tracker.Present(argument, width, height, pixels, command, hold, frame));
                         break;
                     case 3 when !tracker.Rewrite || argument == 0:
                         window.Invoke(() => tracker.SetLookupGate(argument, width));
@@ -97,6 +101,8 @@ internal sealed class Tracker : IDisposable
     private readonly Guid? mouseSession;
     private MouseLookup? mouse;
     private readonly RewriteInput? rewrite;
+    private MemoryMappedViewAccessor? subtitlePermit;
+    private uint subtitlePage;
     public bool Rewrite => rewrite is not null;
     private readonly System.Windows.Forms.Timer timer = new() { Interval = 25 };
     private readonly Win32.EventCallback eventCallback;
@@ -219,7 +225,7 @@ internal sealed class Tracker : IDisposable
                 snapshot.State, snapshot.X, snapshot.Y,
                 snapshot.Width, snapshot.Height, snapshot.Dpi,
                 hwnd = snapshot.Target.ToInt64().ToString(),
-                subtitleLayer = true, rewriteInput = Rewrite,
+                subtitleLayer = true, rewriteInput = Rewrite, rewriteSubtitles = Rewrite,
             }));
             last = snapshot;
         }
@@ -269,6 +275,7 @@ internal sealed class Tracker : IDisposable
         {
             RevokeMouse();
             if (lookupShowing || (Rewrite && lookupGate != 0)) ConcealOverlay();
+            if (Rewrite) ConcealSubtitles();
             rewrite?.ResetSelection();
         }
         if (nextGate == 0) rewrite?.Retire();
@@ -297,6 +304,7 @@ internal sealed class Tracker : IDisposable
     private void ExpireRewriteMap()
     {
         if (lookupGate != 0 && rewrite is { Fresh: false }) SetLookupGate(0, 0);
+        else if (subtitlePermit is not null && !RewriteSubtitleCurrent()) ConcealSubtitles();
     }
 
     private Point? WheelOrigin()
@@ -425,7 +433,43 @@ internal sealed class Tracker : IDisposable
         window.Conceal();
     }
 
-    public void ConcealSubtitles() => subtitles.Conceal();
+    public void ConcealSubtitles()
+    {
+        subtitles.Conceal();
+        subtitlePermit?.Dispose();
+        subtitlePermit = null;
+    }
+
+    // A revocation in the bitmap pipe alone would arrive after the pixels.
+    // The host independently clears this aligned, attachment-local page word.
+    private bool RewriteSubtitleCurrent() => rewrite is { Fresh: true } &&
+        subtitlePermit?.ReadUInt32(0) == subtitlePage && target == Win32.GetForegroundWindow();
+
+    public void PresentRewriteSubtitle(int gate, int width, int height, byte[] pixels, string attachment, uint page)
+    {
+        var snapshot = Refresh();
+        if (rewrite is null || gate == 0 || gate != lookupGate || page == 0 ||
+            snapshot.State is not ("windowed" or "fullscreen-window") ||
+            width != snapshot.Width || height != snapshot.Height) return;
+        ConcealSubtitles();
+        try
+        {
+            using var permit = MemoryMappedFile.OpenExisting($@"Local\ShizuruRewrite-{attachment}", MemoryMappedFileRights.Read);
+            subtitlePermit = permit.CreateViewAccessor(0, sizeof(uint), MemoryMappedFileAccess.Read);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            Console.Error.WriteLine($"Rewrite+ English permit unavailable ({error.GetType().Name}).");
+            return;
+        }
+        subtitlePage = page;
+        if (RewriteSubtitleCurrent())
+        {
+            subtitles.Present(new Point(snapshot.X, snapshot.Y), new Point(width, height), pixels, RewriteSubtitleCurrent);
+            window.Raise();
+        }
+        ExpireRewriteMap();
+    }
 
     public void Present(int identity, int width, int height, byte[] pixels, int command, int? hold, RewriteFrame? frame)
     {
@@ -459,6 +503,7 @@ internal sealed class Tracker : IDisposable
     {
         timer.Dispose();
         inputTimer.Dispose();
+        subtitlePermit?.Dispose();
         rewrite?.HidePopup();
         try { CloseMouse(); }
         catch (Exception error) { Console.Error.WriteLine($"Mouse lookup cleanup: {error.GetBaseException().Message}"); }

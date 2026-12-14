@@ -20,9 +20,12 @@ MAX_AGE_MS = 300
 CLOCK_TICK_MS = ceil(get_clock_info("time").resolution * 1000)
 
 
-def positioning_source():
+def positioning_source(*, english=False):
     script = rewrite.SCRIPT
-    return script.with_name("positioning.js").read_text(encoding="utf-8") + "\n" + script.read_text(encoding="utf-8")
+    files = ["positioning.js", script.name]
+    if english:
+        files.insert(0, "identity.js")
+    return "\n".join(script.with_name(name).read_text(encoding="utf-8") for name in files)
 
 
 def checked_cells(cells, count, width, height):
@@ -193,7 +196,10 @@ class Diagnostics:
                 if first or self.publish:
                     self.changed.notify_all()
                 if self.publish:
-                    self.publish("sampled" if first else "renewed", page, self.epoch)
+                    evidence = {}
+                    if "identity" in event:
+                        evidence = dict(native_identity=event["identity"], identity_timing=event.get("identity_timing"))
+                    self.publish("sampled" if first else "renewed", page, self.epoch, **evidence)
 
     def read(self, stream):
         try:

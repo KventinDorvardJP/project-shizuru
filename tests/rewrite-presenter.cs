@@ -1,5 +1,6 @@
 #!/usr/bin/env -S dotnet run --file
 #:property PublishAot=false
+#:property TargetFramework=net10.0-windows
 #:property StartupObject=Fixture
 #:include ../overlay/native/Program.cs
 #:include ../overlay/native/RewriteInput.cs
@@ -9,6 +10,7 @@
 // No native windows, hooks, keyboard interaction or running game required.
 global using System.Drawing;
 global using System.Windows.Forms;
+using System.IO.MemoryMappedFiles;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using Timer = System.Windows.Forms.Timer;
@@ -30,6 +32,7 @@ internal static class Fixture
         var tracker = new Tracker(window, subtitles, null, true);
         tracker.SetTarget(42, 1);
         Check(events.ToString().Contains("\"rewriteInput\":true"), "missing capability");
+        Check(events.ToString().Contains("\"rewriteSubtitles\":true"), "missing subtitle capability");
         void Renew(int gate, bool enabled = true, int epoch = 1) =>
             tracker.RenewRewriteMap(gate, epoch, enabled, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 300);
         var pixels = new byte[1280 * 720 * 4];
@@ -37,20 +40,52 @@ internal static class Fixture
         var box = new Rectangle(10, 20, 5, 5);
         void Paint(int gate, int hold, int request, Rectangle popup = default) =>
             tracker.Present(gate, 1280, 720, pixels, 10, hold, new RewriteFrame(request, popup));
+        var session = Guid.NewGuid().ToString("N");
+        using var mapping = MemoryMappedFile.CreateNew($@"Local\ShizuruRewrite-{session}", 4);
+        using var permit = mapping.CreateViewAccessor();
+        void Subtitle(int gate, uint page) =>
+            tracker.PresentRewriteSubtitle(gate, 1280, 720, pixels, session, page);
         JsonElement Poll()
         {
             events.GetStringBuilder().Clear();
             Timer.Fire(10);
             return events.ToString().Length == 0 ? default : JsonSerializer.Deserialize<JsonElement>(events.ToString());
         }
+        // Retire the page halfway through a real command-12 read. The clear
+        // is next in the same pipe, too late to protect the previous bitmap.
+        bool revoked = false;
+        var delayed = new FrameStream(() => { revoked = true; permit.Write(0, 0u); });
+        using (var writer = new BinaryWriter(delayed, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            foreach (int value in new[] { 12, 1, 1280, 720, 1 }) writer.Write(value);
+            writer.Write(Convert.FromHexString(session));
+            writer.Write(pixels);
+            foreach (int value in new[] { 7, 0, 0, 0 }) writer.Write(value);
+        }
+        delayed.Position = 0;
         Renew(1, false);
+        permit.Write(0, 1u);
+        Program.ReadCommands(delayed, window, tracker);
+        Check(tracker.ExitCode == 0 && revoked && subtitles.Presentations == 0, "retired frame flashed before clear");
+        permit.Write(0, 2u);
+        Subtitle(1, 1);
+        Check(!subtitles.Shown, "new permit accepted earlier page");
+        permit.Write(0, 1u);
+        subtitles.BeforeShow = () => permit.Write(0, 0u);
+        Subtitle(1, 1);
+        Check(subtitles.Presentations == 0, "revoked while copying pixels");
+        subtitles.BeforeShow = null;
+        permit.Write(0, 1u);
+        Subtitle(1, 1);
+        Check(subtitles.Shown && !Timer.Running(10), "subtitle without input");
         Paint(1, -1, 0);
         Check(window.Shown && !Timer.Running(10), "diagnostic without input");
         Thread.Sleep(320);
         Timer.Fire(25);
         Renew(1, false);
         Paint(1, -1, 0);
-        Check(!window.Shown, "expired diagnostic reappeared");
+        Subtitle(1, 1);
+        Check(!window.Shown && !subtitles.Shown, "expired pixels reappeared");
 
         Renew(2);
         Win32.Shift = true;
@@ -66,6 +101,11 @@ internal static class Fixture
         Paint(2, 0, 3, new Rectangle(-1, 20, 20, 20));
         Check(Win32.Mouse is null, "unclipped popup");
         Paint(2, 0, 3, box);
+        permit.Write(0, 2u);
+        Subtitle(1, 2);
+        Check(!subtitles.Shown, "superseded gate");
+        Subtitle(2, 2);
+        Check(subtitles.Shown && window.Shown, "concurrent subtitle and popup");
         Check(Win32.Wheel(10, 20) && !Win32.Wheel(11, 20) && !Win32.Wheel(16, 20) &&
             !Win32.Wheel(10, 20, 0x0201), "wheel scope, alpha or click pass-through");
         Renew(2);
@@ -91,6 +131,10 @@ internal static class Fixture
         Win32.Shift = false;
         Check(!Win32.Wheel(10, 20) && !Poll().GetProperty("shift").GetBoolean() &&
             !window.Shown && Win32.Mouse is null, "release");
+        Check(subtitles.Shown, "releasing Shift hid the subtitle");
+        permit.Write(0, 0u);
+        Timer.Fire(25);
+        Check(!subtitles.Shown && Timer.Running(10), "resource loss without map retirement");
         Win32.Shift = true;
         Check(Poll().GetProperty("lookupHold").GetInt32() == 1, "new hold");
         Paint(2, 0, 4, box);
@@ -104,6 +148,9 @@ internal static class Fixture
         Renew(3);
         Poll();
         Paint(3, 1, 6, box);
+        permit.Write(0, 3u);
+        Subtitle(3, 3);
+        Check(subtitles.Shown, "missing fresh subtitle");
         Check(window.Shown && Win32.Mouse is not null, "fresh gate");
         Win32.Foreground = 0;
         Timer.Fire(25);
@@ -112,6 +159,8 @@ internal static class Fixture
         Renew(3, epoch: 3);
         Renew(4, epoch: 1);
         Paint(3, 1, 6, box);
+        Subtitle(3, 3);
+        Check(!subtitles.Shown, "old subtitle after focus loss");
         Check(!window.Shown && Win32.Mouse is null && !Timer.Running(10), "retired gate or obsolete viewport");
         void Open(int gate, int epoch)
         {
@@ -121,12 +170,17 @@ internal static class Fixture
             Check(window.Shown && Win32.Mouse is not null, "missing fresh popup");
         }
         Open(4, 3);
+        permit.Write(0, 4u);
+        Subtitle(4, 4);
         tracker.SetLookupGate(0, 0);
         Renew(4, epoch: 3);
-        Check(!window.Shown && Win32.Mouse is null && !Timer.Running(10), "explicit revoke");
+        Subtitle(4, 4);
+        Check(!window.Shown && !subtitles.Shown && Win32.Mouse is null && !Timer.Running(10), "explicit revoke");
         Open(5, 3);
+        permit.Write(0, 5u);
+        Subtitle(5, 5);
         tracker.SetTarget(0, 2);
-        Check(!window.Shown && Win32.Mouse is null, "detach");
+        Check(!window.Shown && !subtitles.Shown && Win32.Mouse is null, "detach");
         tracker.SetTarget(42, 3);
         Open(6, 5);
         tracker.Dispose();
@@ -143,6 +197,17 @@ internal static class Fixture
         Check(Poll().GetProperty("keys")[0].GetString() == "down", "CS3 keyboard scrolling");
         Console.SetOut(output);
         Console.WriteLine("Rewrite presenter checks passed.");
+    }
+}
+
+internal sealed class FrameStream(Action revoke) : MemoryStream
+{
+    public override int Read(Span<byte> buffer)
+    {
+        const int header = 16 + 20;
+        if (Position == header) return base.Read(buffer[..(buffer.Length / 2)]);
+        if (Position == header + 1280 * 720 * 2) revoke();
+        return base.Read(buffer);
     }
 }
 
@@ -167,9 +232,17 @@ internal sealed class LayeredOverlay : IDisposable
     public string Text { get; init; } = "";
     public nint Handle => 2;
     public bool Shown;
+    public int Presentations;
+    public Action? BeforeShow;
     public void Invoke(Action action) => action();
     public void Conceal() => Shown = false;
-    public void Present(Point origin, Point size, byte[] pixels) => Shown = true;
+    public void Present(Point origin, Point size, byte[] pixels, Func<bool>? current = null)
+    {
+        BeforeShow?.Invoke();
+        if (current is not null && !current()) return;
+        Presentations++;
+        Shown = true;
+    }
     public void MoveAlong(int x, int y) { }
     public void Raise() { }
     public void Dispose() { }

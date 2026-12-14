@@ -117,11 +117,27 @@ function subtitleText(text) {
 }
 
 function drawSubtitle(subtitle, status) {
+  officialSubtitle.toggleAttribute('data-status', Boolean(status));
+  if (subtitle?.rewriteLabel) {
+    // Siglus literals are plain text. Keep the evidence label and any
+    // clipping notice outside the localized body and the CS3 projection.
+    const body = document.createElement('span');
+    body.textContent = subtitle.text;
+    officialSubtitle.replaceChildren(body);
+    officialSubtitle.hidden = false;
+    officialSubtitle.dataset.position = 'top';
+    officialSubtitle.dataset.rewriteLabel = subtitle.rewriteLabel;
+    if (body.scrollHeight > body.clientHeight) body.setAttribute('data-compact', '');
+    if (body.scrollHeight > body.clientHeight || body.scrollWidth > body.clientWidth) {
+      officialSubtitle.dataset.rewriteLabel += ' · TEXT CLIPPED';
+    }
+    return;
+  }
+  delete officialSubtitle.dataset.rewriteLabel;
   const text = subtitle ? subtitleText(subtitle.text) : '';
   const position = subtitle?.position ?? 'top';
   officialSubtitle.hidden = !text.trim() || (position === 'auto' && !subtitle.area);
-  officialSubtitle.toggleAttribute('data-status', Boolean(status));
-  if (officialSubtitle.textContent !== text) officialSubtitle.textContent = text;
+  if (officialSubtitle.firstElementChild || officialSubtitle.textContent !== text) officialSubtitle.textContent = text;
   if (officialSubtitle.hidden || position !== 'auto') {
     officialSubtitle.dataset.position = position;
     return;

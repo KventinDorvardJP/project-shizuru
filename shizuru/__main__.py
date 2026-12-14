@@ -22,6 +22,7 @@ def main():
     parser.add_argument("--overlay-ocr", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--overlay-hybrid-ocr", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--overlay-official-index", help=argparse.SUPPRESS)
+    parser.add_argument("--overlay-rewrite-english", choices=("strict", "record-candidate"), help=argparse.SUPPRESS)
     parser.add_argument("--overlay-auto-subtitles", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--shadow-native", action="store_true",
                         help="observe additional CS3 native geometry for diagnostics")
@@ -31,13 +32,16 @@ def main():
     if args.game == "rewrite":
         if args.indices and args.overlay_backend:
             parser.error("--indices and --overlay-backend use separate presenters.")
-        supported = {"game", "indices", "overlay_backend", "overlay_log", "overlay_lookup"}
+        supported = {"game", "indices", "overlay_backend", "overlay_log", "overlay_lookup",
+                     "overlay_rewrite_english"}
         for name, value in vars(args).items():
             if name not in supported and value is not None and value is not False:
                 option = "--" + name.replace("_", "-")
                 parser.error(f"{option} requires --game sen3.")
     elif args.indices:
         parser.error("--indices requires --game rewrite.")
+    if args.overlay_rewrite_english and not (args.game == "rewrite" and args.overlay_backend):
+        parser.error("--overlay-rewrite-english requires --game rewrite and --overlay-backend")
     if args.overlay_log and not args.overlay_backend:
         parser.error("--overlay-log requires --overlay-backend")
     if args.overlay_lookup and not args.overlay_backend:
@@ -89,7 +93,8 @@ def main():
             run_capture(frida, adapter, source=positioning_source(), overlay=overlay)
         elif args.overlay_backend and args.game == "rewrite":
             from .overlay_backend import run_rewrite_overlay_backend
-            run_rewrite_overlay_backend(frida, logging=args.overlay_log, lookup=args.overlay_lookup)
+            run_rewrite_overlay_backend(frida, logging=args.overlay_log, lookup=args.overlay_lookup,
+                                        english=args.overlay_rewrite_english)
         elif args.overlay_backend:
             from .overlay_backend import run_overlay_backend
             run_overlay_backend(frida, logging=args.overlay_log, lookup=args.overlay_lookup, shadow=args.shadow_native,
