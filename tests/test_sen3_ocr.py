@@ -120,6 +120,65 @@ class LifecycleTests(unittest.TestCase):
     def test_projected_p_result_replaces_ocr_and_discards_late_unprojected_completion(self):
         self.check_projected_native("#1P", {"family": "P", "entry": "exact-start", "value": "1"})
 
+    def test_bound_system_colors_project_dictionary_and_auto_without_changing_capture(self):
+        self.ocr.subtitle_placement = True
+        for page, (form, capture, visible) in enumerate([
+            ("separator-color", "北海道の街", "北海道の街"),
+            ("separator-1C", "#1C北海道の街", "北海道の街"),
+            ("trailing-color", "北海道の街", "北海道の街"),
+            ("inline-color", "𠮷野の#1C町へ\n#3C一緒に#1C歩こう", "𠮷野の町へ\n一緒に歩こう"),
+        ], start=2):
+            request = {**self.view, "shift": False, "subtitle_session": self.active.session_id, "subtitle_page": page}
+            self.viewport.add(request)
+            self.active.handle(dict(type="dialogue", game="sen3", pageId=page, text=capture,
+                                    systemReading=form, capturedNs=str(self.now - 600 * MS)))
+            bound = dict(type="page-lookup-bound", pageId=page, systemReading=form, boundNs=str(self.now - 550 * MS))
+            self.active.handle({**bound, "pageId": page - 1})
+            self.active.handle({**bound, "systemReading": "unknown"})
+            self.assertIsNone(self.ocr.bound_ns)
+            self.assertEqual(self.active.projection[0], capture)
+            self.active.handle(bound)
+            self.active.handle(dict(type="page-runs", pageId=page, error="unqualified native geometry",
+                                    dismissalBound=True, visits=0))
+            place = self.ocr.subtitle_job(self.ocr.current_view(), self.now)
+            self.assertEqual(place.text, visible)
+            self.assertEqual("".join(capture[i] for i in place.indices), visible)
+            self.viewport.add({**request, "shift": True})
+            job = self.ocr.job = self.ocr.dictionary_job(self.ocr.current_view(), self.now)
+            self.assertEqual((job.text, job.indices), (place.text, place.indices))
+            self.assertTrue(job.share_subtitle)
+            rows = [glyphs(row, 340, 45 + i * 28) for i, row in enumerate(visible.split("\n"))]
+            cells, alignment = localize(job.text, job.indices, {"angle": 0, "lines": rows}, 1280, 720)
+            area = subtitle_area(job.text, job.indices, cells, alignment)
+            self.assertIsNotNone(area)
+            self.ocr.complete({"alignment": alignment, "subtitle_area": area}, cells, b"", closing=False)
+            sampled, band, summary = self.events[-3:]
+            self.assertEqual((sampled["text"], sampled["lookup_text"], sampled["lookup_indices"]),
+                             (capture, visible, job.indices))
+            self.assertEqual([cell["char_index"] for cell in sampled["cells"]],
+                             [i for i in job.indices if capture[i] != "\n"])
+            self.assertEqual((band["type"], band["area"], summary["disposition"]), ("subtitle-area", area, "published"))
+            self.active.handle(dict(type="page-invalidated", pageId=page, reason="native-close"))
+            self.active.handle(bound)
+            self.ocr.complete({"alignment": alignment, "subtitle_area": area}, cells, b"", closing=False)
+            self.assertEqual(self.events[-1]["disposition"], "stale")
+            self.assertIsNone(self.ocr.bound_ns)
+
+    def test_malformed_system_reading_cannot_supply_a_projection_or_native_geometry(self):
+        for page, (form, capture) in enumerate([
+            ("separator-1C", "#3C北海道"), ("inline-color", "北海道#1Cの街\n#3C歩こう"),
+            ("trailing-color", "#1C北海道"), ("unknown", "北海道"),
+        ], start=2):
+            self.active.handle(dict(type="dialogue", game="sen3", pageId=page, text=capture,
+                                    systemReading=form, capturedNs=str(self.now - 600 * MS)))
+            self.active.handle(dict(type="page-lookup-bound", pageId=page, systemReading=form,
+                                    boundNs=str(self.now - 550 * MS)))
+            self.assertIsNone(self.ocr.bound_ns)
+            self.active.handle(dict(type="page-runs", pageId=page, dismissalBound=True, runs=[
+                dict(text=capture, x=10, y=500, height=30, advances=[20] * len(capture)),
+            ]))
+            self.assertEqual(self.events[-1]["state"], "unavailable")
+
     def test_projected_composition_replaces_ocr_and_discards_late_unprojected_completion(self):
         self.check_projected_native("#B[7]#H[2]", {
             "family": "prefix-composition", "entry": "separator", "prefix": "#E_8#M_2#B[7]#H[2]",

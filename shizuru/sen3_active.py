@@ -46,6 +46,22 @@ def lookup_projection(text, invisible_spans=()):
     return "".join(text[index] for index in keep), keep
 
 
+def system_reading_projection(text, form):
+    """Project retained colors only after the guarded parser consumed them."""
+    if form == "separator-1C" and re.fullmatch(r"#1C[^#]+", text):
+        spans = [(0, 3)]
+    elif form == "inline-color" and re.fullmatch(r"[^#\n]+#1C[^#\n]+\n#3C[^#\n]+#1C[^#\n]+", text):
+        spans = [match.span() for match in re.finditer(r"#[13]C", text)]
+    elif form in ("separator-color", "trailing-color") and "#" not in text:
+        spans = []
+    else:
+        return None
+    projected, indices = lookup_projection(text, spans)
+    if "\\" in projected or any(not row.strip() for row in projected.split("\n")):
+        return None
+    return projected, indices
+
+
 def composition_capture_prefix(presentation, voice_entry):
     entry, prefix = presentation.get("entry"), presentation.get("prefix")
     if entry not in ("exact-start", "separator") or voice_entry not in (None, entry):
@@ -91,6 +107,7 @@ class ActivePageDiagnostics:
         self.script_identity = None
         self.composition_plan = None
         self.system_plan = False
+        self.system_reading = None
 
     def for_specimen_drain(self):
         diagnostics = copy(self)
@@ -161,6 +178,7 @@ class ActivePageDiagnostics:
             self.script_identity = None
             self.composition_plan = None
             self.system_plan = False
+            self.system_reading = None
             if self.ocr is not None:
                 self.ocr.retire(retired_ns or perf_counter_ns())
             self.publish_shadow({"outcome": "interrupted", "reason": reason or "occurrence-retired"})
@@ -197,6 +215,7 @@ class ActivePageDiagnostics:
                 plan, voice = payload.get("nativePlan"), payload.get("voiceEntry")
                 admission = {}
                 self.system_plan = plan == SYSTEM_COLOR and voice is None
+                self.system_reading = payload.get("systemReading")
                 if self.system_plan:
                     admission = {"native_admission": "system-color", "presentation": plan}
                 elif isinstance(plan, dict) and plan.get("family") == "prefix-composition":
@@ -223,11 +242,20 @@ class ActivePageDiagnostics:
             if isinstance(stamp, str) and stamp.isascii() and stamp.isdigit() and self.ocr.capture_ns:
                 bound = int(stamp)
                 if self.ocr.capture_ns <= bound <= perf_counter_ns():
+                    if self.system_reading != payload.get("systemReading"):
+                        return
+                    if self.system_reading is not None:
+                        projection = system_reading_projection(self.text, self.system_reading)
+                        if projection is None:
+                            return
+                        self.projection = projection
                     self.ocr.bound_ns = bound
         elif kind == "page-shadow":
             self.publish_shadow(payload)
         elif kind == "page-runs":
             error = payload.get("error")
+            if self.system_reading is not None and not error:
+                error = "system page has no qualified native geometry"
             metadata = {}
             visits = payload.get("visits")
             if type(visits) is int:

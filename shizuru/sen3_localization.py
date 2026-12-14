@@ -17,7 +17,8 @@ from .sen3_localization_pages import selected_page
 
 
 VERSION = 1
-READER_REVISION = "cs3-narrow-page-1"
+READER_REVISION = "cs3-narrow-page-2"
+SUPPORTED_READER_REVISIONS = ("cs3-narrow-page-1", READER_REVISION)
 DECODER_REVISION = "twnkey-0e841a9ee1a759c9556d38ed1593630540aedf2f-shizuru-1"
 POLICY_REVISION = "independent-17-guarded-equal-count-1"
 MANIFESTS = {
@@ -172,7 +173,7 @@ def load_index(path):
         if not isinstance(index, dict) or index.keys() != metadata({}).keys():
             raise ValueError("index fields")
         if (type(index["version"]) is not int or index["version"] != VERSION
-                or index["reader"] != READER_REVISION or index["decoder"] != DECODER_REVISION
+                or index["reader"] not in SUPPORTED_READER_REVISIONS or index["decoder"] != DECODER_REVISION
                 or index["policy"] != POLICY_REVISION):
             raise Unavailable("index-version")
         if index["executable"] != IMAGE_SHA256:

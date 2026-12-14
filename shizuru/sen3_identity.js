@@ -83,8 +83,11 @@ function createScriptIdentity(image, prepare, systemPrepare, display, dismissal)
                 (separator !== null && bytes[textOffset + separator] !== 3)) return { status: "execution-conflict" };
             if (preparation.system) {
                 const expected = page.preparedEntry.bytes;
-                if (separator !== null || boundary !== 2 || end - start !== expected.length ||
-                    expected[0] !== 0x0b || !expected.every((byte, i) => bytes[textOffset + start + i] === byte)) {
+                const offset = separator ?? start;
+                if (boundary !== 2 || page.system.start !== offset || end - offset !== expected.length ||
+                    (separator !== null && (start !== separator + 1 || bytes[textOffset + separator - 1] !== 2)) ||
+                    (!page.system.reading && (separator !== null || expected[0] !== 0x0b)) ||
+                    !expected.every((byte, i) => bytes[textOffset + offset + i] === byte)) {
                     return { status: "execution-conflict" };
                 }
             }

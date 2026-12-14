@@ -3,14 +3,84 @@ const context = canvas.getContext('2d');
 const officialSubtitle = document.getElementById('official-subtitle');
 let pendingScene;
 
+const subtitleRuby = /#[0-9]+R[^#\r\n]+#/y;
+const subtitleBracket = /#([A-Za-z][A-Za-z0-9_]*)\[/y;
+const subtitleUnderscore = /#[EeMBH]_[0-9A-Z](?![\p{Ll}\p{N}_\[\]])/uy;
+const subtitleSimple = /#([0-9]*)([CcFKkPSsTUW])(?![\p{N}_\[\]])/uy;
+const subtitleBracketValues = new Map([
+  ['E', /^(?:[0-9]*[A-NPQV]|([A-NPQV])\1+[0-9A-NPQV]?)$/],
+  ['e', /^E$/],
+  ['M', /^[AE-H]$/],
+  ['B', /^[AB]$/],
+]);
+const subtitleAutoValue = /^[0-9A-Z]*\[auto[0-9A-Z]+\][0-9A-Z]*$/;
+
+function subtitleBracketEnd(text, start) {
+  let depth = 1;
+  let end = start;
+  for (; end < text.length && !/[\r\n]/.test(text[end]); end++) {
+    if (text[end] === '[') depth++;
+    if (text[end] === ']' && --depth === 0) return { end: end + 1, closed: true };
+  }
+  // Preserve an unfinished bracket expression through the end of its authored line.
+  return { end, closed: false };
+}
+
+function subtitleCommandAt(text, start, afterCommand) {
+  if (text[start + 1] === '#') return { end: start + 2, remove: false };
+
+  subtitleRuby.lastIndex = start;
+  if (subtitleRuby.test(text)) return { end: subtitleRuby.lastIndex, remove: true };
+
+  subtitleBracket.lastIndex = start;
+  const bracket = subtitleBracket.exec(text);
+  if (bracket) {
+    const valueStart = subtitleBracket.lastIndex;
+    const { end, closed } = subtitleBracketEnd(text, valueStart);
+    const family = bracket[1];
+    const value = text.slice(valueStart, end - 1);
+    const remove = closed && text[end] !== ']' && (
+      (family.length === 1 && 'EeMBH'.includes(family) && /^[0-9]+$/.test(value)) ||
+      subtitleBracketValues.get(family)?.test(value) ||
+      (family.length === 1 && 'EMB'.includes(family) && subtitleAutoValue.test(value))
+    );
+    return { end, remove };
+  }
+
+  subtitleUnderscore.lastIndex = start;
+  if (subtitleUnderscore.test(text)) return { end: subtitleUnderscore.lastIndex, remove: true };
+
+  subtitleSimple.lastIndex = start;
+  const simple = subtitleSimple.exec(text);
+  if (simple) {
+    const [, number, family] = simple;
+    const end = subtitleSimple.lastIndex;
+    const tail = text.slice(end);
+    // A numeric F in an adjacent chain can run straight into lowercase body text.
+    if (/^\p{Ll}/u.test(tail)) return { end, remove: Boolean(number) && family === 'F' && afterCommand };
+    // The bare controls can adjoin a capitalized word or initial (e.g. #TR-).
+    // Keep uninterrupted uppercase hashtags when there is no decimal argument.
+    const bare = 'CFKkPTU'.includes(family) &&
+      (!/^\p{Lu}/u.test(tail) || (!'CU'.includes(family) && !/^\p{Lu}{2}/u.test(tail)));
+    return { end, remove: Boolean(number) || bare };
+  }
+  return { end: start + 1, remove: false };
+}
+
 function subtitleText(text) {
-  // This is a display projection. Keep the provider's resource text intact.
-  // A leading expression/motion/balloon group can adjoin the first English word.
-  return text.replace(/#[0-9]+R[^#\n]+#/gu, '')
-    .replace(/^#1U#K(?=[A-Z])/gmu, '')
-    .replace(/^#E(?:_[0-9]+|\[(?:[0-9]+|[AI])\])#M_(?:[0-9]+|A)#B_[0-9]+/gmu, '')
-    .replace(/#(?:E\[(?:[0-9]+|[AI])\]|B\[[0-9]+\]|0T#2F|(?:[EMB]_[0-9]+|M_A|k|[0-9]*[KU])(?![A-Za-z0-9_]))/gu, '')
-    .replace(/^#3K(?=[A-Z])|^#4S(?![A-Za-z0-9_[\]])|(?<=\S)#(?:18|1000)W(?![A-Za-z0-9_[\]])/gmu, '');
+  // Project the display from the original source once. Joining literal spans cannot make
+  // a new command, and no command consumes the adjoining body or authored line break.
+  let result = '';
+  let literalStart = 0;
+  for (let start = text.indexOf('#'); start >= 0;) {
+    const { end, remove } = subtitleCommandAt(text, start, start === literalStart && start !== 0);
+    if (remove) {
+      result += text.slice(literalStart, start);
+      literalStart = end;
+    }
+    start = text.indexOf('#', end);
+  }
+  return result + text.slice(literalStart);
 }
 
 function drawSubtitle(subtitle, status) {

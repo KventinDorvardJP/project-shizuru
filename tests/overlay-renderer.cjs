@@ -29,8 +29,22 @@ if (process.versions.electron) {
     assert.equal(await contents.executeJavaScript(
       "subtitleText('#E_0#M_0#B[7]Third...#K#0T#2Fcontinue. #B[?]')"), 'Third...continue. #B[?]');
     assert.equal(await contents.executeJavaScript(String.raw`
-      subtitleText('#3KFirst\n#E[A]#M_4#B_0Second\n#3Knight #E[Q]')
-    `), 'First\nSecond\n#3Knight #E[Q]');
+      subtitleText('#3KFirst\n#E[A]#M_4#B_0Second\n#3Knight #E[Z]')
+    `), 'First\nSecond\n#3Knight #E[Z]');
+    const projectionCases = [
+      ['#TR-Ready?!\n#1POpen it.#2P', 'R-Ready?!\nOpen it.'],
+      ['#e[4]#E[Q]#M[A]#B[7]#H[2]First#20W#3CThen#0C.', 'FirstThen.'],
+      ['#E[111D]#M[0[autoM0]]#B[0[autoB0]]Start\n\n#7SNext.', 'Start\n\nNext.'],
+      ['Base#4Rannotation##2FNext\r\nLine#600W.', 'BaseNext\r\nLine.'],
+      ['#1K#F#0TStart. #99Z #160I', 'Start. #99Z #160I'],
+      ['#Team #Keep #KEEP #CPU #Fête #4Slight #1Place ##1POn #42', '#Team #Keep #KEEP #CPU #Fête #4Slight #1Place ##1POn #42'],
+      ['#E[3]] #B[?] #M_90test #B[x[3]] #constructor[4] #X[a#1PNo]\n#E[unfinished #2POpen\n#3PAfter', '#E[3]] #B[?] #M_90test #B[x[3]] #constructor[4] #X[a#1PNo]\n#E[unfinished #2POpen\nAfter'],
+      ['Base#4Runclosed\n#TNext', 'Base#4Runclosed\nNext'],
+      ['Room #42 remains open.\nUse < or > as written.', 'Room #42 remains open.\nUse < or > as written.'],
+    ];
+    assert.deepEqual(await contents.executeJavaScript(
+      `${JSON.stringify(projectionCases.map(([text]) => text))}.map(subtitleText)`
+    ), projectionCases.map(([, expected]) => expected));
     const decisions = await contents.executeJavaScript(`
       (() => {
         const area = {left: 0, top: 30, right: innerWidth, bottom: innerHeight - 30};
@@ -56,7 +70,7 @@ if (process.versions.electron) {
     assert.equal(await contents.executeJavaScript("subtitleText('#1U#KFirst? #Keep')"), 'First? #Keep');
     const wrapped = 'The official text can wrap while preserving the authored line break. '.repeat(3);
     const subtitles = [
-      { text: '#E_0#M_0#B[7]Official English.\n<Literal text>', position: 'auto',
+      { text: '#E_0#M_0#B[7]#TOfficial English.#100W\n#2P<Literal text>', position: 'auto',
         area: { left: 100, top: 495, right: 1180, bottom: 710 } },
       { text: wrapped + '\nSecond authored line.', position: 'auto',
         area: { left: 0, top: 170, right: 1920, bottom: 250 } },

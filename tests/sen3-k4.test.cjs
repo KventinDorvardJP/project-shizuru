@@ -224,7 +224,7 @@ function harness(ocr = false, capturedNs = null, captureOnly = false) {
         const command = number(invocation.command_owner);
         const rsp = number(invocation.stack);
         const threadId = invocation.thread_id;
-        const offsetPointer = 0x380000;
+        const offsetPointer = invocation.input_pointer ?? 0x380000;
         int(rsp + 0x28, invocation.source);
         int(rsp + 0x88, offsetPointer);
         int(offsetPointer, invocation.input_offset);
@@ -236,6 +236,8 @@ function harness(ocr = false, capturedNs = null, captureOnly = false) {
         if (invocation.system) {
             textbox(invocation.entry_owner);
             int(command + 0x1ce8, invocation.entry_owner?.manager);
+            int(frame + 0x528, invocation.owner_argument);
+            int(frame + 0x4f8, invocation.traversal, 1);
         }
         const observed = invocation.active_source;
         if (observed?.state === "observed") write(invocation.effective_source, Buffer.from(observed.hex, "hex"));
@@ -1786,6 +1788,260 @@ function identityUpdates(h) {
 function sampledPage(h, pageId = 1) {
     return h.events.find(e => e.type === "page-runs" && e.pageId === pageId && e.error === null);
 }
+
+const readingForms = {
+    "separator-color": "\x03\x0b𠮷字\x01次\x02",
+    "separator-1C": "\x03#1C𠮷字\x01次\x02",
+    "inline-color": "\x0c𠮷字#1C次\x01#3C後#1C日\x06\x02",
+    "trailing-color": "\x0b𠮷字\x06\x02",
+};
+
+// Model the VM, loader, typed window and explicit input arguments missing
+// from #36. The update caller's saved RBX is not a guarded drawing owner.
+function readingExample(form, { bytes = Buffer.from(readingForms[form]), first, ocr = true } = {}) {
+    const h = harness(ocr, 100n);
+    const { record, pass: prior } = systemExample();
+    const continuation = form.startsWith("separator");
+    const head = continuation ? first ?? Buffer.from(record.prepared.hex, "hex") : Buffer.alloc(0);
+    const offset = head.length;
+    const id = continuation ? 2 : 1;
+    const owner = { ...prior.binding, input_offset: offset };
+    const address = owner.source + offset, frame = 0x380800;
+    const pass = { ...prior, entry_owner: owner, binding: owner, exit_owner: { ...owner },
+        input_offset: offset, effective_source: address, input_pointer: owner.object + 0x7c8,
+        traversal: 0, owner_argument: owner.object, wrappers: [], draws: [], dispatch: [] };
+    for (let i = 0; i < bytes.length;) {
+        pass.dispatch.push({ ...prior.dispatch[0], seq: i, cursor: address + i, owner: { ...owner } });
+        i += bytes[i] === 35 ? 3 : Buffer.byteLength(String.fromCodePoint(bytes.toString("utf8", i).codePointAt(0)));
+    }
+    record.prepared.hex = Buffer.concat([head, bytes]).toString("hex");
+    const { evidence, script } = modelSystemScript(h, record, prior);
+    evidence.start = offset + Number(continuation);
+    function setup() {
+        h.textbox(owner);
+        h.int(frame - 0x20, owner.manager);
+        h.int(frame + 0x488, at(0x30182a));
+        h.int(frame + 0x558, 3, 4);
+        h.int(frame + 0x4f8, 0, 1);
+        h.int(frame + 0x4b0, owner.source);
+        h.int(frame + 0x510, pass.input_pointer);
+        h.int(frame + 0x528, owner.object);
+    }
+    function predecessor() {
+        h.begin(record, null);
+        h.invoke(record, { ...prior, wrappers: [], draws: [] });
+        h.finish();
+    }
+    const display = (delta = 0) => h.display({ thread_id: 1, parser_base: frame }, address + Number(continuation) + delta);
+    function begin(change = () => {}) {
+        if (continuation) {
+            predecessor();
+            setup();
+            change();
+            display();
+            if (h.timers.size) h.tick();
+        } else {
+            h.begin(record, null, address, () => { setup(); change(); });
+        }
+    }
+    const bound = () => h.events.filter(e => e.pageId === id && e.type === "page-lookup-bound");
+    const updates = () => identityUpdates(h).filter(([pageId]) => pageId === id);
+    return { h, record, pass, prior, id, frame, owner, evidence, script, address,
+        setup, predecessor, display, begin, bound, updates };
+}
+
+test("#42 four guarded system entries support late identity and OCR without any geometry", () => {
+    for (const form of Object.keys(readingForms)) for (const ocr of [false, true]) {
+        const { h, record, pass, evidence, id, begin, bound, updates } = readingExample(form, { ocr });
+        begin();
+        const capture = h.events.find(e => e.pageId === id && e.type === "dialogue");
+        assert.equal(capture?.systemReading, form);
+        assert.equal(capture.nativePlan, undefined);
+        assert.equal(capture.scriptEvidence.status, "awaiting-textbox");
+        assert.ok(!h.callbacks.has(at(wrapper)) && !h.callbacks.has(at(draw)));
+        const unbound = () => { assert.deepEqual(bound(), []); assert.deepEqual(updates(), []); };
+        unbound();
+        h.invoke(record, pass, unbound);
+        h.finish();
+        assert.deepEqual(updates(), [[id, evidence]], form);
+        assert.deepEqual(bound().map(e => e.systemReading), ocr ? [form] : []);
+        assert.equal(sampledPage(h, id), undefined);
+        assert.equal(h.result().dismissalBound, true);
+        assert.ok(!h.callbacks.has(at(parser)));
+        h.systemWrite("close", pass.binding.object, 5);
+        assert.equal(h.events.at(-1).reason, "native-close");
+        assert.equal(h.intervals.size, 0);
+    }
+});
+
+test("#42 system traversal keeps the first occurrence and the poll can see a genuine advance before display", () => {
+    for (const poll of [false, true]) {
+        const { h, record, pass, prior, frame, evidence, predecessor, setup, display, updates } =
+            readingExample("separator-1C");
+        predecessor();
+        setup();
+        h.textbox(prior.binding);
+        h.int(frame + 0x4f8, 1, 1);
+        display();
+        display(1);
+        assert.equal(h.events.filter(e => e.type === "dialogue").length, 1);
+        assert.ok(!h.events.some(e => e.type === "page-invalidated"));
+        setup();
+        if (poll) {
+            for (const check of h.intervals.values()) check();
+            assert.equal(h.events.at(-1).type, "page-invalidated");
+            assert.equal(h.events.at(-1).pageId, 1);
+            assert.deepEqual(updates(), []);
+        }
+        display();
+        h.tick();
+        h.invoke(record, pass);
+        assert.deepEqual(h.events.filter(e => e.type === "page-invalidated").map(e => e.pageId), [1]);
+        assert.deepEqual(updates(), [[2, evidence]]);
+    }
+});
+
+test("#42 conflicting or unavailable continuation display cannot be repaired by a later draw", () => {
+    for (const [label, change] of [
+        ["guarded owner", ({ h, frame, owner }) => {
+            h.int(frame + 0x488, at(0x3019c5));
+            h.int(frame + 0x588, at(0x48ca09));
+            h.int(frame + 0x6b8, at(0x48a7ac));
+            h.int(frame + 0x478, owner.object + 8);
+        }],
+        ["manager", ({ h, frame }) => h.int(frame - 0x20, 0)],
+        ["owner argument", ({ h, frame }) => h.int(frame + 0x528, 0)],
+        ["wrong source", ({ h, frame }) => h.int(frame + 0x4b0, 0)],
+        ["missing input", ({ h, frame }) => h.int(frame + 0x510, 0)],
+        ["stale input", ({ h, prior }) => h.textbox(prior.binding)],
+        ["wrong mode", ({ h, frame }) => h.int(frame + 0x558, 2, 4)],
+        ["close before entry", ({ h, owner }) => {
+            for (const check of h.intervals.values()) check();
+            h.systemWrite("close", owner.object, 5);
+            h.textbox(owner);
+        }],
+    ]) {
+        const f = readingExample("separator-color");
+        f.begin(() => change(f));
+        f.h.invoke(f.record, f.pass);
+        f.h.finish();
+        assert.deepEqual(f.bound(), [], label);
+        assert.deepEqual(f.updates(), [], label);
+    }
+});
+
+test("#42 a single qualified return must account for controls, body and boundary in order", () => {
+    for (const [label, mutate] of [
+        ["caller", p => p.caller_rva = 0x30182a],
+        ["saved command", p => p.dispatch[4].parser_locals_hex = parserLocals(0, p.binding.manager)],
+        ["saved manager", p => p.dispatch[2].parser_locals_hex = parserLocals(p.command_owner, 0)],
+        ["disabled color", p => p.dispatch[3].command_flag = 1],
+        ["wrong type", p => p.dispatch[4].owner.vtable = at(0x814de8)],
+        ["saved owner", p => p.dispatch[4].saved_owner += 8],
+        ["restored owner", p => p.exit_object = 0],
+        ["traversal", p => p.traversal = 1],
+        ["input alias", p => p.input_pointer = 0x380000],
+        ["mode", p => p.mode = 2],
+        ["wrong offset", p => p.entry_owner.input_offset++],
+        ["wrong frame", p => p.dispatch[4].frame = 0x380800],
+        ["skipped inline command", p => p.dispatch.splice(3, 1)],
+        ["skipped trailing control", p => p.dispatch.splice(-2, 1)],
+        ["skipped boundary", p => p.dispatch.pop()],
+        ["extra dispatch", p => p.dispatch.push(p.dispatch.at(-1))],
+        ["command at exit", p => p.exit_command_flag = 1],
+    ]) {
+        const { h, record, pass, begin, bound, updates } = readingExample("inline-color");
+        begin();
+        mutate(pass);
+        h.invoke(record, pass);
+        h.finish();
+        assert.deepEqual(bound(), [], label);
+        assert.deepEqual(updates(), [], label);
+    }
+    const { h, record, pass, begin, bound, updates } = readingExample("separator-1C");
+    begin();
+    h.invoke(record, { ...pass, dispatch: pass.dispatch.slice(0, 2) });
+    h.invoke(record, { ...pass, dispatch: pass.dispatch.slice(2) });
+    assert.deepEqual(bound(), []);
+    assert.deepEqual(updates(), []);
+    h.invoke(record, pass);
+    assert.equal(bound().length, 1);
+});
+
+test("#42 retirement prevents a late return, including on identical preparation and binding loss", () => {
+    for (const kind of ["close", "reset", "replace", "lost", "changed", "timeout"]) {
+        const { h, record, pass, owner, begin, bound, updates } = readingExample("trailing-color");
+        begin();
+        const leave = h.invoke(record, { ...pass, exit: null });
+        if (kind === "replace") begin();
+        else if (kind === "timeout") h.finish();
+        else if (kind === "lost" || kind === "changed") {
+            if (kind === "lost") h.int(owner.object + 0x7b8, 0);
+            else h.int(owner.source + 1, 0, 1);
+            for (const check of h.intervals.values()) check();
+        } else h.systemWrite(kind, owner.object, kind === "reset" ? 0 : 5);
+        leave();
+        h.finish();
+        assert.deepEqual(bound(), [], kind);
+        assert.deepEqual(updates(), [], kind);
+        if (kind !== "timeout") assert.ok(h.events.some(e => e.type === "page-invalidated"), kind);
+    }
+});
+
+test("#42 a changed loaded digest blocks English while retaining an independently qualified OCR bind", () => {
+    const { h, record, pass, script, begin, bound, updates } = readingExample("trailing-color");
+    begin();
+    h.invoke(record, pass, () => h.int(script + 32, 0xff, 1));
+    assert.deepEqual(updates(), [[1, { status: "resource-changed" }]]);
+    assert.equal(bound().length, 1);
+});
+
+test("#42 retained system dispatches qualify with modeled current ownership, display and loader", {
+    skip: !chapter2,
+}, t => {
+    const get = page => retainedRecord(chapter2, "b9b6c97688e34a6fb841ff68dae63f2f", page);
+    for (const [page, seq, form] of [[161, 111253, "separator-color"], [163, 112929, "separator-1C"],
+        [336, 229911, "inline-color"], [340, 233917, "trailing-color"]]) {
+        const archive = get(page);
+        const inv = archive.invocations.find(i => i.entry.seq === seq);
+        assert.equal(archive.preparation.site_rva, systemPrepare);
+        assert.equal(inv.source, archive.preparation.source);
+        assert.equal(inv.binding.object, inv.exit_owner.object);
+        assert.equal(inv.binding.typed, false); // Original popup check, no system fields retained.
+        assert.equal(inv.dispatch_skipped, 0);
+        const { start, end, separator } = archive.prepared.span;
+        assert.equal(archive.display.source_offset, start);
+        assert.equal(inv.input_offset, separator ?? start);
+        const previous = separator === null ? null : get(page - 1);
+        if (previous) assert.equal(previous.preparation.generation, archive.preparation.generation);
+        const { h, record, pass, begin, id, evidence, bound, updates, address } = readingExample(form, {
+            bytes: Buffer.from(archive.prepared.hex, "hex"),
+            first: previous && Buffer.from(previous.prepared.hex, "hex"),
+        });
+        assert.equal(evidence.start, start);
+        assert.equal(evidence.end, end);
+        // Rebase recorded cursors, manager and command owner into the modeled
+        // VM. Do not substitute a terminal draw from another invocation.
+        pass.dispatch = inv.dispatch.map(d => {
+            const locals = Buffer.from(d.parser_locals_hex, "hex");
+            assert.equal(Number(locals.readBigUInt64LE(0x60)) + 0x42870, number(inv.binding.object));
+            assert.equal(Number(locals.readBigUInt64LE(0x50)), number(inv.command_owner));
+            assert.equal(number(d.cursor) - number(inv.effective_source), d.offset);
+            return { ...pass.dispatch[0], seq: d.seq, cursor: address + d.offset, command_flag: d.command_flag };
+        });
+        Object.assign(pass, { mode: inv.mode, caller_rva: inv.caller_rva, entry_command_flag: inv.entry_command_flag,
+            exit_command_flag: inv.exit_command_flag, exit: inv.exit });
+        begin();
+        const capture = h.events.find(e => e.type === "dialogue" && e.pageId === id);
+        assert.ok(capture.text === archive.capture_text);
+        h.invoke(record, pass);
+        h.finish();
+        assert.deepEqual(updates(), [[id, evidence]]);
+        assert.equal(bound().length, 1);
+        assert.equal(sampledPage(h, id), undefined);
+        t.diagnostic("p" + page + " #" + seq + " qualified " + inv.dispatch.length + " dispatches with modeled binding");
+    }
+});
 
 // Synthetic ChrTalk. The recorded predecessor walks end at the separator.
 // The traversal flag, following cursor visits and the real entry are modeled.

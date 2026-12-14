@@ -84,9 +84,12 @@ function rubyDrawRoles(image) {
 
 // The embedded MsgWindow and PopupMsgWindow share their body renderer. Only
 // the embedded window uses this slot, vtable and system lifetime policy.
-function systemDisplayError({ manager, owner }, context, dismissal) {
+function systemDisplayError(system, context, dismissal) {
+    const { manager, owner, reading, source, start } = system;
     try {
         if (!context.rbp.sub(0x20).readPointer().equals(manager)) return "system display manager mismatch";
+        if (reading && ((start && !system.preceded) || !context.rsi.equals(source.add(start + Number(start !== 0))) ||
+            !systemPageFrame(system, context.rbp) || !currentSystemEntry(system))) return "unverified system page entry";
     } catch (_) {
         return "unreadable system display manager";
     }
@@ -99,11 +102,23 @@ function systemDisplayError({ manager, owner }, context, dismissal) {
     return null;
 }
 
-function currentSystemWindow({ owner, vtable, manager, source, start }, commandOwner) {
-    return !commandOwner.isNull() && commandOwner.add(0x1ce8).readPointer().equals(manager) &&
-        owner.readPointer().equals(vtable) && (owner.add(0xb0).readU32() & 5) === 1 &&
+// Both the update and draw callers forward the MsgWindow and its input
+// cursor. An internal layout walk can dispatch the same bytes from offset 0.
+function systemPageFrame({ owner, source }, frame) {
+    return frame.add(0x558).readS32() === 3 && frame.add(0x4f8).readU8() === 0 &&
+        frame.add(0x4b0).readPointer().equals(source) && frame.add(0x528).readPointer().equals(owner) &&
+        frame.add(0x510).readPointer().equals(owner.add(0x7c8));
+}
+
+function currentSystemEntry({ owner, vtable, source, start }) {
+    return owner.readPointer().equals(vtable) && (owner.add(0xb0).readU32() & 5) === 1 &&
         owner.add(0x7b8).readPointer().equals(source) && owner.add(0x7c8).readU64().toNumber() === start &&
         (start === 0 || source.add(start - 1).readU8() === 2);
+}
+
+function currentSystemWindow(system, commandOwner) {
+    return !commandOwner.isNull() && commandOwner.add(0x1ce8).readPointer().equals(system.manager) &&
+        currentSystemEntry(system);
 }
 
 function watchSystemWindow(image, { owner, vtable }, retire) {
@@ -160,6 +175,7 @@ function measuredParserEntry({ rsp, rcx, rbx }, sample, frame, qualifiedCaller) 
             frame.systemConflict = frame.qualified && (!system.owner.equals(rbx) || !system.source.equals(source) ||
                 index !== system.start || (sample.commandOwner && !sample.commandOwner.equals(rcx)));
             frame.qualified = frame.qualified && !frame.systemConflict && currentSystemWindow(system, rcx);
+            if (system.reading) frame.qualified = frame.qualified && systemPageFrame(system, frame.parserFrame);
         }
         frame.valid = frame.qualified && frame.command.readU8() === 0;
     } catch (_) {
@@ -191,6 +207,8 @@ function samplePageWindow(image, sites, sample, bind, bindMeasured, currentMeasu
     const frames = new Map();
     const listeners = [];
     const flushSites = sample.measuredSites;
+    const reading = sample.page.system?.reading;
+    const trackEntry = flushSites || reading;
     const measuredBody = sample.page.preparedEntry?.measuredBody;
     const emptyPrefixScratch = measuredBody?.emptyPrefixScratch === true;
     const verifyEntryOwner = emptyPrefixScratch || Boolean(measuredBody?.capturePrefix);
@@ -223,7 +241,7 @@ function samplePageWindow(image, sites, sample, bind, bindMeasured, currentMeasu
         listeners.push(Interceptor.attach(image.base.add(0x301b20), {
             onEnter() {
                 if (closed) return;
-                if (flushSites && ++entries > 128) {
+                if (trackEntry && ++entries > 128) {
                     candidate = null;
                     return stop(null);
                 }
@@ -232,11 +250,12 @@ function samplePageWindow(image, sites, sample, bind, bindMeasured, currentMeasu
                 if (qualifiedCaller || sample.page.system) {
                     this.frame = { seenCursor: false, matches: false, runs: [] };
                     frames.set(this.threadId, this.frame);
-                    if (flushSites) {
+                    if (trackEntry) {
                         const frame = this.frame;
-                        frame.rowStart = measuredBody.start;
+                        frame.rowStart = measuredBody?.start;
                         frame.prefixStep = 0;
                         measuredParserEntry(this.context, sample, frame, qualifiedCaller);
+                        if (reading && frame.systemConflict) return clear("textbox-binding-changed");
                         if (frame.relevant) {
                             pending.add(frame);
                             latestRelevant = frame;
@@ -252,7 +271,7 @@ function samplePageWindow(image, sites, sample, bind, bindMeasured, currentMeasu
                 if (this.previous) frames.set(this.threadId, this.previous);
                 else frames.delete(this.threadId);
                 const frame = this.frame;
-                if (flushSites) {
+                if (trackEntry) {
                     if (!pending.delete(frame)) return;
                     if (!currentMeasured(sample)) return;
                     // The parser frame is gone. Compare the restored nonvolatile
@@ -260,6 +279,14 @@ function samplePageWindow(image, sites, sample, bind, bindMeasured, currentMeasu
                     if (sample.page.system && frame.qualified && sample.textbox &&
                         !sample.textbox.equals(this.context.rbx)) {
                         return clear("textbox-binding-changed");
+                    }
+                    if (reading) {
+                        if (frame === latestRelevant && !pending.size && frame.bound && frame.valid &&
+                            frame.prefixStep === sample.page.preparedEntry.bytes.length && commandEnabled(frame)) {
+                            sample.readingBound();
+                            stop(null);
+                        }
+                        return;
                     }
                     // A completed, current mode-3 bind can establish script
                     // identity even when the renderer has no rows to publish.
@@ -302,6 +329,37 @@ function samplePageWindow(image, sites, sample, bind, bindMeasured, currentMeasu
                 }
             },
         }));
+        if (reading) {
+            // No draw hooks or candidate geometry. Require every UTF-8 scalar,
+            // color command and boundary in one guarded invocation, including
+            // the transition from 06 to 02. Partial reveal may retry.
+            const { cursor, bytes } = sample.page.preparedEntry;
+            const timer = setTimeout(() => stop(null), 400);
+            stop = error => {
+                if (closed) return;
+                clearTimeout(timer);
+                cleanup();
+                finish(error, null, 0);
+            };
+            observe((threadId, context) => {
+                const frame = frames.get(threadId);
+                if (!frame?.qualified) return;
+                if (!context.rbp.equals(frame.parserFrame)) {
+                    frame.valid = false;
+                    return;
+                }
+                const enabled = frame.seenCursor ? currentCommand(frame) : bindMeasured(sample, context, frame);
+                frame.seenCursor = true;
+                const offset = frame.prefixStep;
+                if (!enabled || offset >= bytes.length || !context.rsi.equals(cursor.add(offset))) {
+                    frame.valid = false;
+                    return;
+                }
+                const byte = bytes[offset];
+                frame.prefixStep += byte === 0x23 ? 3 : byte < 0x80 ? 1 : byte < 0xe0 ? 2 : byte < 0xf0 ? 3 : 4;
+            });
+            return stop;
+        }
         if (flushSites) listeners.push(Interceptor.attach(flushSites.wrapper, function () {
             if (closed) return;
             if (++wrappers > 128) {
@@ -517,7 +575,10 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
     function clear(reason) {
         shadow?.clear(reason);
         const previous = retire();
-        if (previous) invalidatePage(previous.id, reason, ocr ? captureTime() : undefined);
+        if (previous?.page.system?.next && reason !== "page-replaced") {
+            previous.page.system.next.system.preceded = false;
+        }
+        if (previous && !previous.advanced) invalidatePage(previous.id, reason, ocr ? captureTime() : undefined);
     }
 
     function stillPrepared({ cursor, bytes }) {
@@ -529,11 +590,11 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
         }
     }
 
-    function stillBound(sample) {
+    function stillBound(sample, page = sample.page) {
         try {
-            if (sample.page.system) return sample.page.system.owner.equals(sample.textbox) &&
-                currentSystemWindow(sample.page.system, sample.commandOwner);
-            return dismissal.matchesTextbox(sample.textbox, sample.page);
+            if (page.system) return page.system.owner.equals(sample.textbox) &&
+                currentSystemWindow(page.system, sample.commandOwner);
+            return dismissal.matchesTextbox(sample.textbox, page);
         } catch (_) {
             return false;
         }
@@ -543,7 +604,21 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
         // Every preparation and every displayed replacement retires the old
         // sample, even if the manager, addresses and text are reused.
         if (active !== sample) return false;
-        if (!stillPrepared(sample.page.preparedEntry) || (sample.textbox && !stillBound(sample))) {
+        const prepared = stillPrepared(sample.page.preparedEntry);
+        if (!prepared || sample.advanced || (sample.textbox && !stillBound(sample))) {
+            // The 75 ms check can see the owner's input advance before the
+            // next display callback. Retire the old page immediately, keeping
+            // only the same window's lifetime watch until genuine entry.
+            const next = sample.page.system?.next;
+            if (prepared && next && stillPrepared(next.preparedEntry) && stillBound(sample, next)) {
+                if (!sample.advanced) {
+                    sample.advanced = true;
+                    clearTimeout(sample.timer);
+                    sample.stop?.(null);
+                    invalidatePage(sample.id, "page-replaced", ocr ? captureTime() : undefined);
+                }
+                return false;
+            }
             clear("textbox-binding-lost");
             return false;
         }
@@ -559,7 +634,7 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
                     !frame.parserFrame.sub(0x20).readPointer().equals(system.manager) ||
                     !frame.parserFrame.sub(0x30).readPointer().equals(frame.commandOwner) ||
                     (sample.commandOwner && !sample.commandOwner.equals(frame.commandOwner))) {
-                    if (sample.textbox) clear("textbox-binding-changed");
+                    if (sample.textbox || system.reading) clear("textbox-binding-changed");
                     return false;
                 }
                 return Boolean(sample.textbox) || currentSystemWindow(system, frame.commandOwner);
@@ -590,7 +665,9 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
                 sample.textbox = frame.entryOwner;
                 sample.commandOwner = frame.commandOwner;
                 sample.bindingTimer = setInterval(() => currentMeasured(sample), 75);
-                if (ocr) send({ type: "page-lookup-bound", pageId: sample.id, boundNs: captureTime() });
+                if (ocr && !sample.page.system.reading) {
+                    send({ type: "page-lookup-bound", pageId: sample.id, boundNs: captureTime() });
+                }
             }
             frame.bound = frame.valid && commandEnabled(frame);
             return frame.bound;
@@ -669,9 +746,17 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
             sample.stop = samplePageWindow(image, sites, sample, bind, bindMeasured, currentMeasured, clear,
                 handler => { observeCursor = handler; },
                 (error, candidate, visits) => {
-                    if (active !== sample) return;
+                    if (active !== sample || sample.advanced) return;
                     sample.stop = null;
                     sample.visits += visits;
+                    if (sample.page.system?.reading) {
+                        if (!sample.lookupOwner && !error && attempt + 1 < retryDelays.length) {
+                            return schedule(sample, attempt + 1);
+                        }
+                        const reason = sample.lookupOwner ? "system page has no qualified native geometry" :
+                            "no complete guarded system page entry within sampling limits";
+                        return report(sample, error ?? reason, [], 0, Boolean(sample.lookupOwner));
+                    }
                     if (!sample.geometry && ((ocr ? sample.lookupOwner : sample.textbox) || error)) return;
                     if (candidate && sample.measuredSites && !currentMeasured(sample)) return;
                     if (candidate?.command && !commandEnabled(candidate)) {
@@ -773,18 +858,27 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
                     : lines.length > 128 ? "decoded page exceeds 128 lines"
                     : lines.includes("") ? "decoded page contains an empty line"
                     : new Set(lines).size !== lines.length ? "decoded page contains repeated lines" : null);
-            const geometry = detail === null;
+            const geometry = !page.system?.reading && detail === null;
             active = { id, page, lines, visits: 0, geometry, classifyRuby, measuredFamily,
                 measuredSites: measuredBody && geometry ? measuredSites : null };
             if (page.system) {
-                if (!geometry) return report(active, detail, [], 0, false);
+                if (!geometry && !page.system.reading) return report(active, detail, [], 0, false);
                 const sample = active;
                 if (page.system.displayError) return report(sample, page.system.displayError, [], 0, false);
                 sample.onSystemBound = onSystemBound;
+                if (page.system.reading) {
+                    sample.readingBound = () => {
+                        sample.lookupOwner = sample.textbox;
+                        if (ocr) send({ type: "page-lookup-bound", pageId: id, boundNs: captureTime(),
+                            systemReading: page.system.reading });
+                        onSystemBound?.(id, page, sample.textbox);
+                    };
+                }
                 try {
                     sample.stopSystem = watchSystemWindow(image, page.system, reason => {
                         if (active === sample) clear(reason);
                     });
+                    if (page.system.next) page.system.next.system.preceded = true;
                 } catch (error) {
                     return report(sample, error.message, [], 0, false);
                 }

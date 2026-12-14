@@ -191,6 +191,48 @@ function prepareSystemColor(page, source, manager, image) {
     }
 }
 
+// The four additional system forms have parser evidence, not a measured
+// layout. Keep the separator in the parser snapshot and out of the JP span.
+function prepareSystemReading(pages, source, manager, image, length) {
+    const page = pages.at(-1);
+    if (!page || pages.length > 2 || page.system || page.geometryDetail || !manager || manager.isNull()) return;
+    const { start, end, boundary, separator } = page.sourceSpan;
+    if (boundary !== 2 || end + 1 !== length || page.text.includes("\\")) return;
+    try {
+        const owner = manager.add(0x42870), vtable = image.base.add(0x7f7e90);
+        if (!owner.readPointer().equals(vtable) || !owner.add(0x7b8).readPointer().equals(source) ||
+            owner.add(0x7c8).readU64().toNumber() !== 0) return;
+        const offset = separator ?? start;
+        const cursor = source.add(offset);
+        const bytes = new Uint8Array(cursor.readByteArray(end - offset));
+        if (bytes.length !== end - offset || bytes.at(-1) !== 2) return;
+        let reading;
+        if (separator !== null) {
+            const first = pages[0];
+            if (pages.length !== 2 || first.system?.start !== 0 || !first.end.add(1).equals(cursor) ||
+                start !== separator + 1 || cursor.sub(1).readU8() !== 2 || bytes[0] !== 3) return;
+            if (bytes[1] === 0x0b && !page.text.includes("#") && preparedTextMatches(bytes, 2, page.text)) {
+                reading = "separator-color";
+            } else if (/^#1C[^#]+$/u.test(page.text) && preparedTextMatches(bytes, 1, page.text)) {
+                reading = "separator-1C";
+            } else return;
+        } else {
+            if (start !== 0 || bytes.at(-2) !== 6 ||
+                !preparedTextMatches(bytes.subarray(0, -1), 1, page.text)) return;
+            if (bytes[0] === 0x0b && !/[#\n]/.test(page.text)) reading = "trailing-color";
+            else if (bytes[0] === 0x0c && /^[^#\n]+#1C[^#\n]+\n#3C[^#\n]+#1C[^#\n]+$/u.test(page.text)) {
+                reading = "inline-color";
+            } else return;
+        }
+        if (page.text.replace(/#[13]C/g, "").split("\n").some(row => !row.trim())) return;
+        page.system = { manager, source, start: offset, owner, vtable, reading };
+        page.preparedEntry = { cursor, bytes };
+        if (separator !== null) pages[0].system.next = page;
+    } catch (_) {
+        // Optional source evidence cannot prevent Japanese capture.
+    }
+}
+
 function matchesLeadingVoice(bytes, start, body) {
     const key = bytes[start + 1] | (bytes[start + 2] << 8);
     return bytes[start] === VOICE_CONTROL && key !== 0 && bytes[start + 3] === 0 && bytes[start + 4] === 0 &&
@@ -455,6 +497,7 @@ function deferContinuation(next, frame) {
 function takeDisplayedPage(pages, address, continuation, frame) {
     for (const page of pages) {
         if (!page.sent && address.compare(page.start) >= 0 && address.compare(page.end) < 0) {
+            if (page.system?.reading && page.system.start && walksFromFirstPage(frame, page.system.source)) return null;
             if (page === continuation?.page && pages[0].sent && deferContinuation(continuation, frame)) return null;
             page.sent = true;
             return page;
@@ -605,6 +648,9 @@ function installHooks() {
                 trace);
             if (system) {
                 for (const page of pages) prepareSystemColor(page, this.context.r8, this.context.rdi, image);
+                if (display.equals(image.base.add(0x301e76))) {
+                    prepareSystemReading(pages, this.context.r8, this.context.rdi, image, trace.frontier);
+                }
             } else if (pages.length > 1 && this.context.rip?.equals(prepare) &&
                 prepare.equals(image.base.add(0x3e0408)) && display.equals(image.base.add(0x301e76))) {
                 continuation = popupContinuation(pages, this.context, dismissal);
@@ -664,6 +710,7 @@ function installHooks() {
                 displayedIdentity = scriptEvidence && !scriptEvidence.status
                     ? { id, textbox: preparedIdentity.textbox } : null;
                 send({ type: "dialogue", game: "sen3", text: page.text, pageId: id,
+                    ...(page.system?.reading ? { systemReading: page.system.reading } : {}),
                     ...(page.preparedEntry?.measuredBody?.emptyPrefixScratch ? {
                         nativePlan: page.preparedEntry.presentation,
                         voiceEntry: page.preparedEntry.voiceEntry,

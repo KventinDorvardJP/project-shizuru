@@ -3,8 +3,20 @@
 from collections import Counter
 from dataclasses import dataclass
 from functools import lru_cache
+import re
 
 from .sen3_identity import PREFIX
+
+
+# The two single-page system frames use a no-speaker Talk and a trailing 06.
+# The printable color commands are part of the projection and retain their offsets.
+PLAIN_LINE = rb" *[\x21-\x22\x24-\xff][\x20-\x22\x24-\xff]*"
+SYSTEM_FRAME = re.compile(
+    rb"\x22\xff\xff(?:\x0b" + PLAIN_LINE + rb"|\x0c(?:"
+    + PLAIN_LINE + rb"\x01" + PLAIN_LINE + rb"|"
+    + PLAIN_LINE + rb"#1C" + PLAIN_LINE + rb"\x01#3C" + PLAIN_LINE + rb"#1C" + PLAIN_LINE
+    + rb"))\x06\x02\x00"
+)
 
 
 class Unsupported(ValueError):
@@ -20,7 +32,7 @@ class Page:
     leading_voice: bool
 
 
-def page_at(operand, start, *, project=True):
+def page_at(operand, start, *, project=True, system_frame=False):
     """Walk one page from a previously established start and require its framing."""
     raw = bytearray()
     voices = []
@@ -40,6 +52,8 @@ def page_at(operand, start, *, project=True):
             pos += 4
         elif byte == 0x0b:
             continue
+        elif system_frame and byte in (0x0c, 0x06):
+            continue
         elif byte == 2:
             if not ((pos == len(operand) - 1 and operand[pos] == 0)
                     or (pos < len(operand) - 1 and operand[pos] == 3)):
@@ -55,10 +69,11 @@ def page_at(operand, start, *, project=True):
 @lru_cache(maxsize=1024)
 def pages(record):
     operand = memoryview(record)[PREFIX[record[0]]:]
+    system_frame = SYSTEM_FRAME.fullmatch(record) is not None
     result = []
     start = 0
     while True:
-        page = page_at(operand, start)
+        page = page_at(operand, start, system_frame=system_frame)
         result.append(page)
         if operand[page.end] == 0:
             return result
@@ -67,7 +82,8 @@ def pages(record):
 
 def selected_page(data, pc, size, start, end, *, project=True):
     """Verify the exact span by walking from the operand start through that page."""
-    operand = memoryview(data)[pc + PREFIX[data[pc]]:pc + size]
+    record = memoryview(data)[pc:pc + size]
+    operand = record[PREFIX[record[0]]:]
     if not 0 <= start < end < len(operand) or operand[-1] != 0:
         raise Unsupported("page span")
     pos = 0
@@ -78,7 +94,7 @@ def selected_page(data, pc, size, start, end, *, project=True):
         pos = preceding.end + 1
     if pos != start:
         raise Unsupported("page start")
-    page = page_at(operand, start, project=project)
+    page = page_at(operand, start, project=project, system_frame=SYSTEM_FRAME.fullmatch(record) is not None)
     if page.end != end:
         raise Unsupported("page end")
     return page
