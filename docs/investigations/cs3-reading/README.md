@@ -1,6 +1,6 @@
 # CS3 book and character profile lookup
 
-**2026-12-14 · [Issue #45](https://github.com/KventinDorvardJP/project-shizuru/issues/45) · Owner acceptance pending.** Shift-held mouse and keyboard lookup worked on the tested Japanese books and profiles. A scroll defect found during qualification was corrected and retested. Both surfaces are dictionary-only. [Usage](../../../README.md#books-and-character-profiles) · [Positioning and lifetime contract](../../specifications/cs3-positioning-contract.md#books-and-character-profiles)
+**2026-12-14 · [The owner accepted both stages of #45 at `afb4252`](https://github.com/KventinDorvardJP/project-shizuru/issues/45#issuecomment-7693361679).** Shift-held mouse and keyboard lookup worked on the tested Japanese books and profiles. A scroll defect found during qualification was corrected and retested. Both surfaces are dictionary-only. [Usage](../../../README.md#books-and-character-profiles) · [Positioning and lifetime contract](../../specifications/cs3-positioning-contract.md#books-and-character-profiles)
 
 ## Build and evidence
 

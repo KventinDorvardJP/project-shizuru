@@ -63,6 +63,8 @@ The final technology stack has not yet been selected.
 
 ## Building and running
 
+Already set up for 1080p CS3? [Register the PowerShell launcher](#everyday-powershell-launcher) to run `shizuru -sen3` from any directory.
+
 From the repository root in PowerShell, with x64 CPython 3.12 installed:
 
 ```powershell
@@ -307,6 +309,41 @@ npm.cmd --prefix overlay start -- --full-client --gameplay --yomitan --ocr --spe
 `--gameplay` keeps the idle view clear. Hold **Shift** for the selected character border and Yomitan, and release it to dismiss them. A current native positioning failure briefly shows a small notice at the top right, including when OCR can still provide lookup. Use the diagnostic launch above for all-cell outlines, indices and a persistent status panel. The specimens command uses session-local environment settings and keeps evidence in `.local/cs3-specimens/`. The byte limit covers both compressed metadata and original pixel sidecars. Omit `--specimens` to play without recording evidence. [Retention limits and replay](docs/specifications/cs3-native-specimens.md#operational-limits)
 
 In OBS, Display Capture can include the desktop overlay in the stream. Game Capture and Window Capture targeting CS3 alone capture the game source separately from Shizuru's desktop window. Use local preview to check what your scene includes. [OBS Display Capture](https://obsproject.com/kb/display-capture-sources) · [Game Capture](https://obsproject.com/kb/game-capture-source) · [Window Capture](https://obsproject.com/kb/window-capture-sources)
+
+### Everyday PowerShell launcher
+
+After registration, choose one command in **PowerShell 7** from any directory.
+
+```powershell
+shizuru -sen3          # Gameplay
+shizuru -sen3 -debug   # Character borders, indices and persistent status panel
+```
+
+Start Japanese CS3 in [1080p borderless mode](#1080p-fullscreen-gameplay). Wait for `sen3: ready` before opening fresh dialogue. Hold **Shift** for [mouse or keyboard lookup](#optional-shift-held-mouse-lookup). Press **Ctrl+C** in the terminal to detach.
+
+The launcher sets the [three specimen variables above](#1080p-fullscreen-gameplay) and runs this gameplay command from the repository root. Debug replaces only `--gameplay` with `--indices`. When npm exits, the launcher restores your directory and environment.
+
+```powershell
+npm.cmd --prefix overlay start -- --full-client --gameplay --yomitan --mouse-lookup --hybrid-ocr --official-english --official-index .local/i42/reading.json.gz --specimens --log
+```
+
+Both modes save [full logs](#automatic-overlay-diagnostic-logs) in `.local/logs/` and [private specimens](docs/specifications/cs3-native-specimens.md#operational-limits) in `.local/cs3-specimens/`. The recorder keeps up to 512 specimens and 4096 MiB including image sidecars. Failures take priority, with at most 16 successful comparisons. Use the explicit npm command for other options, including [agent-assisted tests](#agent-assisted-live-validation) without collection.
+
+**One-time setup.** Install the [overlay and presenter](#live-diagnostic-character-boundaries), configure [Yomitan and a dictionary](#in-game-yomitan-lookup), set up [Windows OCR](#optional-cs3-ocr-fallback) and [hybrid OCR](#opt-in-hybrid-ocr-trial), and [prepare the v2 index](docs/specifications/cs3-local-official-english.md#prepare-and-check-an-installation) at `.local/i42/reading.json.gz`. The launcher requires that file even if a default index exists.
+
+In a PowerShell 7 session that loads local profiles, run this once from the repository root. It adds one alias to your user profile.
+
+```powershell
+if (Get-Command shizuru -ErrorAction SilentlyContinue) {
+    throw 'A shizuru command already exists.'
+} else {
+    $launcher = (Resolve-Path -LiteralPath .\tools\shizuru.ps1 -ErrorAction Stop).Path.Replace("'", "''")
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $PROFILE.CurrentUserAllHosts) | Out-Null
+    Add-Content -LiteralPath $PROFILE.CurrentUserAllHosts -Value "`nSet-Alias -Name shizuru -Value '$launcher'"
+}
+```
+
+Open a new PowerShell 7 window and check `Get-Command shizuru`. To unregister, remove just the `Set-Alias -Name shizuru` line from `$PROFILE.CurrentUserAllHosts` and reopen PowerShell. If you move the checkout, update the path on that line.
 
 ### Official English subtitles
 
