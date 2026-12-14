@@ -8,6 +8,7 @@ const { createInterface } = require('node:readline');
 const { test } = require('node:test');
 const { parseOptions } = require('../overlay/options.cjs');
 const { OverlayState, projectCell, viewportStatus } = require('../overlay/state.cjs');
+const { LookupState } = require('../overlay/lookup-state.cjs');
 const { sameVisibleSubtitle } = require('../overlay/subtitle-placement.js');
 
 const cell = { char_index: 13, left: 569, top: 75, right: 601.375, bottom: 117 };
@@ -46,6 +47,140 @@ function voiceEnglish(state, id, fields) {
   state.backend({ type: 'translation-active-voice', session_id: 'a', occurrence_id: id,
     output: 'official-en', provider: 'cs3-active-voice', state: 'available', text: 'Current line', ...fields });
 }
+
+function notebook(state, id, fields) {
+  state.backend({ type: 'notebook', session_id: 'a', occurrence_id: id, dismissal_bound: true,
+    state: 'pending', captured_ns: '101', ...fields });
+}
+
+const description = { state: 'sampled', position_revision: 1, position_source: 'native-qualified',
+  lookup_text: '𠮷野\n町', cells: [0, 1, 3].map((char_index, i) =>
+    ({ ...cell, char_index, left: 768 + i * 26, right: 794 + i * 26 })) };
+
+test('a bound notebook owns only lookup and leaves current dialogue, placement and Active Voice independent', () => {
+  const state = started({ lookup: true, subtitlePosition: 'auto', testTarget: 'p-prefix' });
+  event(state, 1, { state: 'pending', captured_ns: '101' });
+  event(state, 1, { ...description, dismissal_bound: true, lookup_text: '本文',
+    cells: [{ ...cell, char_index: 0 }], presentation: { family: 'P', entry: 'exact-start', value: '1' } });
+  official(state, 1);
+  voice(state, 1);
+  voiceEnglish(state, 1);
+  const ordinary = state.lookupPage();
+  const subtitleKey = state.scene().subtitleKey;
+  notebook(state, 1);
+  assert.equal(state.lookupPage(), null);
+  assert.deepEqual(state.scene().cells, []);
+  assert.match(state.scene().status[0], /Notebook 1/);
+  assert.equal(state.scene().subtitleKey, subtitleKey);
+  notebook(state, 1, description);
+  assert.notEqual(state.lookupPage().key, ordinary.key);
+  assert.equal(state.lookupPage().text, description.lookup_text);
+  assert.equal(state.scene().target, null);
+  assert.equal(state.scene().subtitleKey, subtitleKey);
+  notebook(state, 1, { state: 'invalidated' });
+  assert.deepEqual(state.lookupPage(), ordinary);
+  notebook(state, 2);
+  notebook(state, 2, description);
+  event(state, 1, { state: 'invalidated' });
+  assert.equal(state.scene().subtitle.text, 'Current line');
+  assert.equal(state.lookupPage().text, description.lookup_text);
+  voice(state, 1, { state: 'invalidated' });
+  assert.equal(state.scene().subtitle, null);
+  notebook(state, 2, { state: 'invalidated' });
+  assert.equal(state.lookupPage(), null);
+});
+
+test('notebook OCR, native takeover and same-text replacements reject obsolete input and popup results', () => {
+  const state = started({ lookup: true });
+  const lookup = new LookupState();
+  const sync = () => lookup.setPage(state.lookupPage());
+  const input = (keys = [], lookupInput = lookup.gate) => lookup.input({ lookupInput, shift: true, keys });
+  const ocr = { ...description, position_source: 'ocr', viewport_epoch: 3, cells: description.cells.slice(0, 1) };
+  notebook(state, 1);
+  for (const rejected of [{ viewport_epoch: 2 }, { dismissal_bound: false }, { position_revision: 0 },
+    { cells: [{ ...cell, left: -1 }] }, { session_id: 'other' }, { position_source: 'shadow' }]) {
+    notebook(state, 1, { ...ocr, ...rejected });
+    assert.equal(state.lookupPage(), null);
+  }
+  notebook(state, 1, ocr);
+  sync();
+  assert.equal(lookup.page.cells.length, 1);
+  input();
+  const old = lookup.selection().id;
+  const oldGate = lookup.gate;
+  notebook(state, 1, { ...description, position_revision: 2 });
+  sync();
+  input(['right'], oldGate);
+  assert.equal(lookup.selection(), null);
+  assert.equal(lookup.setPopup(old, true), false);
+  input(['right', 'right']);
+  assert.equal(lookup.selection().box.index, 3);
+  const later = lookup.selection().id;
+  notebook(state, 1, { ...ocr, position_revision: 3 });
+  notebook(state, 1);
+  assert.equal(sync(), false);
+  const first = lookup.page.cells[0];
+  lookup.input({ shift: true, keys: [], lookupInput: lookup.gate, pointerActive: true, pointer: [first.x, first.y] });
+  assert.equal(lookup.selection().box.index, 0);
+  notebook(state, 2);
+  sync();
+  assert.equal(lookup.page, null);
+  notebook(state, 2, description);
+  notebook(state, 1, { state: 'invalidated' });
+  sync();
+  input();
+  assert.equal(lookup.setPopup(later, true), false);
+  notebook(state, 2, { state: 'invalidated' });
+  notebook(state, 2);
+  notebook(state, 2, description);
+  sync();
+  assert.equal(lookup.selection(), null);
+  assert.equal(lookup.page, null);
+});
+
+test('notebook needs active lookup and a fresh draw after foreground, viewport or attachment changes', () => {
+  const disabled = started({ subtitlePosition: 'top' });
+  notebook(disabled, 1);
+  notebook(disabled, 1, description);
+  assert.equal(disabled.notebook, null);
+  const state = started({ lookup: true, indices: true });
+  let id = 0;
+  for (const stamp of ['100', undefined, null, 'bad']) {
+    notebook(state, ++id, { captured_ns: stamp });
+    notebook(state, id, description);
+    assert.equal(state.lookupPage(), null);
+    assert.deepEqual(state.scene().cells, []);
+  }
+  notebook(state, ++id);
+  notebook(state, id, description);
+  assert.equal(state.lookupPage().cells[0].x, 512);
+  state.viewport({ ...layout, epoch: 4, epoch_ns: '102', State: 'background' });
+  assert.equal(state.scene(), null);
+  assert.equal(state.notebook, null);
+  state.viewport({ ...layout, epoch: 5, epoch_ns: '103', Width: 1920, Height: 1080 });
+  notebook(state, id, { ...description, position_revision: 2 });
+  assert.equal(state.lookupPage(), null);
+  event(state, 1, { state: 'pending', captured_ns: '104' });
+  event(state, 1, { ...description, dismissal_bound: true });
+  const freshDialogue = state.lookupPage();
+  assert.ok(freshDialogue);
+  notebook(state, ++id, { captured_ns: '103' });
+  notebook(state, id, { captured_ns: '105' });
+  notebook(state, id, description);
+  assert.deepEqual(state.lookupPage(), freshDialogue);
+  notebook(state, ++id, { captured_ns: '104' });
+  notebook(state, id, description);
+  assert.equal(state.lookupPage().cells[0].x, 768);
+  state.backend({ type: 'session-end', session_id: 'a' });
+  assert.equal(state.lookupPage(), null);
+  state.backend({ type: 'session-start', session_id: 'b', pid: layout.pid });
+  state.viewport({ ...layout, revision: state.revision });
+  notebook(state, 1, { session_id: 'b' });
+  notebook(state, 1, description);
+  assert.equal(state.lookupPage(), null);
+  notebook(state, 1, { ...description, session_id: 'b' });
+  assert.ok(state.lookupPage());
+});
 
 test('Active Voice takes only the fixed top position without a page, area, lookup or mapping', () => {
   const options = { gameplay: true, status: false, lookup: true };

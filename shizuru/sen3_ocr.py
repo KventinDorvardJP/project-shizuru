@@ -31,6 +31,18 @@ class Job:
     indices: list
     retired_ns: int | None = None
     share_subtitle: bool = False
+    row_bounds: dict | None = None
+
+    def restrict_cells(self, cells, alignment):
+        if self.row_bounds is None or not cells:
+            return cells, alignment
+        kept = []
+        for cell in cells:
+            bounds = self.row_bounds.get(cell.char_index)
+            if (bounds and bounds[0] <= (cell.left + cell.right) / 2 < bounds[2]
+                    and bounds[1] <= (cell.top + cell.bottom) / 2 < bounds[3]):
+                kept.append(cell)
+        return kept, alignment if kept else {**alignment, "state": "outside-description"}
 
 
 def contains_center(box, other):
@@ -137,9 +149,8 @@ def scan(job, *, capture_only=False, current=None):
         return {"error": "invalid-worker-output"}, [], b""
 
 
-class OcrFallback:
-    def __init__(self, active, pid, viewport, lookup, controls, *, worker=scan, hybrid=False,
-                 dictionary_ocr=True, subtitle_placement=False):
+class _OcrSurface:
+    def __init__(self, active, pid, viewport, lookup, controls, hybrid, dictionary_ocr, subtitle_placement):
         self.active = active
         self.pid = pid
         self.viewport = viewport
@@ -147,22 +158,15 @@ class OcrFallback:
         self.controls = controls
         self.dictionary_ocr = dictionary_ocr
         self.subtitle_placement = subtitle_placement
-        self.subtitle_worker = (lambda job: scan(job, current=lambda: self.stage_current(job))) if worker is scan else worker
         self.subtitle_disabled = None
-        self.closing = False
-        self.scanner = None
-        if hybrid or subtitle_placement:
-            from .sen3_ocr_hybrid import HybridScanner
-            self.scanner = HybridScanner(WORKER, self.stage_current)
-        self.worker = self.scanner if hybrid else worker
         self.hybrid = hybrid
-        self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cs3-ocr")
-        self.job = self.future = None
+        self.job = None
         self.disabled = None
         self.reset(None)
 
-    def reset(self, capture_ns):
+    def reset(self, capture_ns, *, row_bounds=None):
         self.capture_ns = int(capture_ns) if capture_ns else None
+        self.row_bounds = row_bounds
         self.bound_ns = None
         self.native = "pending"
         self.selected = {}
@@ -177,9 +181,12 @@ class OcrFallback:
         view = self.viewport.latest(self.pid)
         self.used_gesture = view["ocr_gesture"] if view else 0
 
-    def retire(self, retired_ns):
-        if self.job is not None and self.job.page == self.active.page_id:
+    def interrupt(self, retired_ns):
+        if self.job is not None and self.job.retired_ns is None:
             self.job.retired_ns = retired_ns
+
+    def retire(self, retired_ns):
+        self.interrupt(retired_ns)
         self.reset(None)
 
     def should_preserve_position(self):
@@ -197,36 +204,14 @@ class OcrFallback:
             return view
         return None
 
-    def stage_current(self, job):
-        if self.closing or job.retired_ns is not None or job.page != self.active.page_id:
+    def job_current(self, job):
+        if job.retired_ns is not None or job.page != self.active.page_id:
             return False
         view = self.current_view()
         return bool(view and (view["epoch"], view["hwnd"]) == (job.view["epoch"], job.view["hwnd"]) and
                     (self.native != "qualified" or job.purpose == "native-control") and
                     (job.purpose != SUBTITLE_PURPOSE or (self.subtitle_requested(view) and
                                                          not self.lookup_requested(view))))
-
-    def poll(self, *, closing=False):
-        if self.future and self.future.done():
-            self.complete(*self.future.result(), closing=closing)
-            self.future = self.job = None
-        if closing or self.future or not self.capture_ns:
-            return
-        view = self.current_view()
-        if not view:
-            return
-        now = perf_counter_ns()
-        job = self.dictionary_job(view, now) if self.dictionary_ocr and not self.disabled else None
-        if job is None and self.subtitle_placement:
-            job = self.subtitle_job(view, now)
-        if job is not None:
-            self.job = job
-            worker = self.worker
-            if job.purpose == SUBTITLE_PURPOSE:
-                worker = self.subtitle_worker
-                if job.attempt > 1 and self.scanner and self.scanner.panel_installed:
-                    worker = self.scanner
-            self.future = self.pool.submit(worker, job)
 
     def dictionary_job(self, view, now):
         recorder = self.active.specimens
@@ -259,7 +244,8 @@ class OcrFallback:
         text, indices = self.active.projection
         return Job(self.active.page_id, self.active.position_revision, view, now, self.attempts, purpose,
                    recorder is not None and not self.retained, self.bound_ns is not None, text, indices,
-                   share_subtitle=self.subtitle_placement and self.bound_ns is not None and self.native != "qualified")
+                   share_subtitle=self.subtitle_placement and self.bound_ns is not None and self.native != "qualified",
+                   row_bounds=self.row_bounds)
 
     def lookup_requested(self, view):
         return self.dictionary_ocr and not self.disabled and self.lookup and view["shift"] and self.bound_ns
@@ -313,6 +299,8 @@ class OcrFallback:
         if job.purpose == SUBTITLE_PURPOSE:
             self.complete_subtitle(job, frame, cells, current=current and self.subtitle_requested(view))
             return
+        if job.row_bounds is not None and cells:
+            cells, frame["alignment"] = job.restrict_cells(cells, frame.get("alignment", {}))
         reason = frame.get("error", frame.get("alignment", {}).get("state", "no-reliable-match"))
         if not current:
             disposition = "stale"
@@ -389,6 +377,61 @@ class OcrFallback:
                             lookup_text=job.text, lookup_indices=job.indices,
                             **{key: frame[key] for key in ("provider", "geometry") if key in frame})
         return "geometry-replaced" if conflict else "published"
+
+
+class OcrFallback(_OcrSurface):
+    """Serialize both surfaces on the same capture worker and optional OCR models."""
+
+    def __init__(self, active, pid, viewport, lookup, controls, *, worker=scan, hybrid=False,
+                 dictionary_ocr=True, subtitle_placement=False):
+        super().__init__(active, pid, viewport, lookup, controls, hybrid, dictionary_ocr, subtitle_placement)
+        if active.notebook is not None:
+            active.notebook.ocr = _OcrSurface(active.notebook, pid, viewport, lookup, 0, hybrid,
+                                              dictionary_ocr, subtitle_placement=False)
+        self.subtitle_worker = (lambda job: scan(job, current=lambda: self.stage_current(job))) if worker is scan else worker
+        self.closing = False
+        self.scanner = None
+        if hybrid or subtitle_placement:
+            from .sen3_ocr_hybrid import HybridScanner
+            self.scanner = HybridScanner(WORKER, self.stage_current)
+        self.worker = self.scanner if hybrid else worker
+        self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cs3-ocr")
+        self.future = None
+        self.running = None
+
+    def current_surface(self):
+        notebook = self.active.notebook
+        if notebook is not None and notebook.page_id is not None and notebook.ocr.current_view():
+            return notebook.ocr
+        return self
+
+    def stage_current(self, job):
+        return (not self.closing and self.running is self.current_surface() and
+                self.running.job is job and self.running.job_current(job))
+
+    def poll(self, *, closing=False):
+        if self.future and self.future.done():
+            self.running.complete(*self.future.result(), closing=closing)
+            self.running.job = self.future = self.running = None
+        if closing or self.future:
+            return
+        surface = self.current_surface()
+        view = surface.current_view() if surface.capture_ns else None
+        if not view:
+            return
+        now = perf_counter_ns()
+        job = surface.dictionary_job(view, now) if surface.dictionary_ocr and not surface.disabled else None
+        if job is None and surface.subtitle_placement:
+            job = surface.subtitle_job(view, now)
+        if job is not None:
+            self.running = surface
+            surface.job = job
+            worker = self.worker
+            if job.purpose == SUBTITLE_PURPOSE:
+                worker = self.subtitle_worker
+                if job.attempt > 1 and self.scanner and self.scanner.panel_installed:
+                    worker = self.scanner
+            self.future = self.pool.submit(worker, job)
 
     def close(self):
         self.closing = True

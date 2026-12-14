@@ -167,9 +167,9 @@ if (!process.versions.electron) {
       Object.assign(fixturePopup.style, { position: 'fixed', left: '520px', top: '350px',
         width: '80px', height: '80px', background: 'rgb(250, 20, 40)' });
       document.body.append(fixturePopup);
-      function fixtureResult(id) {
+      function fixtureResult(id, query) {
         window.dispatchEvent(new MessageEvent('message', { source: fixturePopup.contentWindow,
-          origin: 'chrome-extension://fixture', data: { type: 'shizuru-yomitan-content', id, ready: true } }));
+          origin: 'chrome-extension://fixture', data: { type: 'shizuru-yomitan-content', id, query, ready: true } }));
       }
       fixtureResult(request);
     `);
@@ -292,7 +292,46 @@ if (!process.versions.electron) {
     assert.deepEqual(subtitleCommands(voiceStart).map(event => event.kind), [8, 7]);
     assert.equal(records.slice(voiceStart).some(event => [0, 3].includes(event.kind)), false);
     assert.equal(viewportWrites, writesBefore, 'Active Voice never requests placement');
-    const logs = readFileSync(logPath, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    const voiceAgain = records.length;
+    voice(4);
+    voiceResult(4);
+    await waitFor(8, voiceAgain);
+    const notebookStart = records.length;
+    const notebook = fields => backend.send({ type: 'notebook', session_id, occurrence_id: page_id,
+      dismissal_bound: true, ...fields });
+    notebook({ state: 'pending', captured_ns: '302' });
+    await waitFor(3, notebookStart, record => record.id === 0);
+    await waitFor(0, notebookStart);
+    notebook({ state: 'sampled', position_source: 'native-qualified', position_revision: 1, lookup_text: '検証',
+      cells: [740, 780].map((left, char_index) => ({ char_index, ...bounds(left, 120) })) });
+    const notebookGate = await waitFor(3, notebookStart, record => record.id > freshGate.id);
+    input(notebookGate.id, true, []);
+    await waitFor(9, notebookStart, record => record.id === notebookGate.id && record.pixels.first);
+    assert.equal(await lookupContents.executeJavaScript('lookupTarget.textContent'), '検証');
+    const notebookId = await lookupContents.executeJavaScript('fixtureResult(request, "仮の見出し"); request');
+    await waitFor(9, notebookStart, record => record.id === notebookGate.id && record.pixels.popup);
+    const pointer = records.length;
+    input(notebookGate.id, true, [], [800, 140]);
+    await waitFor(9, pointer, record => record.pixels.second && !record.pixels.popup);
+    assert.equal(await lookupContents.executeJavaScript('lookupTarget.textContent'), '証');
+    const exited = records.length;
+    notebook({ state: 'invalidated' });
+    await waitFor(0, exited);
+    await waitFor(3, exited, record => record.id > notebookGate.id);
+    input(notebookGate.id, true, []);
+    await lookupContents.executeJavaScript(`fixtureResult(${notebookId})`);
+    await delay(100);
+    assert.equal(await lookupContents.executeJavaScript('lookupTarget.textContent'), '');
+    assert.equal(records.slice(exited).some(record => record.kind === 9), false);
+    assert.deepEqual(subtitleCommands(notebookStart), [], 'notebook input leaves Active Voice visible');
+    assert.equal(viewportWrites, writesBefore, 'notebook lookup never requests subtitle placement');
+    const raw = readFileSync(logPath, 'utf8');
+    assert.doesNotMatch(raw, /検証|仮の見出し|lookup_text/);
+    const logs = raw.trim().split('\n').map(line => JSON.parse(line));
+    assert.deepEqual(logs.filter(e => e.type === 'notebook-selection').map(e => [e.input, e.captured_index]),
+      [['keyboard', 0], ['mouse', 1]]);
+    assert.ok(logs.some(e => e.type === 'notebook-popup' && e.occurrence_id === page_id &&
+      e.request === notebookId && e.visible));
     const voiceLogs = logs.filter(event => event.type === 'translation-active-voice');
     assert.ok(voiceLogs.length && voiceLogs.every(event => !('text' in event) && event.source.record_index === 12));
     const ready = logs.find(event => event.type === 'test-target-ready' && event.page_id === 1);

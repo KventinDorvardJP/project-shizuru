@@ -78,7 +78,8 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
     @contextmanager
     def session(pid, image):
         def publish(event):
-            if event["type"] in ("position-ocr", "subtitle-area", "mouse-lookup", "active-voice-hook"):
+            if event["type"] in ("position-ocr", "subtitle-area", "mouse-lookup", "active-voice-hook",
+                                  "notebook", "notebook-hook", "notebook-native", "notebook-ocr"):
                 emit(event)
                 return
             if event["type"] == "active-voice":
@@ -129,7 +130,8 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
             if not logging:
                 status(terminal)
 
-        diagnostic = ActivePageDiagnostics(emit=publish, shadow=shadow, active_voice=voices is not None)
+        diagnostic = ActivePageDiagnostics(emit=publish, shadow=shadow, active_voice=voices is not None,
+                                           notebook=lookup)
         if ocr or auto_subtitles:
             from .sen3_ocr import OcrFallback
             diagnostic.ocr = OcrFallback(diagnostic, pid, viewport, lookup, specimens.controls if specimens else 0,
@@ -152,7 +154,7 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
             emit({"type": "session-end", **identity})
 
     flags = dict(shadow=shadow, specimens=specimens is not None, ocr=ocr or auto_subtitles,
-                 active_voice=voices is not None)
+                 active_voice=voices is not None, notebook=lookup)
     mouse_source_error = None
     try:
         source = positioning_source(**flags, mouse_lookup=mouse_lookup)

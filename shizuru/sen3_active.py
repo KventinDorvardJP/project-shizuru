@@ -5,6 +5,7 @@ import re
 from copy import copy
 from dataclasses import asdict, replace
 from time import perf_counter_ns
+from unicodedata import category
 from uuid import uuid4
 
 from . import sen3
@@ -13,13 +14,17 @@ from .sen3_positioning import map_page, map_ruby_page, map_trailing_empty_page
 
 
 SYSTEM_COLOR = {"family": "system-color", "entry": "exact-start"}
+NOTEBOOK_HEIGHT = 32
+NOTEBOOK_PITCH = 36
+NOTEBOOK_MAX_ADVANCE = 26
 
 
 def native_cells_in_bounds(cells):
     return all(0 <= cell.left < cell.right <= 1920 and 0 <= cell.top < cell.bottom <= 1080 for cell in cells)
 
 
-def positioning_source(*, shadow=False, specimens=False, ocr=False, mouse_lookup=None, active_voice=False):
+def positioning_source(*, shadow=False, specimens=False, ocr=False, mouse_lookup=None,
+                       active_voice=False, notebook=False):
     names = ("sen3_sample.js", "sen3_active.js")
     if shadow:
         names += ("sen3_shadow.js",)
@@ -29,11 +34,13 @@ def positioning_source(*, shadow=False, specimens=False, ocr=False, mouse_lookup
     if mouse_lookup is not None:
         names += ("sen3_mouse.js",)
         flags += f'const SHIZURU_MOUSE_EVENT = {json.dumps(f"Local\\ShizuruMouse-{mouse_lookup}")};\n'
-    if active_voice:
-        try:
-            flags += sen3.SCRIPT.with_name("sen3_active_voice.js").read_text(encoding="utf-8") + "\n"
-        except (OSError, UnicodeError):
-            status("Active Voice unavailable: could not load the optional observer.")
+    for enabled, label, filename in ((active_voice, "Active Voice", "sen3_active_voice.js"),
+                                     (notebook, "Battle Notebook", "sen3_notebook.js")):
+        if enabled:
+            try:
+                flags += sen3.SCRIPT.with_name(filename).read_text(encoding="utf-8") + "\n"
+            except (OSError, UnicodeError):
+                status(f"{label} unavailable: could not load the optional observer.")
     source = sen3.capture_source(*names)
     return '"use strict";\n' + flags + source if flags else source
 
@@ -96,8 +103,122 @@ def map_measured_projection(capture, runs, retained, spans):
     return cells, projection
 
 
+def capture_clock(stamp):
+    # Receipt time cannot prove freshness across a focus or viewport change.
+    return (isinstance(stamp, str) and len(stamp) <= 20 and stamp.isascii() and stamp.isdigit()
+            and 0 < int(stamp) <= perf_counter_ns())
+
+
+class NotebookLookup:
+    """One display-bound Japanese description, independent of dialogue and subtitles."""
+
+    specimens = None
+
+    def __init__(self, active):
+        self.active = active
+        self.session_id = active.session_id
+        self.last_id = 0
+        self.page_id = None
+        self.projection = None
+        self.ocr = None
+
+    def emit(self, event):
+        # OCR uses page IDs internally. Never mix notebook IDs into dialogue diagnostics.
+        occurrence = event.pop("page_id")
+        self.active.emit({**event, "type": "notebook-ocr", "occurrence_id": occurrence})
+
+    def publish(self, state, cells=(), **detail):
+        self.active.emit({"type": "notebook", "session_id": self.session_id, "occurrence_id": self.page_id,
+                          "state": state, "cells": [asdict(cell) for cell in cells], **detail})
+
+    def retire(self, reason):
+        if self.page_id is None:
+            return
+        if self.ocr is not None:
+            self.ocr.retire(perf_counter_ns())
+        self.publish("invalidated", reason=reason)
+        self.page_id = self.projection = None
+
+    @staticmethod
+    def row_bounds(text, origin):
+        # Exclude other notebook fields. This envelope never supplies a character box.
+        if not isinstance(origin, dict):
+            return None
+        x, y = origin.get("x"), origin.get("y")
+        if (type(x) not in (int, float) or type(y) not in (int, float) or
+                not 0 <= x < 1920 or not 0 <= y < 1080):
+            return None
+        bounds = {}
+        start = 0
+        for row in text.split("\n"):
+            if y + NOTEBOOK_HEIGHT > 1080:
+                return None
+            area = x, y, x + NOTEBOOK_MAX_ADVANCE * len(row), y + NOTEBOOK_HEIGHT
+            bounds.update(dict.fromkeys(range(start, start + len(row)), area))
+            start += len(row) + 1
+            y += NOTEBOOK_PITCH
+        return bounds
+
+    def handle(self, payload):
+        occurrence = payload.get("occurrenceId")
+        state = payload.get("state")
+        if type(occurrence) is not int or not 0 < occurrence < 2 ** 53:
+            return
+        if state == "pending" and occurrence > self.last_id:
+            self.retire("replaced")
+            self.last_id = occurrence
+            stamp, text = payload.get("capturedNs"), payload.get("text")
+            # Only plain descriptions with verified authored line breaks are admitted.
+            if (not capture_clock(stamp) or not isinstance(text, str) or len(text) > 4096 or
+                    any(not row.strip() for row in text.split("\n")) or "#" in text or "\\" in text or
+                    any(c != "\n" and category(c) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for c in text)):
+                return
+            bounds = self.row_bounds(text, payload.get("origin"))
+            if not bounds:
+                return
+            self.page_id = occurrence
+            self.projection = lookup_projection(text)
+            self.x, self.y = bounds[0][:2]
+            self.position_revision = 0
+            self.native = False
+            if self.ocr is not None:
+                self.ocr.reset(stamp, row_bounds=bounds)
+                self.ocr.bound_ns = int(stamp)
+                if self.ocr.current_view():
+                    self.active.ocr.interrupt(int(stamp))
+            self.publish("pending", captured_ns=stamp, dismissal_bound=True, scalar_count=len(text))
+        elif occurrence == self.page_id and state == "invalidated":
+            reason = payload.get("reason")
+            self.retire(reason if isinstance(reason, str) and re.fullmatch("[a-z0-9-]+", reason) else "retired")
+        elif occurrence == self.page_id and state == "sampled" and not self.native:
+            text, _ = self.projection
+            try:
+                runs = payload["runs"]
+                if not isinstance(runs, list) or any(
+                    not isinstance(run, dict) or any(type(run[k]) not in (int, float) for k in ("x", "y")) or
+                    run["x"] != self.x or run["y"] != self.y + i * NOTEBOOK_PITCH or
+                    run["height"] != NOTEBOOK_HEIGHT or not isinstance(run["advances"], list)
+                    for i, run in enumerate(runs)
+                ):
+                    raise ValueError("invalid notebook rows")
+                cells = map_page(text, runs, measured_advances=True)
+                if not native_cells_in_bounds(cells):
+                    raise ValueError("notebook rows outside native viewport")
+            except (KeyError, TypeError, ValueError, OverflowError):
+                # Preserve independently eligible OCR even if the native pass is incomplete.
+                self.active.emit({"type": "notebook-native", "session_id": self.session_id,
+                                  "occurrence_id": occurrence, "state": "unavailable", "reason": "invalid-rows"})
+                return
+            self.native = True
+            if self.ocr is not None:
+                self.ocr.native = "qualified"
+            self.position_revision += 1
+            self.publish("sampled", cells, position_revision=self.position_revision, position_source="native-qualified",
+                         dismissal_bound=True, lookup_text=text)
+
+
 class ActivePageDiagnostics:
-    def __init__(self, emit=None, *, shadow=False, active_voice=False):
+    def __init__(self, emit=None, *, shadow=False, active_voice=False, notebook=False):
         self.session_id = uuid4().hex
         self.emit = emit if emit is not None else self.log
         self.last_id = 0
@@ -105,6 +226,7 @@ class ActivePageDiagnostics:
         self.active_voice = active_voice and emit is not None
         self.last_voice_id = 0
         self.voice_id = None
+        self.notebook = NotebookLookup(self) if notebook and emit is not None else None
         self.text = None
         self.position_revision = 0
         self.shadow_enabled = shadow
@@ -122,6 +244,7 @@ class ActivePageDiagnostics:
         diagnostics.emit = lambda _event: None
         diagnostics.ocr = None
         diagnostics.active_voice = False
+        diagnostics.notebook = None
         return diagnostics
 
     @staticmethod
@@ -186,6 +309,8 @@ class ActivePageDiagnostics:
         # The capture host clears the attachment before draining the OCR worker.
         if reason is None:
             self.retire_voice("session-end")
+            if self.notebook is not None:
+                self.notebook.retire("session-end")
         self.clear_page(reason, retired_ns)
 
     def clear_page(self, reason=None, retired_ns=None):
@@ -217,9 +342,7 @@ class ActivePageDiagnostics:
             self.retire_voice("replaced")
             self.last_voice_id = occurrence
             stamp = payload.get("capturedNs")
-            # Receipt time cannot prove freshness across a focus or viewport change.
-            if not (isinstance(stamp, str) and len(stamp) <= 20 and stamp.isascii() and stamp.isdigit()
-                    and 0 < int(stamp) <= perf_counter_ns()):
+            if not capture_clock(stamp):
                 return
             self.voice_id = occurrence
             self.emit({"type": "active-voice", "session_id": self.session_id, "occurrence_id": occurrence,
@@ -227,6 +350,15 @@ class ActivePageDiagnostics:
 
     def handle(self, payload):
         kind = payload.get("type")
+        if kind in ("notebook", "notebook-hook"):
+            if self.notebook is not None and payload.get("game") == sen3.GAME_ID:
+                if kind == "notebook":
+                    self.notebook.handle(payload)
+                elif payload.get("state") in ("ready", "unavailable"):
+                    if payload["state"] == "unavailable":
+                        self.notebook.retire("observer-unavailable")
+                    self.emit({"type": kind, "session_id": self.session_id, "state": payload["state"]})
+            return
         if kind in ("active-voice", "active-voice-hook"):
             if self.active_voice and payload.get("game") == sen3.GAME_ID:
                 if kind == "active-voice":

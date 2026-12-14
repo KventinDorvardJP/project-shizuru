@@ -743,8 +743,18 @@ function installHooks() {
             activeVoice = "unavailable";
         }
     }
+    let notebook;
+    if (typeof installNotebook === "function") {
+        try {
+            installNotebook(image, positioning.captureTime);
+            notebook = "ready";
+        } catch (_) {
+            notebook = "unavailable";
+        }
+    }
     send({ type: "ready" });
     if (activeVoice) send({ type: "active-voice-hook", game: "sen3", state: activeVoice });
+    if (notebook) send({ type: "notebook-hook", game: "sen3", state: notebook });
     if (typeof SHIZURU_MOUSE_EVENT !== "undefined") {
         try {
             installMouseRecenter(image, SHIZURU_MOUSE_EVENT);

@@ -174,13 +174,23 @@ function updateSubtitle(next) {
     subtitleStatus: Boolean(next.status), width: next.width, height: next.height, epoch: next.epoch }, key);
 }
 
+function readingIdentity() {
+  const session_id = state.session.session_id;
+  return state.notebook ? { session_id, surface: 'notebook', occurrence_id: state.notebook.occurrence_id }
+    : { session_id, page_id: state.page.page_id };
+}
+
+function readingLabel() {
+  return state.notebook ? `notebook ${state.notebook.occurrence_id}` : `page ${state.page?.page_id ?? '—'}`;
+}
+
 function update() {
-  const suppression = state.page && state.presentation();
-  const occurrence = suppression && `session ${state.session.session_id} page ${state.page.page_id}`;
+  const suppression = state.reading && state.presentation();
+  const occurrence = suppression && `session ${state.session.session_id} ${readingLabel()}`;
   const suppressionLog = suppression && `Overlay suppressed (${occurrence}): ${suppression}.`;
   if (suppressionLog !== lastSuppression && suppressionLog) {
     overlayMessage(suppressionLog);
-    log?.suppression(state.session.session_id, state.page.page_id, suppression);
+    if (!state.notebook) log?.suppression(state.session.session_id, state.page.page_id, suppression);
   }
   lastSuppression = suppressionLog;
   const candidate = state.lookupPage();
@@ -199,7 +209,7 @@ function update() {
       log?.record('test-target-ready', { session_id, page_id, form: next.target, source,
         viewport_epoch: state.view.epoch, position_revision: state.positionRevision });
     }
-    if (selection) overlayMessage(`Lookup page ${state.page.page_id} cell ${selection.box.index}, request ${selection.id}.`);
+    if (selection) overlayMessage(`Lookup ${readingLabel()} cell ${selection.box.index}, request ${selection.id}.`);
     renderLayer(overlayLayer, next && { ...next, targetKey, subtitle: null, lookupGate: lookup.gate, lookupHold }, key);
   }
   updateSubtitle(next);
@@ -209,9 +219,10 @@ function update() {
 
 function suppressFrame(layer, reason) {
   const session = state.session.session_id;
-  const page = state.page?.page_id;
-  overlayMessage(`Overlay suppressed (session ${session} page ${page ?? '—'}): ${reason}.`);
-  log?.suppression(session, page, reason);
+  const notebook = layer === overlayLayer && state.notebook;
+  const label = notebook ? readingLabel() : `page ${state.page?.page_id ?? '—'}`;
+  overlayMessage(`Overlay suppressed (session ${session} ${label}): ${reason}.`);
+  if (!notebook) log?.suppression(session, state.page?.page_id, reason);
   layer.waiting = false;
   clearTimeout(layer.timeout);
   layer.surface.webContents.stopPainting();
@@ -385,12 +396,16 @@ async function start() {
         log?.record('test-target-popup', { session_id: state.session.session_id, page_id: state.page.page_id,
           form, source: state.page.position_source, request: popup.id, visible: popup.visible });
       }
+      if (state.notebook) {
+        log?.record('notebook-popup', { ...readingIdentity(), request: popup.id, visible: popup.visible });
+      }
       if (popup.visible) {
-        overlayMessage(`Yomitan result ${popup.id}: ${popup.query} at ${JSON.stringify(popup.bounds)}.`, true);
-        if (pendingShift && pendingShift.page === state.page.page_id) {
-          log?.record('lookup-first-popup', { session_id: state.session.session_id, page_id: state.page.page_id,
-            viewport_epoch: state.view.epoch, gesture: ocrGesture, source: state.page.position_source,
-            provider: state.page.provider, shift_to_popup_ms: performance.now() - pendingShift.time });
+        const label = state.notebook ? readingLabel() : popup.query;
+        overlayMessage(`Yomitan result ${popup.id}: ${label} at ${JSON.stringify(popup.bounds)}.`, true);
+        if (pendingShift && pendingShift.page === state.readingId) {
+          log?.record('lookup-first-popup', { ...readingIdentity(),
+            viewport_epoch: state.view.epoch, gesture: ocrGesture, source: state.reading.position_source,
+            provider: state.reading.provider, shift_to_popup_ms: performance.now() - pendingShift.time });
         }
         pendingShift = undefined;
       }
@@ -441,7 +456,7 @@ async function start() {
       if (values.ocr && ocrHeld !== snapshot.shift) {
         ocrHeld = snapshot.shift;
         if (ocrHeld) ocrGesture++;
-        pendingShift = ocrHeld ? { time: performance.now(), page: state.page?.page_id } : undefined;
+        pendingShift = ocrHeld ? { time: performance.now(), page: state.readingId } : undefined;
         sendViewport(state.view);
       }
       if (snapshot.pointerActive && !mouseReady) {
@@ -451,13 +466,13 @@ async function start() {
       const previous = lookup.request;
       const steps = lookup.input(snapshot);
       if (lookup.request !== previous) {
-        if (logMode === 'full' && snapshot.pointerActive && lookup.pointerSelected) {
-          const selection = lookup.selection();
-          log?.record('mouse-lookup-selection', { session_id: state.session.session_id, page_id: state.page.page_id,
-            viewport_epoch: snapshot.epoch, position_revision: state.positionRevision,
-            source: state.page.position_source, captured_index: selection.box.index, request: selection.id });
-        }
         const selection = lookup.selection();
+        if (logMode === 'full' && selection && (state.notebook || (snapshot.pointerActive && lookup.pointerSelected))) {
+          log?.record(state.notebook ? 'notebook-selection' : 'mouse-lookup-selection', { ...readingIdentity(),
+            viewport_epoch: snapshot.epoch, position_revision: state.readingRevision,
+            input: lookup.pointerSelected ? 'mouse' : 'keyboard',
+            source: state.reading.position_source, captured_index: selection.box.index, request: selection.id });
+        }
         const form = selection && state.testTarget();
         if (form) {
           const input = lookup.pointerSelected ? 'mouse' : 'keyboard';
@@ -538,6 +553,18 @@ async function start() {
         update();
         overlayMessage(`Mouse lookup unavailable (${event.reason}). Keyboard lookup remains available.`);
       } else enableMouseIfReady();
+      return;
+    }
+    if (['notebook', 'notebook-hook', 'notebook-ocr', 'notebook-native'].includes(event.type)) {
+      if (stopping || event.session_id !== state.session?.session_id) return;
+      const { type, cells, text, lookup_text, lookup_indices, ...detail } = event;
+      if (cells) detail.cell_count = cells.length;
+      log?.record(type, detail);
+      console.error(JSON.stringify({ type, ...detail }));
+      if (type === 'notebook') {
+        state.backend(event);
+        update();
+      }
       return;
     }
     if (event.type === 'active-voice-hook' || event.type === 'active-voice' ||

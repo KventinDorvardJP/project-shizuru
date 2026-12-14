@@ -195,6 +195,8 @@ class HybridScanner:
             except (KeyError, TypeError, ValueError, OverflowError):
                 stage = {"provider": provider, "geometry": geometry, "crop": box}
                 cells, alignment = [], {"state": "invalid-provider-geometry"}
+            # A match in unrelated UI must not prevent a later stage from trying.
+            cells, alignment = job.restrict_cells(cells, alignment)
             stage["alignment"] = alignment
             stages.append(stage)
             decisions.append({"provider": provider, "geometry": geometry, "crop": box,
