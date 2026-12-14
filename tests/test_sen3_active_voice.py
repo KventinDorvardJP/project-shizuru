@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from shizuru import sen3_active_voice as active, sen3_localization as local
+from shizuru.engines.phyre.sen3 import sen3_active_voice as active, sen3_localization as local
 from shizuru.translation import ProviderUnavailable
 
 

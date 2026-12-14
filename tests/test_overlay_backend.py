@@ -196,7 +196,7 @@ class OverlayBackendTests(unittest.TestCase):
             patch.object(overlay_backend, "run_capture", side_effect=capture),
             patch.object(overlay_backend, "open_official_english", return_value=page_lookup),
             patch.object(overlay_backend, "open_active_voice", return_value=provider) as open_provider,
-            patch("shizuru.sen3_ocr.OcrFallback"),
+            patch("shizuru.engines.phyre.sen3.sen3_ocr.OcrFallback"),
         ):
             overlay_backend.run_overlay_backend(Mock(), logging=True, lookup=True, ocr=True, auto_subtitles=True,
                                                 official_index="index")

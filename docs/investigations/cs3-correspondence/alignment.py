@@ -5,9 +5,9 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from shizuru.sen3_correspondence import Comparison as IndependentComparison
-from shizuru.sen3_correspondence import SELECTOR_IF, shared_blocks, without_menu_label, without_targets
-from shizuru.sen3_localization_pages import PREFIX, page_match, read_pages
+from shizuru.engines.phyre.sen3.sen3_correspondence import Comparison as IndependentComparison
+from shizuru.engines.phyre.sen3.sen3_correspondence import SELECTOR_IF, shared_blocks, without_menu_label, without_targets
+from shizuru.engines.phyre.sen3.sen3_localization_pages import PREFIX, page_match, read_pages
 
 
 @lru_cache(maxsize=1024)

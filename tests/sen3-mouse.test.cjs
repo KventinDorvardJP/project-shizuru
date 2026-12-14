@@ -4,7 +4,7 @@ const { join } = require('node:path');
 const { test } = require('node:test');
 const { runInNewContext } = require('node:vm');
 
-const source = readFileSync(join(__dirname, '..', 'shizuru', 'sen3_mouse.js'), 'utf8');
+const source = readFileSync(join(__dirname, '..', 'shizuru', 'engines', 'phyre', 'sen3', 'sen3_mouse.js'), 'utf8');
 
 function game({ mismatch, failAttach } = {}) {
   const calls = [];

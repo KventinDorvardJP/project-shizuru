@@ -9,7 +9,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from shizuru import overlay_backend
 from shizuru.__main__ import main
-from shizuru.sen3_active import ActivePageDiagnostics, positioning_source
+from shizuru.engines.phyre.sen3.sen3_active import ActivePageDiagnostics, positioning_source
 
 
 def study_source(**flags):

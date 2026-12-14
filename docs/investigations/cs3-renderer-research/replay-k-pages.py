@@ -5,7 +5,7 @@ from collections import Counter
 from pathlib import Path
 
 from body_correspondence import compare
-from shizuru.sen3_specimen_replay import read_specimen
+from shizuru.engines.phyre.sen3.sen3_specimen_replay import read_specimen
 
 
 def prefix(record):

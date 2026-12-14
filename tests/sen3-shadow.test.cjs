@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { readFileSync } = require('node:fs');
 const vm = require('node:vm');
-const { shadowPlan, finishShadowInvocation } = require('../shizuru/sen3_shadow.js');
+const { shadowPlan, finishShadowInvocation } = require('../shizuru/engines/phyre/sen3/sen3_shadow.js');
 
 const voice = [0x11, 2, 3, 0, 0];
 const bytes = (...parts) => Buffer.concat(parts.map(part => Buffer.from(part)));
@@ -92,7 +92,7 @@ test('the production plan derives from a preparation snapshot and keeps the deco
     readByteArray: length => Uint8Array.from(source.subarray(offset, offset + length)).buffer,
   });
   const bundle = ['sen3_shadow.js', 'sen3.js'].map(name =>
-    readFileSync(require.resolve('../shizuru/' + name), 'utf8')).join('\n');
+    readFileSync(require.resolve('../shizuru/engines/phyre/sen3/' + name), 'utf8')).join('\n');
   const context = { module: { exports: {} }, address: cursor(0) };
   const pages = vm.runInNewContext(bundle + '\ndecodePages(address, true);', context);
   const page = pages[1];
@@ -143,7 +143,7 @@ function observeWindow({ command = false } = {}) {
   let bound = true;
   let prepared = true;
   context.stillPrepared = () => prepared;
-  const source = readFileSync(require.resolve('../shizuru/sen3_shadow.js'), 'utf8');
+  const source = readFileSync(require.resolve('../shizuru/engines/phyre/sen3/sen3_shadow.js'), 'utf8');
   vm.runInNewContext(source + '\nreadShadowDraw = c => { if (c.error) throw new Error(c.error); return c.draw; };\n' +
     'watchShadowWindow(sites, { entries: [entry] }, dismissal, stillPrepared, finish);', context);
   const parser = callbacks.get(sites.parser.value);

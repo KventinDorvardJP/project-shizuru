@@ -7,7 +7,7 @@ import struct
 
 from .sen3 import IMAGE_NAME, IMAGE_SHA256
 from .sen3_localization import Unavailable, _stamp, image_stamp, read_snapshot
-from .translation import ProviderUnavailable
+from shizuru.translation import ProviderUnavailable
 
 
 _TABLES = (

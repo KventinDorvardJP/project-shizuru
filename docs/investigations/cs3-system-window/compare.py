@@ -9,7 +9,7 @@ import sys
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parents[2]), str(HERE.parent / "cs3-renderer-research")]
 from system_window_evidence import MSG_SLOT, clean_body, leading_steps, measured_rows, slot_delta
-from shizuru.sen3_active import lookup_projection
+from shizuru.engines.phyre.sen3.sen3_active import lookup_projection
 
 
 def typed(owner, record, command, *, active=True):

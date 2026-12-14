@@ -13,12 +13,12 @@ from threading import Condition, Lock, Thread
 from time import perf_counter_ns, time_ns
 
 from . import sen3
-from .capture import status
+from shizuru.capture import status
 
 SCHEMA = "shizuru.cs3-native-specimen"
 VERSION = 2
 MAX_PACKET = 2 * 1024 * 1024
-SPECIMEN_DIRECTORY = Path(__file__).resolve().parents[1] / ".local" / "cs3-specimens"
+SPECIMEN_DIRECTORY = Path(__file__).resolve().parents[4] / ".local" / "cs3-specimens"
 FILE_NAME = re.compile(r"cs3-\d+-[0-9a-f]{32}-\d+-(failure|control)\.json\.gz")
 PIXEL_NAME = re.compile(r"(cs3-\d+-[0-9a-f]{32}-\d+)\.bgra\.gz")
 

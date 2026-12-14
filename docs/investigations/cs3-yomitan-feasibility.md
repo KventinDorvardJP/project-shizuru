@@ -4,7 +4,7 @@ Issue [#9](https://github.com/KventinDorvardJP/project-shizuru/issues/9). Starte
 
 ## Setup and bridge
 
-Use the [README setup](../../README.md#experimental-in-game-yomitan-lookup). The live run used the existing GameSentenceMiner checkout at `bb62e5b799ce0b02662d3b92964bc6d784916945` and Yomitan `26.10.12.0`. A local JMdict English archive imported into Shizuru's isolated session reported `JMdict [2026-11-25]`. Both reference checkouts and dictionary profiles were left in place. [Bridge provenance](../../licenses/overlay-provenance.md#issue-9-lookup-trial)
+Use the [README setup](../../README.md#in-game-yomitan-lookup). The live run used the existing GameSentenceMiner checkout at `bb62e5b799ce0b02662d3b92964bc6d784916945` and Yomitan `26.10.12.0`. A local JMdict English archive imported into Shizuru's isolated session reported `JMdict [2026-11-25]`. Both reference checkouts and dictionary profiles were left in place. [Bridge provenance](../../licenses/overlay-provenance.md#issue-9-lookup-trial)
 
 Start `npm.cmd --prefix overlay start -- --full-client --yomitan --indices --log` and wait for the capture ready message in the terminal. In the game, reopen Jessica's 4/23 camp conversation, fully reveal the first page and wait for the native cells. Hold Shift, tap Right across the authored rows and press Up and Down over a long result. The presenter and capture backend are the same ones used by diagnostic mode.
 

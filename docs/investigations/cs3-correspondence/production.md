@@ -39,6 +39,8 @@ Synthetic tests exercise a faithful official rewrite, exact spans and continuati
 
 Preparation took 11.07 s and wrote a 982,655-byte gzip index. Opening the index and verifying the executable took 190 ms. The first verified lookup per mapped resource had a 427 µs median and an 881 µs p95 over 399 resources. An additional 20 calls per resource on the same cached pair had a 53 µs median and 135 µs p95. First-use timings followed the corpus read and represent a warm OS file cache. The cached reader checks file stamps on each call. Cold storage and live frame pacing were outside this measurement.
 
+To reproduce the **historical #20 comparison**, use a separate worktree at [`fdbb98e`](https://github.com/KventinDorvardJP/project-shizuru/commit/fdbb98e2d7cf860606d612daf6c882835f43f32e) and the original #20 index. The comparison uses the checkout's page parser to reconstruct #17 expectations. The [#42 system forms](../cs3-system-reading/README.md#reproduction) expanded that parser, so a current checkout can fail the historical equality assertion even with the original index. For the current reader, use the #42 comparison with both index revisions.
+
 Build and prepare using the [production setup](../../specifications/cs3-local-official-english.md#prepare-and-check-an-installation). Recreate the research environment and baseline index using the [#17 reproduction steps](README.md#reproduction) if they are unavailable. From the repository root:
 
 ```powershell

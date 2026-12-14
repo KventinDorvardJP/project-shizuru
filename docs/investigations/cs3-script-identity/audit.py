@@ -12,7 +12,7 @@ from time import perf_counter
 from scripts import Alignment, PREFIX, Script, Unsupported, correspondence, digest, pages
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from shizuru.sen3 import IMAGE_SHA256
+from shizuru.engines.phyre.sen3.sen3 import IMAGE_SHA256
 
 SITES = {0x3d96e1: 0x22, 0x3e0408: 0x24}
 

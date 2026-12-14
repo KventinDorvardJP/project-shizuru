@@ -22,7 +22,7 @@ All 220 individual failure records have zero visits. The detailed messages give 
 
 There are 219 distinct failed body strings. The longest decoded line occupies 69 UTF-8 bytes, within the sampler's 96-byte per-run limit if the native run equals that line. In 83 occurrences the *already decoded and emitted* body still contains a literal hash. Examples of the adjoining ASCII forms include `#P`, `#1C` and `#5S`. This identifies a second correspondence question. If the renderer consumes a token that the capture stream still exposes, a complete set of drawn body glyphs can still have fewer characters than the public text. The presence of a hash alone does not establish which bytes the renderer consumed. The other 137 occurrences have no such hash in their emitted text.
 
-To reproduce locally, parse the three fingerprinted files in `.local/logs` as UTF-8 JSON Lines. Read `session-summary`, count distinct `(session_id, page_id)` in `geometry-failure`, group the latter by `detail`, `visits` and `dismissal_bound`, and test for U+0023 in each failure's `text`. Raw text and source assets stay local. [Logger](../../../overlay/diagnostic-log.cjs) · [Eligibility and binding](../../../shizuru/sen3_active.js)
+To reproduce locally, parse the three fingerprinted files in `.local/logs` as UTF-8 JSON Lines. Read `session-summary`, count distinct `(session_id, page_id)` in `geometry-failure`, group the latter by `detail`, `visits` and `dismissal_bound`, and test for U+0023 in each failure's `text`. Raw text and source assets stay local. [Logger](../../../overlay/diagnostic-log.cjs) · [Eligibility and binding](../../../shizuru/engines/phyre/sen3/sen3_active.js)
 
 ## Which rejected pages are worth a replay
 

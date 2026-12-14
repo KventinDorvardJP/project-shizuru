@@ -26,7 +26,7 @@ An initial private diagnostic stopped before interaction to fix a field collisio
 
 ## Stage 1 · Books
 
-[Book observer](../../../shizuru/sen3_book.js) · [Fixtures](../../../tests/sen3-book.test.cjs)
+[Book observer](../../../shizuru/engines/phyre/sen3/sen3_book.js) · [Fixtures](../../../tests/sen3-book.test.cjs)
 
 The preparation routine at `446ad0` selects a record with an image count and 38-byte descriptors. The game splits the authored separators into rows at `42aa20` and can add empty padding at `443080`. Both page directions reach preparation. The notebook calls the renderer at `450f0b → 4583f0`. Help uses the renderer too. Require the actual notebook panel and either the selected child on tab 7 or the dedicated embedded scripted book on tab 10. Compare the current and loaded page numbers, total, item, record, script, row array and draw bytes. The selected book can remain available while the list has focus. A collapsed category can retain a preview and is excluded.
 
@@ -40,7 +40,7 @@ Sampling covers the complete `458a93 … 458bca` loop. Each `458bad` call suppli
 
 ## Stage 2 · Character profiles
 
-[Profile observer](../../../shizuru/sen3_profile.js) · [Fixtures](../../../tests/sen3-profile.test.cjs)
+[Profile observer](../../../shizuru/engines/phyre/sen3/sen3_profile.js) · [Fixtures](../../../tests/sen3-profile.test.cjs)
 
 The notebook calls `45abf0` at `450e7f`. Bind the stable tab 3 child, its selected record and the saved word used by `308f90` and `473340`. Numeric IDs can be shared by variants. The name goes directly to the wrapper at `45ada5`. The title uses the saved `0x1000` choice and skips the leading five color scalars for lookup. The main description and each unlocked entry retain their own authored rows. The first heading is drawn at (802, 574) and its detail at (1026, 574) on this viewport. The second pair starts 176 units lower. A heading can have two lines or be compressed horizontally using the measured integer width and a 180-unit slot. Body and detail rows use pitch 44.
 

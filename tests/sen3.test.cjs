@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const test = require("node:test");
 const vm = require("node:vm");
-const { decodePages, takeDisplayedPage, findHook } = require("../shizuru/sen3.js");
+const { decodePages, takeDisplayedPage, findHook } = require("../shizuru/engines/phyre/sen3/sen3.js");
 
 let nextAddress = 0;
 function pointer(parts, { snapshotReadable = true, mutateSnapshot } = {}) {
@@ -96,7 +96,7 @@ test("only emits the displayed byte interval and allows a newly prepared identic
 test("system textbox preparation shares display timing and repeated-dialogue behavior", () => {
     const callbacks = new Map();
     const events = [];
-    vm.runInNewContext(fs.readFileSync(require.resolve("../shizuru/sen3.js"), "utf8"), {
+    vm.runInNewContext(fs.readFileSync(require.resolve("../shizuru/engines/phyre/sen3/sen3.js"), "utf8"), {
         Process: {
             arch: "x64",
             mainModule: { name: "ed8_3_PC_JP.exe", enumerateRanges: () => [{ base: 0, size: 1 }] },
@@ -159,7 +159,7 @@ test("native sampler requires an ordered page and rejects conflicting repeats", 
         let expire;
         let detached = 0;
         const events = [];
-        const source = fs.readFileSync(require.resolve("../shizuru/sen3_sample.js"), "utf8");
+        const source = fs.readFileSync(require.resolve("../shizuru/engines/phyre/sen3/sen3_sample.js"), "utf8");
         vm.runInNewContext(source + `
             readNativeRun = (context, text) => ({text, x: context.x});
             sampleRuns(["一", "二"]);
@@ -230,7 +230,7 @@ function activeCapture({ runSite = "movss", rubyFixture = false, ocr = false, in
     }
     const activeTextbox = textbox(1);
     const source = ["sen3_sample", "sen3_active", "sen3"].map(name =>
-        fs.readFileSync(require.resolve("../shizuru/" + name + ".js"), "utf8")).join("\n");
+        fs.readFileSync(require.resolve("../shizuru/engines/phyre/sen3/" + name + ".js"), "utf8")).join("\n");
     const metricFixture = `
         readNativeRun = (context, text, measured) => {
             const advances = context.advances ?? Array.from(text, () => 32.375);
@@ -1067,7 +1067,7 @@ test("presentation sampling rejects wrong identity, incomplete or conflicting dr
 });
 
 test("native metrics retain unequal measured advances and reject invalid glyph data", () => {
-    const source = fs.readFileSync(require.resolve("../shizuru/sen3_sample.js"), "utf8");
+    const source = fs.readFileSync(require.resolve("../shizuru/engines/phyre/sen3/sen3_sample.js"), "utf8");
     const read = vm.runInNewContext(source + "\nreadNativeRun");
     function context({ glyphs = [0, 1, -1], width = 38, fixed = 37, alternate = false,
         keys = [0x20bb7, 0x6587], missingMetric = false } = {}) {
@@ -1128,7 +1128,7 @@ test("ruby source plans restrict prefixes, entries, native base spans and source
 });
 
 test("ruby caller classification verifies call destinations, saved frames and stack bounds", () => {
-    const source = fs.readFileSync(require.resolve("../shizuru/sen3_active.js"), "utf8");
+    const source = fs.readFileSync(require.resolve("../shizuru/engines/phyre/sen3/sen3_active.js"), "utf8");
     const signatures = new Map(Object.entries({
         0x29e890: "4c 8b dc 56 57 41 56 48 81 ec a0 04 00 00",
         0x305aa0: "48 8b c4 48 89 58 10 48 89 70 18 55 57 41 54 41 56 41 57 48 8d a8 28 ff ff ff 48 81 ec b0 01 00 00",

@@ -7,9 +7,9 @@ from struct import unpack_from
 import sys
 from time import perf_counter_ns
 
-from shizuru.sen3 import IMAGE_NAME, IMAGE_SHA256
-from shizuru.sen3_active import ActivePageDiagnostics, BATTLE_HEIGHT, BATTLE_PITCH, BATTLE_MAX_ADVANCE
-from shizuru.sen3_battle import open_battle
+from shizuru.engines.phyre.sen3.sen3 import IMAGE_NAME, IMAGE_SHA256
+from shizuru.engines.phyre.sen3.sen3_active import ActivePageDiagnostics, BATTLE_HEIGHT, BATTLE_PITCH, BATTLE_MAX_ADVANCE
+from shizuru.engines.phyre.sen3.sen3_battle import open_battle
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "cs3-battle-notebook"))
 from check_notebook import records, verified

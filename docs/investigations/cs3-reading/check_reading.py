@@ -8,8 +8,8 @@ import re
 from struct import unpack_from
 import sys
 
-from shizuru.sen3 import IMAGE_NAME, IMAGE_SHA256, SCRIPT
-from shizuru.sen3_active import BOOK_CONTROL
+from shizuru.engines.phyre.sen3.sen3 import IMAGE_NAME, IMAGE_SHA256, SCRIPT
+from shizuru.engines.phyre.sen3.sen3_active import BOOK_CONTROL
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "cs3-battle-notebook"))
 from check_notebook import records, verified

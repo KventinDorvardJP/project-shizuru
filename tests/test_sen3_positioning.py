@@ -1,6 +1,6 @@
 import unittest
 
-from shizuru.sen3_positioning import CharacterCell, ViewportTransform, character_cells
+from shizuru.engines.phyre.sen3.sen3_positioning import CharacterCell, ViewportTransform, character_cells
 
 
 class Sen3PositioningTests(unittest.TestCase):

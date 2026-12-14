@@ -2,7 +2,7 @@ const MAX_WIDTH = 1920;
 const MAX_HEIGHT = 1080;
 const NATIVE_FAILURE_NOTICE_MS = 2500;
 const DESCRIPTION_LABELS = { notebook: 'Notebook', battle: 'Battle', book: 'Book', profile: 'Profile' };
-const prefixCompositions = require('../shizuru/sen3_prefix_compositions.json');
+const prefixCompositions = require('../shizuru/engines/phyre/sen3/sen3_prefix_compositions.json');
 
 function viewportStatus(view, fullClient) {
   if (!view) return 'waiting for window';

@@ -1,6 +1,6 @@
 // Input is a private list of installed page slices, including any preceding separator.
 const { readFileSync } = require("node:fs");
-const { decodePages } = require("../../../shizuru/sen3.js");
+const { decodePages } = require("../../../shizuru/engines/phyre/sen3/sen3.js");
 const { pointer } = require("./offline-decoder.cjs");
 
 const gates = JSON.parse(readFileSync(0, "utf8")).map(hex => {

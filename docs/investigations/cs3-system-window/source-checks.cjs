@@ -7,7 +7,7 @@ const vm = require('node:vm');
 const context = vm.createContext({ module: { exports: {} } });
 const source = name => readFileSync(join(__dirname, name), 'utf8');
 vm.runInContext('const SHIZURU_OCR = true, SHIZURU_PREFIX_COMPOSITIONS = {}, SPECIMEN_LIMITS = {runEvents: 12};' +
-  source('../../../shizuru/sen3.js') + source('observe.js'), context);
+  source('../../../shizuru/engines/phyre/sen3/sen3.js') + source('observe.js'), context);
 
 function pageGate(parts) {
   const bytes = Buffer.concat(parts.map(part => Buffer.from(part)));

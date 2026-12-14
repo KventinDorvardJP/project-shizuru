@@ -8,7 +8,7 @@ The [subtitle contract](../../specifications/cs3-local-official-english.md#activ
 
 ### Which line is on screen
 
-The [pinned MIT Agent script](https://github.com/KventinDorvardJP/agent-scripts/blob/e65473c7b616749924aa0a9af0bcaeb244f35361/PC_Steam_Sen_no_Kiseki_III.js#L168-L188) gave the starting signature. Kagari verified the pinned script and license against the local reference by Git blob ID. The pattern occurs once at `4932e6`, inside a shared setter at `4932d0` with twelve direct calls. Several callers handle other windows. Shizuru uses its own [observer](../../../shizuru/sen3_active_voice.js) at the specific caller and draw path. The reference applications remain untouched.
+The [pinned MIT Agent script](https://github.com/KventinDorvardJP/agent-scripts/blob/e65473c7b616749924aa0a9af0bcaeb244f35361/PC_Steam_Sen_no_Kiseki_III.js#L168-L188) gave the starting signature. Kagari verified the pinned script and license against the local reference by Git blob ID. The pattern occurs once at `4932e6`, inside a shared setter at `4932d0` with twelve direct calls. Several callers handle other windows. Shizuru uses its own [observer](../../../shizuru/engines/phyre/sen3/sen3_active_voice.js) at the specific caller and draw path. The reference applications remain untouched.
 
 1. The loader at `135c80` builds a table with row stride `38` hex. The game uses the first match for a secondary key. At `136206` the observer checks the typed owner, embedded window, table, selected row in RBP, source pointer, slot and command. A preparation replaces the previous occurrence, even for identical text. Queue insertion, the setter and audio playback alone publish nothing.
 2. Sixteen queue slots feed a single window. Two FieldMap routes reach text dispatch `136eab`. The matching current slot must be in state 1 or 2. The observer verifies the binding, row, inline original Japanese and positive opacity. The first matching visible draw starts one occurrence. Subsequent draws keep it current. Opening with zero opacity can wait. Attaching mid-line without a fresh preparation cannot qualify it.
@@ -16,7 +16,7 @@ The [pinned MIT Agent script](https://github.com/KventinDorvardJP/agent-scripts/
 
 ### Which English record corresponds
 
-The [reader](../../../shizuru/sen3_active_voice.py) verifies two original files on attachment. The dialogue index is independent.
+The [reader](../../../shizuru/engines/phyre/sen3/sen3_active_voice.py) verifies two original files on attachment. The dialogue index is independent.
 
 | Installed file | Bytes | SHA-256 |
 | --- | ---: | --- |

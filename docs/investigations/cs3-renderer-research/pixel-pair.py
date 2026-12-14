@@ -13,7 +13,8 @@ import frida
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT))
-from shizuru import capture, sen3
+from shizuru import capture
+from shizuru.engines.phyre.sen3 import sen3
 
 
 def main():

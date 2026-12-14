@@ -8,9 +8,9 @@ from pathlib import Path
 from statistics import median
 from time import perf_counter, perf_counter_ns
 
-from shizuru.sen3_ocr import Job, WORKER
-from shizuru.sen3_ocr_hybrid import HybridScanner, localize_stage
-from shizuru.sen3_specimen_replay import read_specimen, renderer_cells, verify_image
+from shizuru.engines.phyre.sen3.sen3_ocr import Job, WORKER
+from shizuru.engines.phyre.sen3.sen3_ocr_hybrid import HybridScanner, localize_stage
+from shizuru.engines.phyre.sen3.sen3_specimen_replay import read_specimen, renderer_cells, verify_image
 
 
 def run(scanner, files, emit, challenges):

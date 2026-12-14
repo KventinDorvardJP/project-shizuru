@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 
 
-from shizuru.sen3_ocr_panel import panel_crop
+from shizuru.engines.phyre.sen3.sen3_ocr_panel import panel_crop
 
 
 class Windows:

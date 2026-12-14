@@ -81,13 +81,13 @@ JavaScript or TypeScript may be used for Frida instrumentation scripts.
 
 Game instrumentation does not need to use the same programming language as the host application.
 
-The organization, loading mechanism and build requirements of instrumentation scripts remain undecided.
+The current CS3 host assembles JavaScript from files beside [the adapter](shizuru/engines/phyre/sen3/sen3.py). The [positioning bundle](shizuru/engines/phyre/sen3/sen3_active.py) selects optional observers according to the existing feature flags. Loading and build requirements for other games remain open.
 
 ### 3.4. Frontend
 
-Status: Established initial Cold Steel III direction, pending integration validation
+Status: Established for the tested Cold Steel III workflow
 
-Retain the Python/Frida capture backend for the initial lookup implementation. Pursue Electron with the existing native presenter and Yomitan integration, subject to dependency and license verification and live tests. Kiseki-texthooker renders Electron content offscreen and uses Rewrite Reader’s click-through Win32 layered presenter. Adapt existing code under a separate implementation assignment. Backend selection for the long term remains undecided. [Issue #5](https://github.com/KventinDorvardJP/project-shizuru/issues/5)
+The Python/Frida host supplies the CS3 overlay with captured text and positioning events. Electron renders offscreen and integrates Yomitan. The Win32 presenter displays the result over the game. Long-term backend selection remains open. [Initial direction](https://github.com/KventinDorvardJP/project-shizuru/issues/5) · [Implementation provenance](licenses/overlay-provenance.md) · [Qualification limits](STATUS.md#current-state)
 
 ### 3.5. Target platform
 
@@ -153,10 +153,7 @@ Game-specific behavior must remain separate from reusable application infrastruc
 
 Each supported game should have an individual identifier and configuration.
 
-Initial game identifiers are proposed as:
-
-- `rewrite` — Rewrite+
-- `sen3` — Trails of Cold Steel III
+CS3 uses `sen3`. The proposed identifier for Rewrite+ is `rewrite`.
 
 Additional Kiseki titles should receive individual identifiers rather than share a single generic Kiseki profile.
 
@@ -175,7 +172,19 @@ Games that use compatible engines or internal systems should be able to share re
 
 Engine-level abstractions should be introduced when actual supported games demonstrate opportunities for reuse.
 
-The initial adapter interface should be based on the requirements discovered while supporting Rewrite+ and Cold Steel III.
+### Current source layout
+
+| Location | Responsibility |
+| --- | --- |
+| [`shizuru/engines/phyre/sen3/`](shizuru/engines/phyre/sen3/) | CS3 executable identity, Python adapter and readers, Frida scripts, prefix data, positioning, OCR, specimens and replay. The two C++ sources live in [`native/`](shizuru/engines/phyre/sen3/native/). |
+| [`shizuru/`](shizuru/) | Capture lifecycle, page translations, console and overlay entry points. Three small forwarders preserve [documented Python commands](README.md#building-and-running). |
+| [`overlay/`](overlay/) and [`tools/`](tools/) | Electron, Yomitan, Win32 presentation and existing build and launch commands. |
+
+The shared components retain several CS3 dependencies. The CLI and overlay backend select the CS3 adapter and providers, the capture host handles specimen acknowledgements, and the overlay uses CS3 event types and the [prefix table](shizuru/engines/phyre/sen3/sen3_prefix_compositions.json). The PowerShell launcher still selects only `-sen3`. Keep these boundaries until another game demonstrates what can be shared. [Issue #47](https://github.com/KventinDorvardJP/project-shizuru/issues/47)
+
+The planned location for Rewrite+ is `shizuru/engines/siglus/rewrite/`. Its implementation requires a separate assignment.
+
+Use the requirements of both games to guide the shared adapter interface.
 
 ## 6. Dialogue event model
 
@@ -595,19 +604,19 @@ The following decisions remain open:
 |---|---|
 | Native backend language | Rust is a preferred candidate |
 | Frida host integration | Python binding approved for Phase 1A |
-| Instrumentation script organization | JavaScript or TypeScript considered |
+| Instrumentation for additional games | CS3 uses package-local JavaScript |
 | Game adapter interface | Derive from initial game support |
 | Dialogue event schema | Preliminary candidate fields |
 | Dialogue identity and lifecycle | Investigate actual game behavior |
 | Native character-position extraction | Preferred where feasible |
 | Coordinate representation | Requires rendering investigation |
-| Native script identifier extraction | Investigate for Cold Steel III |
-| Frontend validation | Verify Electron, the native presenter and Yomitan together for initial Cold Steel III lookup |
-| Yomitan integration method | Evaluate existing implementations |
+| Native script identity across games | [CS3 execution identity](docs/specifications/cs3-script-identity.md) is game-specific |
+| Frontend support across games | Electron, the Win32 presenter and Yomitan are qualified for specific CS3 cases |
+| Yomitan integration for additional games | Reuse the existing bridge where suitable |
 | Translation provider interface | Derive from actual provider requirements |
 | Persistent storage | Undecided |
 | Component communication | Undecided |
-| Process and package boundaries | Undecided |
+| Future process and package boundaries | [Current CS3 layout](#current-source-layout) established |
 
 These decisions should be resolved according to development priorities rather than necessarily before implementation begins.
 
@@ -615,9 +624,9 @@ These decisions should be resolved according to development priorities rather th
 
 Status: Established
 
-The immediate architectural objective is standalone Cold Steel III capture. Reliable in-game Yomitan lookup for that game follows capture. Rewrite+ remains a later target.
+The initial prototype targeted standalone Cold Steel III capture. The owner [accepted Phase 1A](STATUS.md#phase-1a-validation) for the tested build and dialogue cases. See the [roadmap](ROADMAP.md#2-current-development-priorities) for current priorities.
 
-The prototype should establish:
+The original prototype had the following goals.
 
 - Game-process detection.
 - Frida attachment.

@@ -153,7 +153,7 @@ def _catalog(game):
 
 def _write_index(path, payload):
     path = path.resolve()
-    repo = Path(__file__).resolve().parents[1]
+    repo = Path(__file__).resolve().parents[4]
     if path.suffixes[-2:] != [".json", ".gz"]:
         raise Unavailable("index-output-extension")
     if path.is_relative_to(repo) and not path.is_relative_to(repo / ".local"):

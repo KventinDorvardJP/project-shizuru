@@ -13,7 +13,7 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[2]))
-from shizuru.sen3_positioning import ViewportTransform, map_ruby_page
+from shizuru.engines.phyre.sen3.sen3_positioning import ViewportTransform, map_ruby_page
 
 ASSET_HASH = "b40ec45e2bbd5747417cc47b8751761ce519cd669b0b714dbcc89d288fdc588e"
 ROLES = ["body-before-ruby", "ruby", "body-after-ruby", "body-final"]

@@ -5,8 +5,9 @@ from contextlib import redirect_stderr, redirect_stdout
 from queue import Queue
 from threading import Event
 
-from shizuru import capture, sen3
-from shizuru.sen3_active import ActivePageDiagnostics
+from shizuru import capture
+from shizuru.engines.phyre.sen3 import sen3
+from shizuru.engines.phyre.sen3.sen3_active import ActivePageDiagnostics
 
 
 TEXT = "𠮷字\n次"

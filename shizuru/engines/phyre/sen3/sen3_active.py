@@ -9,7 +9,7 @@ from unicodedata import category
 from uuid import uuid4
 
 from . import sen3
-from .capture import status
+from shizuru.capture import status
 from .sen3_positioning import bind_reading_rows, map_page, map_reading_block, map_ruby_page, map_trailing_empty_page
 
 

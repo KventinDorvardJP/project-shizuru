@@ -2,7 +2,7 @@
 const { readFileSync } = require("node:fs");
 const { gunzipSync } = require("node:zlib");
 const { pointer } = require("./offline-decoder.cjs");
-const { decodePages } = require("../../../shizuru/sen3.js");
+const { decodePages } = require("../../../shizuru/engines/phyre/sen3/sen3.js");
 const { sourceUnits, captureOrigins, bracketRanges } = require("./projection.js");
 
 function float(bits) {

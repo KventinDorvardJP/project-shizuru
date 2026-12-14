@@ -11,7 +11,7 @@ const { pointer } = require('../cs3-renderer-research/offline-decoder.cjs');
 // The Python audit sends candidate slices and expected projections over a
 // private pipe. Return only a count, including when the same bytes recur.
 if (process.argv[2] === '--installed') {
-    const { decodePages } = require('../../../shizuru/sen3.js');
+    const { decodePages } = require('../../../shizuru/engines/phyre/sen3/sen3.js');
     const slots = JSON.parse(readFileSync(0, 'utf8'));
     for (const [hex, voice, prefix, retained] of slots) {
         const raw = Buffer.from(hex, 'hex');
@@ -32,7 +32,7 @@ if (process.argv[2] === '--installed') {
 function gate(revision) {
     const read = file => revision
         ? execFileSync('git', ['show', revision + ':shizuru/' + file], { encoding: 'utf8' })
-        : readFileSync(join('shizuru', file), 'utf8');
+        : readFileSync(join('shizuru', 'engines', 'phyre', 'sen3', file), 'utf8');
     const context = vm.createContext({
         module: { exports: {} },
         SHIZURU_PREFIX_COMPOSITIONS: JSON.parse(read('sen3_prefix_compositions.json')),

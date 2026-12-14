@@ -2,7 +2,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from shizuru import capture, sen3_sample
+from shizuru import capture
+from shizuru.engines.phyre.sen3 import sen3_sample
 
 
 def run(text, y, **changes):

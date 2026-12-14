@@ -7,9 +7,10 @@ import sys
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT))
-from shizuru import overlay_backend, sen3
+from shizuru import overlay_backend
+from shizuru.engines.phyre.sen3 import sen3
 from shizuru.__main__ import main
-from shizuru.sen3_active import ActivePageDiagnostics, positioning_source
+from shizuru.engines.phyre.sen3.sen3_active import ActivePageDiagnostics, positioning_source
 
 
 def research_source(**flags):

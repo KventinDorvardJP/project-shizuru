@@ -8,12 +8,12 @@ from pathlib import Path
 from time import perf_counter_ns
 from unittest.mock import patch
 
-from shizuru.sen3_active import ActivePageDiagnostics
-from shizuru.sen3_ocr import Job, MS, NATIVE_OPPORTUNITY_MS, OcrFallback, acquire, scan, subtitle_area
-from shizuru.sen3_ocr_alignment import localize
-from shizuru.sen3_positioning import CharacterCell
-from shizuru.sen3_specimen_replay import read_specimen, verify_image
-from shizuru.sen3_specimens import SpecimenLimits, SpecimenWriter, ViewportHistory
+from shizuru.engines.phyre.sen3.sen3_active import ActivePageDiagnostics
+from shizuru.engines.phyre.sen3.sen3_ocr import Job, MS, NATIVE_OPPORTUNITY_MS, OcrFallback, acquire, scan, subtitle_area
+from shizuru.engines.phyre.sen3.sen3_ocr_alignment import localize
+from shizuru.engines.phyre.sen3.sen3_positioning import CharacterCell
+from shizuru.engines.phyre.sen3.sen3_specimen_replay import read_specimen, verify_image
+from shizuru.engines.phyre.sen3.sen3_specimens import SpecimenLimits, SpecimenWriter, ViewportHistory
 
 
 def word(text, x, y, width=None, height=20):
@@ -436,7 +436,7 @@ class LifecycleTests(unittest.TestCase):
                 self.ocr.subtitle_attempts = self.ocr.subtitle_retry_at = 0
                 first = self.ocr.subtitle_job(view, self.now)
                 self.assertEqual(first.attempt, 1)
-                with patch("shizuru.sen3_ocr.perf_counter_ns", return_value=self.now):
+                with patch("shizuru.engines.phyre.sen3.sen3_ocr.perf_counter_ns", return_value=self.now):
                     self.ocr.complete_subtitle(first, {}, [], current=True)
                 deadline = (self.ocr.capture_ns + NATIVE_OPPORTUNITY_MS * MS if form
                             else self.now + 500 * MS)
@@ -616,7 +616,7 @@ class ImageTests(unittest.TestCase):
         job = Job(1, 1, view, now - 100_000_000, 1, "fallback", False, True, "北海道", [0, 1, 2])
         frame = dict(dequeued_ns=str(now - 20_000_000), compositor_ns=str(now - 16_000_000),
                      angle=0, lines=[glyphs("北海道", 1, 1)])
-        with patch("shizuru.sen3_ocr.subprocess.run") as worker:
+        with patch("shizuru.engines.phyre.sen3.sen3_ocr.subprocess.run") as worker:
             worker.return_value = CompletedProcess([], 0, json.dumps(frame).encode() + b"\n", b"")
             _, cells, _ = scan(job)
             self.assertEqual(len(cells), 3)

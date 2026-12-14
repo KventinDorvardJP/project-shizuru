@@ -1,6 +1,6 @@
 # Choosing the next CS3 native mapping family (#27)
 
-**Recommend the sole leading `#4K` on an unvoiced, exact-start page ending in `02`.** All 18 retained occurrences failed native admission at zero visits. Each had at least two complete draws from which the existing measured mapper reconstructed the same indexed layout. Five qualified `#3K` pages supplied the closest control. Of the 15 Chapter 2 candidates, 13 received OCR lookup cells during play. This makes a bounded extension worth qualifying. Its effect on general gameplay coverage and physical targeting is unmeasured. [Assignment](https://github.com/KventinDorvardJP/project-shizuru/issues/27) · [Current source policy](../../shizuru/sen3.js) · [Earlier control-family evidence](cs3-control-family-coverage.md)
+**Recommend the sole leading `#4K` on an unvoiced, exact-start page ending in `02`.** All 18 retained occurrences failed native admission at zero visits. Each had at least two complete draws from which the existing measured mapper reconstructed the same indexed layout. Five qualified `#3K` pages supplied the closest control. Of the 15 Chapter 2 candidates, 13 received OCR lookup cells during play. This makes a bounded extension worth qualifying. Its effect on general gameplay coverage and physical targeting is unmeasured. [Assignment](https://github.com/KventinDorvardJP/project-shizuru/issues/27) · [Current source policy](../../shizuru/engines/phyre/sen3/sen3.js) · [Earlier control-family evidence](cs3-control-family-coverage.md)
 
 ## What survives
 

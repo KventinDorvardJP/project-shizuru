@@ -6,9 +6,9 @@ from pathlib import Path
 import re
 
 from prefix_compositions import Prefix, assess, body_rows, ranking, source_plan
-from shizuru.sen3 import IMAGE_SHA256
-from shizuru.sen3_positioning import map_page
-from shizuru.sen3_specimen_replay import active_bytes, operands, read_specimen, source_candidates
+from shizuru.engines.phyre.sen3.sen3 import IMAGE_SHA256
+from shizuru.engines.phyre.sen3.sen3_positioning import map_page
+from shizuru.engines.phyre.sen3.sen3_specimen_replay import active_bytes, operands, read_specimen, source_candidates
 
 SYSTEM_PREPARE = 0x3D96E1
 MSG_SLOT = 0x42870

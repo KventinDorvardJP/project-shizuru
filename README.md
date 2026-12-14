@@ -4,32 +4,25 @@ Project Shizuru is a desktop application for Japanese-language immersion while p
 
 Named after Shizuru from Rewrite, the project aims to integrate language assistance directly into the gaming experience.
 
-## Planned features
-
-- Independent game-specific Japanese dialogue extraction.
-- Direct in-game dictionary lookup through Yomitan.
-- Local-first official English localization retrieval for qualified Cold Steel III resources, with Trails in the Database (TITDB) as fallback; optional independent machine translation.
-- Passive reading statistics.
-- Dialogue history.
-- Game library and game-specific configuration.
-- Modular support for additional Japanese games.
-
 ## Project status
 
-**Early development — Cold Steel III dialogue capture, in-game Yomitan and opt-in official English subtitles.**
+Shizuru captures Japanese dialogue from **Trails of Cold Steel III** and supports in-game Yomitan lookup and optional official English subtitles. For a configured 1080p installation, use [`shizuru -sen3` or `shizuru -sen3 -debug`](#everyday-powershell-launcher). See [setup](#building-and-running) for a new installation.
 
-The [Extended Text Capture milestone](ROADMAP.md#2-current-development-priorities) includes official English for Active Voice, [monster descriptions in battle](#in-battle-monster-descriptions) and Japanese dictionary lookup in the [Battle Notebook](#battle-notebook-monster-descriptions), [books and character profiles](#books-and-character-profiles). Scene captions and title cards are outside the current scope.
+Support varies by text surface. Active Voice has official English only. [In-battle monster descriptions](#in-battle-monster-descriptions) support lookup and English. Japanese lookup is available without English subtitles in the [Battle Notebook](#battle-notebook-monster-descriptions) and on [book and character profile pages](#books-and-character-profiles). Scene captions and title cards are outside the current scope. [Qualification evidence and limitations](STATUS.md)
 
-See `STATUS.md` for current development progress.
+## Planned features
+
+- Trails in the Database (TITDB) fallback and optional independent machine translation.
+- Passive reading statistics and dialogue history.
+- Game library and game-specific configuration.
+- Support for additional Japanese games.
 
 ## Initial target games
 
 | Game | Status |
 |---|---|
-| 英雄伝説 閃の軌跡III (Trails of Cold Steel III) | Phase 1A console prototype |
-| Rewrite+ | Planned after Cold Steel III is useful for everyday play |
-
-Additional games will be supported as development progresses.
+| 英雄伝説 閃の軌跡III (Trails of Cold Steel III) | Japanese Steam build 16668702. Maintenance follows observed gameplay needs. |
+| Rewrite+ | [Next planned game](ROADMAP.md#2-current-development-priorities). Implementation requires a separate assignment. |
 
 ## Background
 
@@ -38,7 +31,7 @@ Shizuru builds upon the experience and existing functionality of two application
 - **[Rewrite Reader](https://github.com/KventinDorvardJP/rewrite-reader)** — Immersive in-game dictionary lookup and reading statistics.
 - **[kiseki-texthooker](https://github.com/KventinDorvardJP/kiseki-texthooker)** — Japanese dialogue extraction, Yomitan integration and official English translation retrieval.
 
-Shizuru aims to unify their functionality around independent game-specific capture while preserving proven components and algorithms. The initial prototype uses Frida.
+Shizuru aims to unify their functionality around independent game-specific capture while preserving proven components and algorithms. The CS3 adapter uses Frida.
 
 ## Documentation
 
@@ -59,7 +52,7 @@ Shizuru aims to unify their functionality around independent game-specific captu
 - [Trails in the Database](https://trailsinthedatabase.com/)
 - [tomoyo](https://github.com/46daishi/tomoyo)
 
-The final technology stack has not yet been selected.
+The current CS3 workflow uses Python and Frida for capture, Electron for the offscreen overlay and a Win32 presenter. See [the adapter layout](ARCHITECTURE.md#5-game-and-engine-adapters) for source locations and reuse decisions.
 
 ## Building and running
 
@@ -83,6 +76,8 @@ CS3 capture can attach a verified Japanese script file, instruction offset and p
 
 Text capture omits the verified leading `#E[I]` expression, line-leading `#4S` size command and inline `#18W` and `#1000W` waits. Japanese literals such as `㈱` and authored line breaks are preserved. Of these cleanups, only a single leading `#4S` in an [admitted popup composition](docs/investigations/cs3-native-recovery/README.md) can qualify for measured lookup. A size token after K stays in capture. The overlay skips retained command characters and reports positions in the captured text. [Capture rules](docs/investigations/cs3-control-family-coverage.md#verified-text-projection-checkpoint-c3)
 
+The console entry point remains `.\.venv\Scripts\python.exe -m shizuru`. For CS3 diagnostics, the existing `-m shizuru.sen3_localization`, `-m shizuru.sen3_sample` and `-m shizuru.sen3_specimen_replay` commands forward to the [CS3 package](shizuru/engines/phyre/sen3/). The [documented reader imports](docs/specifications/cs3-local-official-english.md#python-contract) still work. Use the new package paths for other direct imports.
+
 Run the host tests with the project Python and the decoder fixtures with Node.js:
 
 ```powershell
@@ -90,7 +85,7 @@ Run the host tests with the project Python and the decoder fixtures with Node.js
 node --test tests/sen3.test.cjs
 ```
 
-See [STATUS.md](STATUS.md) for validation coverage. The adapted adapter is distributed with its [MIT notice](licenses/agent-scripts-MIT.txt).
+See [STATUS.md](STATUS.md) for validation coverage. The CS3 adapter includes its [MIT notice](licenses/agent-scripts-MIT.txt).
 
 ### Local CS3 official English lookup
 
@@ -172,11 +167,15 @@ Move the game window within the same monitor and check alignment again. After Al
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
-node --test tests/sen3.test.cjs tests/overlay.test.cjs tests/diagnostic-log.test.cjs
+node --test tests/*.test.cjs
+pwsh -NoProfile -File tests/shizuru-launcher.test.ps1
 node tests/overlay-renderer.cjs
+node tests/overlay-subtitle-layers.cjs
+node tests/overlay-subtitle-layers.cjs prefix-composition
+node tests/overlay-resize.cjs
 ```
 
-The renderer fixture runs Electron in the interactive Windows session and keeps its window hidden.
+The four Electron checks use hidden windows in an interactive Windows session. The launcher regression uses a temporary npm stub. Some Node tests require [private archive inputs](docs/investigations/cs3-native-recovery/README.md#reproduction-and-review) and skip when those inputs are absent.
 
 See [overlay validation and limitations](STATUS.md#live-diagnostic-overlay-issue-6) and [code provenance](licenses/overlay-provenance.md).
 
@@ -328,6 +327,8 @@ npm.cmd --prefix overlay start -- --full-client --gameplay --yomitan --mouse-loo
 ```
 
 Both modes save [full logs](#automatic-overlay-diagnostic-logs) in `.local/logs/` and [private specimens](docs/specifications/cs3-native-specimens.md#operational-limits) in `.local/cs3-specimens/`. The recorder keeps up to 512 specimens and 4096 MiB including image sidecars. Failures take priority, with at most 16 successful comparisons. Use the explicit npm command for other options, including [agent-assisted tests](#agent-assisted-live-validation) without collection.
+
+**Updating an existing checkout for [#47](https://github.com/KventinDorvardJP/project-shizuru/issues/47).** Leave the checkout on its current revision during play or collection. After owner approval and an orderly stop, confirm the checkout is on `main` and clean with `git status --short --branch`. Run `git fetch origin`, verify the reviewed commit against the issue report and use `git merge --ff-only <reviewed-commit>` with that exact hash. Stop if the history diverges. In the same checkout, keep the existing alias, builds, index and private data. No migration or re-registration is needed.
 
 **One-time setup.** Install the [overlay and presenter](#live-diagnostic-character-boundaries), configure [Yomitan and a dictionary](#in-game-yomitan-lookup), set up [Windows OCR](#optional-cs3-ocr-fallback) and [hybrid OCR](#opt-in-hybrid-ocr-trial), and [prepare the v2 index](docs/specifications/cs3-local-official-english.md#prepare-and-check-an-installation) at `.local/i42/reading.json.gz`. The launcher requires that file even if a default index exists.
 

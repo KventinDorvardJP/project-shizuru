@@ -5,7 +5,7 @@ const test = require("node:test");
 const vm = require("node:vm");
 
 const agent = ["sen3_identity", "sen3"].map(name =>
-    fs.readFileSync(require.resolve(`../shizuru/${name}.js`), "utf8")).join("\n");
+    fs.readFileSync(require.resolve(`../shizuru/engines/phyre/sen3/${name}.js`), "utf8")).join("\n");
 
 function captureFixture() {
     const memory = Buffer.alloc(0x910000);

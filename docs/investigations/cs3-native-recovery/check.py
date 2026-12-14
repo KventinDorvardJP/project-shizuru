@@ -13,11 +13,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "cs3-renderer-resea
 
 from prefix_compositions import assess, body_rows, compare_pass, ranking, source_plan
 from system_window_evidence import size_plan
-from shizuru.sen3 import IMAGE_SHA256
-from shizuru.sen3_active import composition_capture_prefix
-from shizuru.sen3_localization import OfficialEnglishReader, OfficialPage, load_index, resource_paths
-from shizuru.sen3_localization_pages import PREFIX, selected_page
-from shizuru.sen3_specimen_replay import read_specimen
+from shizuru.engines.phyre.sen3.sen3 import IMAGE_SHA256
+from shizuru.engines.phyre.sen3.sen3_active import composition_capture_prefix
+from shizuru.engines.phyre.sen3.sen3_localization import OfficialEnglishReader, OfficialPage, load_index, resource_paths
+from shizuru.engines.phyre.sen3.sen3_localization_pages import PREFIX, selected_page
+from shizuru.engines.phyre.sen3.sen3_specimen_replay import read_specimen
 
 
 def archive(store):

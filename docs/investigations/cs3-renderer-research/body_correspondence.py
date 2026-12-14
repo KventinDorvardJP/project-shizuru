@@ -7,14 +7,14 @@ import json
 from pathlib import Path
 import re
 
-from shizuru.sen3 import IMAGE_SHA256
-from shizuru.sen3_identity import FILENAME
-from shizuru.sen3_localization import image_stamp
-from shizuru.sen3_localization_pages import PREFIX, selected_page
-from shizuru.sen3_localization_prepare import SenScriptsDecoder
-from shizuru.sen3_positioning import map_page, page_lines
-from shizuru.sen3_script import Script
-from shizuru.sen3_specimen_replay import active_bytes, operands, read_specimen, source_candidates
+from shizuru.engines.phyre.sen3.sen3 import IMAGE_SHA256
+from shizuru.engines.phyre.sen3.sen3_identity import FILENAME
+from shizuru.engines.phyre.sen3.sen3_localization import image_stamp
+from shizuru.engines.phyre.sen3.sen3_localization_pages import PREFIX, selected_page
+from shizuru.engines.phyre.sen3.sen3_localization_prepare import SenScriptsDecoder
+from shizuru.engines.phyre.sen3.sen3_positioning import map_page, page_lines
+from shizuru.engines.phyre.sen3.sen3_script import Script
+from shizuru.engines.phyre.sen3.sen3_specimen_replay import active_bytes, operands, read_specimen, source_candidates
 
 
 def compare(record, invocation, body_start=3, *, projected_body=None):

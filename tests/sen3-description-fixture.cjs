@@ -1,7 +1,7 @@
 const fs = require("node:fs");
 const vm = require("node:vm");
 
-const script = name => fs.readFileSync(require.resolve("../shizuru/" + name + ".js"), "utf8");
+const script = name => fs.readFileSync(require.resolve("../shizuru/engines/phyre/sen3/" + name + ".js"), "utf8");
 const calls = new Map([
     [0x3019c5, 0x301b20], [0x29e9e3, 0x29d830], [0x305ddd, 0x29e890],
     [0x305a94, 0x305aa0], [0x304fc5, 0x305970], [0x3021df, 0x304ef0], [0x301fc2, 0x304ef0],

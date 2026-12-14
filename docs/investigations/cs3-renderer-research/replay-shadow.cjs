@@ -2,8 +2,8 @@
 const { readFileSync } = require("node:fs");
 const { performance } = require("node:perf_hooks");
 const { gunzipSync } = require("node:zlib");
-const { shadowPlan, finishShadowInvocation } = require("../../../shizuru/sen3_shadow.js");
-const { decodePages } = require("../../../shizuru/sen3.js");
+const { shadowPlan, finishShadowInvocation } = require("../../../shizuru/engines/phyre/sen3/sen3_shadow.js");
+const { decodePages } = require("../../../shizuru/engines/phyre/sen3/sen3.js");
 const { pointer } = require("./offline-decoder.cjs");
 
 function float(bits) {

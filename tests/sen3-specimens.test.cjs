@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { test } = require('node:test');
 const vm = require('node:vm');
-const { specimenInvocationResult } = require('../shizuru/sen3_specimens.js');
+const { specimenInvocationResult } = require('../shizuru/engines/phyre/sen3/sen3_specimens.js');
 
 function fixture({ multiple = false } = {}) {
   const first = Buffer.from(multiple ? '#6S試験\x03' : '#6S試験\x02');
@@ -50,7 +50,7 @@ function fixture({ multiple = false } = {}) {
     setImmediate(callback) { pending.set(++timer, callback); return timer; },
     clearImmediate(id) { pending.delete(id); },
   };
-  const script = readFileSync(require.resolve('../shizuru/sen3_specimens.js'), 'utf8');
+  const script = readFileSync(require.resolve('../shizuru/engines/phyre/sen3/sen3_specimens.js'), 'utf8');
   const recorder = vm.runInNewContext(script + `
     specimenDraw = (context, frame, image, sites, stamp) => ({...stamp, buffer: 'body', native_callers: true,
       glyph_state: 'terminated', glyphs: [{id: 1}], route: {flush_return_rva: context.route}});

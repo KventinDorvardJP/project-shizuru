@@ -9,8 +9,8 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from time import perf_counter
 
-from shizuru.sen3_ocr_alignment import key, localize, source_rows
-from shizuru.sen3_specimen_replay import read_specimen, renderer_cells, verify_image
+from shizuru.engines.phyre.sen3.sen3_ocr_alignment import key, localize, source_rows
+from shizuru.engines.phyre.sen3.sen3_specimen_replay import read_specimen, renderer_cells, verify_image
 
 
 def crops(width, height, body):

@@ -9,10 +9,10 @@ import re
 import struct
 
 from prefix_compositions import body_rows
-from shizuru.sen3_localization import RESOURCE_LIMIT, image_stamp, load_index, read_snapshot, resource_paths
-from shizuru.sen3_localization_pages import PREFIX, selected_page
-from shizuru.sen3_positioning import map_ruby_page
-from shizuru.sen3_specimen_replay import operands, read_specimen
+from shizuru.engines.phyre.sen3.sen3_localization import RESOURCE_LIMIT, image_stamp, load_index, read_snapshot, resource_paths
+from shizuru.engines.phyre.sen3.sen3_localization_pages import PREFIX, selected_page
+from shizuru.engines.phyre.sen3.sen3_positioning import map_ruby_page
+from shizuru.engines.phyre.sen3.sen3_specimen_replay import operands, read_specimen
 from system_window_evidence import MSG_SLOT, clean_body, leading_steps, measured_rows, slot_delta
 
 EXACT_PREFIX = re.compile(rb"(#4K#4S|#4S#T|#0T#2C|#0T|#T)(?![A-Za-z0-9_])")

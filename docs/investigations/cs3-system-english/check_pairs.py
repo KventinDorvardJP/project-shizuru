@@ -10,14 +10,14 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
-from shizuru.sen3 import IMAGE_SHA256
-from shizuru.sen3_correspondence import Comparison
-from shizuru.sen3_identity import FAMILIES, FILENAME, PREFIX
-from shizuru.sen3_localization import OfficialEnglishReader, OfficialPage, load_index, resource_paths
-from shizuru.sen3_localization_pages import pages
-from shizuru.sen3_localization_prepare import SenScriptsDecoder
-from shizuru.sen3_script import Script
-from shizuru.sen3_specimen_replay import operands, read_specimen
+from shizuru.engines.phyre.sen3.sen3 import IMAGE_SHA256
+from shizuru.engines.phyre.sen3.sen3_correspondence import Comparison
+from shizuru.engines.phyre.sen3.sen3_identity import FAMILIES, FILENAME, PREFIX
+from shizuru.engines.phyre.sen3.sen3_localization import OfficialEnglishReader, OfficialPage, load_index, resource_paths
+from shizuru.engines.phyre.sen3.sen3_localization_pages import pages
+from shizuru.engines.phyre.sen3.sen3_localization_prepare import SenScriptsDecoder
+from shizuru.engines.phyre.sen3.sen3_script import Script
+from shizuru.engines.phyre.sen3.sen3_specimen_replay import operands, read_specimen
 
 
 ARCHIVE = "b9b6c97688e34a6fb841ff68dae63f2f"

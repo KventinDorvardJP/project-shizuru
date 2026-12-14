@@ -2,7 +2,7 @@
 const { readFileSync, readdirSync } = require("node:fs");
 const { join } = require("node:path");
 const { createHash } = require("node:crypto");
-const { decodePages } = require("../../../shizuru/sen3.js");
+const { decodePages } = require("../../../shizuru/engines/phyre/sen3/sen3.js");
 const { auditOrigins, inspectRuby } = require("./audit-origins.cjs");
 const { pointer, utf8 } = require("./offline-decoder.cjs");
 

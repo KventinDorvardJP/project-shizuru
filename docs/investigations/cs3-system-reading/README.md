@@ -42,7 +42,7 @@ A separately prepared v2 index retained all 72,491 prior mappings and existing c
 
 ## Live qualification
 
-Windows x64, Japanese Steam build 16668702, executable SHA-256 as pinned in `shizuru/sen3.py`, 1920 × 1080 borderless, CPython 3.12.10, Frida 17.30.1, Node 24.22.2 and Electron 44.10.1. Both sessions used the separately prepared v2 index, indices, boundaries, persistent status, Yomitan with JMdict, mouse lookup, hybrid OCR and Auto. Specimen and shadow collection stayed off. Kagari waited for terminal readiness and managed logging and shutdown. The owner operated CS3. A temporary read-only observer recorded targeted preparation and dispatch checks, binding, measured subtitle bounds and token-matched paint and replacement events. The second check also recorded the first and last matched index and vertical extent. Private data stayed local.
+Windows x64, Japanese Steam build 16668702, executable SHA-256 as pinned in `shizuru/engines/phyre/sen3/sen3.py`, 1920 × 1080 borderless, CPython 3.12.10, Frida 17.30.1, Node 24.22.2 and Electron 44.10.1. Both sessions used the separately prepared v2 index, indices, boundaries, persistent status, Yomitan with JMdict, mouse lookup, hybrid OCR and Auto. Specimen and shadow collection stayed off. Kagari waited for terminal readiness and managed logging and shutdown. The owner operated CS3. A temporary read-only observer recorded targeted preparation and dispatch checks, binding, measured subtitle bounds and token-matched paint and replacement events. The second check also recorded the first and last matched index and vertical extent. Private data stayed local.
 
 **First run** · `7e8448fbd6a817ab4c727ba940acafd5c8660f88` · session `70b0169b67294136ad778379b8a1de28`. The exact-start predecessors p7 and p9 supplied 41 and 30 bound native cells and retired on advance. The target bindings consumed 88, 133, 136 and 60 bytes respectively. Indices below refer to captured Japanese. The request numbers pair actual selections with Yomitan results, independently of OCR publication.
 
@@ -69,11 +69,11 @@ Kagari independently checked all 16 and 12 captured pages respectively against t
 
 ## Reproduction
 
-The integrated runtime passed 165 Node tests with no skips, 113 Python tests and all three offscreen Electron fixtures. Use the [private inputs and environment variables from #41](../cs3-native-recovery/README.md#reproduction-and-review) and [prepare v2 separately](../../specifications/cs3-local-official-english.md#prepare-and-check-an-installation). From the repository root run the following checks. The optional display pass pipes installed English directly to a local Node process and prints only counts. Use the two older comparison commands in #41 with the original index for their historical controls.
+The integrated runtime passed 165 Node tests with no skips, 113 Python tests and all three offscreen Electron fixtures. Use the [private inputs and environment variables from #41](../cs3-native-recovery/README.md#reproduction-and-review) and [prepare v2 separately](../../specifications/cs3-local-official-english.md#prepare-and-check-an-installation). Use a separate snapshot of [the 492 historical records](../cs3-native-mapping-family.md#what-survives) for `SHIZURU_K4_SPECIMENS`. Leave the active collector and original evidence untouched. From the repository root run the following checks. The optional display pass pipes installed English directly to a local Node process and prints only counts. Use the two older comparison commands in #41 with the original index for their historical controls.
 
 ```powershell
 $env:PYTHONPATH = '.'
-$env:SHIZURU_K4_SPECIMENS = '.local/cs3-specimens'
+$env:SHIZURU_K4_SPECIMENS = '.local/repro/i27-nine-attachments'
 $env:SHIZURU_K_PREFIX_SPECIMENS = '.local/i21-chapter2-evidence/specimens'
 $env:SHIZURU_TEST_PYTHON = (Resolve-Path '.venv/Scripts/python.exe').Path
 $env:SHIZURU_SYSTEM_RECEIPT = '.local/i37/6fd140ab76f342fa8e7e796e8d4bf7f7.jsonl'

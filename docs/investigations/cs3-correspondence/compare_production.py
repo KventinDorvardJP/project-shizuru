@@ -15,10 +15,10 @@ from execution_followup import IndexedPage
 from index import Index
 from replay_followup import VALIDATED_JP
 from scripts import DisasmContext, Reader, Unsupported, fileio
-from shizuru.sen3_localization import OfficialEnglishReader, OfficialPage, load_index
-from shizuru.sen3_localization_pages import selected_page
-from shizuru.sen3_localization_prepare import SenScriptsDecoder
-from shizuru.sen3_script import Script as BytecodeScript
+from shizuru.engines.phyre.sen3.sen3_localization import OfficialEnglishReader, OfficialPage, load_index
+from shizuru.engines.phyre.sen3.sen3_localization_pages import selected_page
+from shizuru.engines.phyre.sen3.sen3_localization_prepare import SenScriptsDecoder
+from shizuru.engines.phyre.sen3.sen3_script import Script as BytecodeScript
 
 
 def identity(rel, data, pc, start, end, fingerprint=None):

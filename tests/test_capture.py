@@ -7,7 +7,8 @@ from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from shizuru import capture, sen3
+from shizuru import capture
+from shizuru.engines.phyre.sen3 import sen3
 
 
 def process(pid, name=sen3.IMAGE_NAME, path=""):

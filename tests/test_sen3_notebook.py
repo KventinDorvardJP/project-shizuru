@@ -8,11 +8,11 @@ from time import perf_counter_ns
 from unittest.mock import Mock, patch
 
 from shizuru import overlay_backend
-from shizuru.sen3_active import ActivePageDiagnostics, positioning_source
-from shizuru.sen3_ocr import MS, OcrFallback
-from shizuru.sen3_ocr_hybrid import description_crop
-from shizuru.sen3_positioning import CharacterCell
-from shizuru.sen3_specimens import ViewportHistory
+from shizuru.engines.phyre.sen3.sen3_active import ActivePageDiagnostics, positioning_source
+from shizuru.engines.phyre.sen3.sen3_ocr import MS, OcrFallback
+from shizuru.engines.phyre.sen3.sen3_ocr_hybrid import description_crop
+from shizuru.engines.phyre.sen3.sen3_positioning import CharacterCell
+from shizuru.engines.phyre.sen3.sen3_specimens import ViewportHistory
 
 
 TEXT = "𠮷野の町\n北海道"
@@ -37,7 +37,7 @@ class NotebookTests(unittest.TestCase):
             return read(path, **options)
 
         ordinary = positioning_source(active_voice=True, ocr=True)
-        with patch.object(Path, "read_text", load), patch("shizuru.sen3_active.status") as warning:
+        with patch.object(Path, "read_text", load), patch("shizuru.engines.phyre.sen3.sen3_active.status") as warning:
             self.assertEqual(positioning_source(active_voice=True, ocr=True), ordinary)
             warning.assert_not_called()
             self.assertEqual(positioning_source(active_voice=True, notebook=True, ocr=True), ordinary)

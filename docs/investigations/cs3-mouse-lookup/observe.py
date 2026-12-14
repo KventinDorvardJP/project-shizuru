@@ -11,7 +11,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from shizuru.sen3 import IMAGE_NAME, IMAGE_SHA256
+from shizuru.engines.phyre.sen3.sen3 import IMAGE_NAME, IMAGE_SHA256
 
 
 class CursorInfo(C.Structure):

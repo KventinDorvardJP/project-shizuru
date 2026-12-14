@@ -1,4 +1,4 @@
-const { decodePages } = require("../../../shizuru/sen3.js");
+const { decodePages } = require("../../../shizuru/engines/phyre/sen3/sen3.js");
 const { captureOrigins, sourceUnits, runCandidates, bracketRanges } = require("./projection.js");
 
 function embedding(body, captured) {

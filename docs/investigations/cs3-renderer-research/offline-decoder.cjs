@@ -1,4 +1,4 @@
-const { decodePages } = require("../../../shizuru/sen3.js");
+const { decodePages } = require("../../../shizuru/engines/phyre/sen3/sen3.js");
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 function pointer(bytes, i = 0) {

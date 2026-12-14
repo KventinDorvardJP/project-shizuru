@@ -24,7 +24,7 @@ The first private probe (`7483ca91f5c449ef811ced15c542e8d3`) established the dis
 
 ## Official source and modeled geometry
 
-The [reader](../../../shizuru/sen3_battle.py) at `266713c5023a513fccdcb7a81cc5f0f636cf0a10` verifies the executable and both installed `t_mons.tbl` snapshots. It parses forward through the key, two metadata strings, the fixed status fields and helper string, then the name and description. The [independent checker](check_panel.py) uses the Stage 1 table framing and finds the last two fields backwards. It compares the complete preceding metadata per key, then checks the reader's English bytes and half-open span.
+The [reader](../../../shizuru/engines/phyre/sen3/sen3_battle.py) at `266713c5023a513fccdcb7a81cc5f0f636cf0a10` verifies the executable and both installed `t_mons.tbl` snapshots. It parses forward through the key, two metadata strings, the fixed status fields and helper string, then the name and description. The [independent checker](check_panel.py) uses the Stage 1 table framing and finds the last two fields backwards. It compares the complete preceding metadata per key, then checks the reader's English bytes and half-open span.
 
 - Each language has 333 unique status keys. There are 277 distinct Japanese descriptions. Of 37 repeated bodies, 15 correspond to different English across 38 records. The two languages differ in row count on 66 pairs. Selection requires the bound key and exact Japanese. It uses neither runtime array position nor meaning.
 - All 333 results matched the keyed installed English and spans. All 333 altered Japanese inputs were withheld. The renderer's existing subtitle projection preserved all 333 bodies including their line breaks. No new index or exported text collection is needed.

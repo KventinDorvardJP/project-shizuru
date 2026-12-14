@@ -9,11 +9,11 @@ from time import perf_counter_ns
 from unittest.mock import Mock, patch
 
 from shizuru import overlay_backend
-from shizuru.sen3_active import ActivePageDiagnostics, positioning_source
-from shizuru.sen3_ocr import MS, OcrFallback
-from shizuru.sen3_ocr_hybrid import description_crop
-from shizuru.sen3_positioning import CharacterCell
-from shizuru.sen3_specimens import ViewportHistory
+from shizuru.engines.phyre.sen3.sen3_active import ActivePageDiagnostics, positioning_source
+from shizuru.engines.phyre.sen3.sen3_ocr import MS, OcrFallback
+from shizuru.engines.phyre.sen3.sen3_ocr_hybrid import description_crop
+from shizuru.engines.phyre.sen3.sen3_positioning import CharacterCell
+from shizuru.engines.phyre.sen3.sen3_specimens import ViewportHistory
 from shizuru.translation import ProviderUnavailable
 
 

@@ -3,9 +3,9 @@ import struct
 import sys
 from uuid import UUID
 
-from . import sen3
+from .engines.phyre.sen3 import sen3
 from .capture import CaptureError, run_capture
-from .sen3_active import ActivePageDiagnostics, positioning_source
+from .engines.phyre.sen3.sen3_active import ActivePageDiagnostics, positioning_source
 
 
 def main():
@@ -60,7 +60,7 @@ def main():
 
     limits = None
     if args.specimens:
-        from .sen3_specimens import SpecimenLimits, SpecimenWriter
+        from .engines.phyre.sen3.sen3_specimens import SpecimenLimits, SpecimenWriter
         try:
             limits = SpecimenLimits.from_environment(ocr=args.overlay_ocr)
         except ValueError as error:

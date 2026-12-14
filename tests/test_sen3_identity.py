@@ -6,9 +6,10 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from queue import Queue
 
-from shizuru import capture, sen3
-from shizuru.sen3_active import ActivePageDiagnostics
-from shizuru.sen3_identity import FAMILIES, ScriptResources
+from shizuru import capture
+from shizuru.engines.phyre.sen3 import sen3
+from shizuru.engines.phyre.sen3.sen3_active import ActivePageDiagnostics
+from shizuru.engines.phyre.sen3.sen3_identity import FAMILIES, ScriptResources
 
 
 class ScriptIdentityTests(unittest.TestCase):

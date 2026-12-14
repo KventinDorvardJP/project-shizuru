@@ -11,10 +11,11 @@ from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from shizuru import capture, sen3
-from shizuru.sen3_active import ActivePageDiagnostics
-from shizuru.sen3_specimen_replay import active_bytes, operands, read_specimen, source_candidates
-from shizuru.sen3_specimens import SpecimenLimits, SpecimenWriter, ViewportHistory
+from shizuru import capture
+from shizuru.engines.phyre.sen3 import sen3
+from shizuru.engines.phyre.sen3.sen3_active import ActivePageDiagnostics
+from shizuru.engines.phyre.sen3.sen3_specimen_replay import active_bytes, operands, read_specimen, source_candidates
+from shizuru.engines.phyre.sen3.sen3_specimens import SpecimenLimits, SpecimenWriter, ViewportHistory
 
 
 def packet(record, *, kind="failure", final=True):

@@ -8,12 +8,12 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from shizuru import sen3_localization as local
-from shizuru.sen3_correspondence import Comparison
-from shizuru.sen3_localization_pages import Unsupported, read_pages, selected_page
-from shizuru.sen3_localization_prepare import SenScriptsDecoder, _compare, _page_rows, _write_index
-from shizuru.sen3_script import Script
-from shizuru.sen3_translation import open_official_english
+from shizuru.engines.phyre.sen3 import sen3_localization as local
+from shizuru.engines.phyre.sen3.sen3_correspondence import Comparison
+from shizuru.engines.phyre.sen3.sen3_localization_pages import Unsupported, read_pages, selected_page
+from shizuru.engines.phyre.sen3.sen3_localization_prepare import SenScriptsDecoder, _compare, _page_rows, _write_index
+from shizuru.engines.phyre.sen3.sen3_script import Script
+from shizuru.engines.phyre.sen3.sen3_translation import open_official_english
 from shizuru.translation import ProviderUnavailable
 from collections import Counter
 

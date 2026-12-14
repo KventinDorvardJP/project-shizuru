@@ -1,6 +1,6 @@
 # CS3 native script execution identity
 
-Issue #19 adds optional Japanese execution metadata to the existing CS3 displayed-page occurrence. The supported executable is Japanese Steam build 16668702 with the SHA-256 recorded in `shizuru/sen3.py`. [Issue #19](https://github.com/KventinDorvardJP/project-shizuru/issues/19) · [Approved localization decision](../decisions/2026-12-09-cs3-official-localization.md)
+Issue #19 adds optional Japanese execution metadata to the existing CS3 displayed-page occurrence. The supported executable is Japanese Steam build 16668702 with the SHA-256 recorded in `shizuru/engines/phyre/sen3/sen3.py`. [Issue #19](https://github.com/KventinDorvardJP/project-shizuru/issues/19) · [Approved localization decision](../decisions/2026-12-09-cs3-official-localization.md)
 
 ## Occurrence contract
 

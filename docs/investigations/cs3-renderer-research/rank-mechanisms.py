@@ -9,8 +9,8 @@ import re
 import subprocess
 
 from body_correspondence import compare_prefix, prefix_offsets
-from shizuru.sen3_positioning import page_lines
-from shizuru.sen3_specimen_replay import read_specimen
+from shizuru.engines.phyre.sen3.sen3_positioning import page_lines
+from shizuru.engines.phyre.sen3.sen3_specimen_replay import read_specimen
 
 
 def admission(paths):

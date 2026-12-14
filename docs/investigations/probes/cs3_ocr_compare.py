@@ -14,7 +14,7 @@ import psutil
 
 from cs3_ocr_benchmark import crops, extract, score
 from cs3_ocr_providers import PaddleMobile, Tesseract, Windows, panel_crop
-from shizuru.sen3_specimen_replay import read_specimen, renderer_cells, verify_image
+from shizuru.engines.phyre.sen3.sen3_specimen_replay import read_specimen, renderer_cells, verify_image
 
 
 def inventory(directory, sessions):

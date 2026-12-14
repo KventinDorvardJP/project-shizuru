@@ -12,7 +12,8 @@ import frida
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[2]))
-from shizuru import capture, sen3
+from shizuru import capture
+from shizuru.engines.phyre.sen3 import sen3
 
 
 def digest(data):

@@ -9,9 +9,9 @@ from Common import fileio, log
 from Assembler import Disassembler, DisasmContext
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from shizuru.sen3_correspondence import Alignment, Function
-from shizuru.sen3_localization_pages import PREFIX, Unsupported, correspondence, pages, voice_sequence
-from shizuru.sen3_script import Script as ScriptBytes, digest
+from shizuru.engines.phyre.sen3.sen3_correspondence import Alignment, Function
+from shizuru.engines.phyre.sen3.sen3_localization_pages import PREFIX, Unsupported, correspondence, pages, voice_sequence
+from shizuru.engines.phyre.sen3.sen3_script import Script as ScriptBytes, digest
 
 # The library's DEBUG output can contain script and function names.
 log.disabled = True

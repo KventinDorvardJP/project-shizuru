@@ -6,13 +6,13 @@ const test = require("node:test");
 const vm = require("node:vm");
 const { gunzipSync } = require("node:zlib");
 const { spawnSync } = require("node:child_process");
-const { decodePages } = require("../shizuru/sen3.js");
+const { decodePages } = require("../shizuru/engines/phyre/sen3/sen3.js");
 const { pointer } = require("../docs/investigations/cs3-renderer-research/offline-decoder.cjs");
 const { OverlayState } = require("../overlay/state.cjs");
 const { LookupState } = require("../overlay/lookup-state.cjs");
-const prefixCompositions = require("../shizuru/sen3_prefix_compositions.json");
+const prefixCompositions = require("../shizuru/engines/phyre/sen3/sen3_prefix_compositions.json");
 
-const readScript = name => fs.readFileSync(require.resolve("../shizuru/" + name + ".js"), "utf8");
+const readScript = name => fs.readFileSync(require.resolve("../shizuru/engines/phyre/sen3/" + name + ".js"), "utf8");
 const captureSource = ["sen3_identity", "sen3"].map(readScript).join("\n");
 const source = [readScript("sen3_sample"), readScript("sen3_active"), captureSource].join("\n");
 const parser = 0x301b20, wrapper = 0x305970, draw = 0x29d8b6;
@@ -1135,7 +1135,7 @@ function hostPositions(events) {
     const result = spawnSync(hostPython, ["-c", `
 import json
 import sys
-from shizuru.sen3_active import ActivePageDiagnostics
+from shizuru.engines.phyre.sen3.sen3_active import ActivePageDiagnostics
 
 events = []
 active = ActivePageDiagnostics(events.append)

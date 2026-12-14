@@ -4,9 +4,9 @@ import unittest
 from time import perf_counter, perf_counter_ns
 from unittest.mock import Mock
 
-from shizuru.sen3_ocr import Job, SUBTITLE_PURPOSE, WORKER
-from shizuru.sen3_ocr_alignment import localize
-from shizuru.sen3_ocr_hybrid import HybridScanner, ImageWorker, localize_stage
+from shizuru.engines.phyre.sen3.sen3_ocr import Job, SUBTITLE_PURPOSE, WORKER
+from shizuru.engines.phyre.sen3.sen3_ocr_alignment import localize
+from shizuru.engines.phyre.sen3.sen3_ocr_hybrid import HybridScanner, ImageWorker, localize_stage
 
 
 def row(text, x, y, step=20, height=24):

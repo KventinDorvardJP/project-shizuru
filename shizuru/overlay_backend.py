@@ -7,12 +7,12 @@ from contextlib import contextmanager, redirect_stdout
 from threading import Event, Lock, Thread
 from time import perf_counter_ns
 
-from . import sen3
+from .engines.phyre.sen3 import sen3
 from .capture import run_capture, status
-from .sen3_active import ActivePageDiagnostics, positioning_source
-from .sen3_active_voice import open_active_voice
-from .sen3_battle import open_battle
-from .sen3_translation import open_official_english
+from .engines.phyre.sen3.sen3_active import ActivePageDiagnostics, positioning_source
+from .engines.phyre.sen3.sen3_active_voice import open_active_voice
+from .engines.phyre.sen3.sen3_battle import open_battle
+from .engines.phyre.sen3.sen3_translation import open_official_english
 from .translation import PageTranslations
 
 
@@ -24,10 +24,10 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
     collector_options = {}
     viewport = None
     if specimens is not None or ocr or auto_subtitles:
-        from .sen3_specimens import ViewportHistory
+        from .engines.phyre.sen3.sen3_specimens import ViewportHistory
         viewport = ViewportHistory()
     if specimens is not None:
-        from .sen3_specimens import SpecimenWriter
+        from .engines.phyre.sen3.sen3_specimens import SpecimenWriter
         collector_options["specimen_factory"] = lambda *args: SpecimenWriter(specimens, *args, viewport=viewport, ocr=ocr)
 
     def watch_parent():
@@ -140,7 +140,7 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
                                            notebook=lookup, battle=battles is not None, battle_lookup=lookup,
                                            book=lookup, profile=lookup)
         if ocr or auto_subtitles:
-            from .sen3_ocr import OcrFallback
+            from .engines.phyre.sen3.sen3_ocr import OcrFallback
             diagnostic.ocr = OcrFallback(diagnostic, pid, viewport, lookup, specimens.controls if specimens else 0,
                                          hybrid=hybrid_ocr, dictionary_ocr=ocr, subtitle_placement=auto_subtitles)
         identity = {"session_id": diagnostic.session_id, "pid": pid}

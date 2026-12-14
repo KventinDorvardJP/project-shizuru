@@ -73,9 +73,11 @@ Kagari separately replayed the ten measured green layouts with the corresponding
 
 Use the same installed game and private files, the [pinned decoder bridge](../../specifications/cs3-local-official-english.md), project CPython 3.12.10, Frida 17.30.1, Node 24.22.2 and Electron 44.10.1 on Windows. Run from the repository root. The correspondence check emits only locators and decisions.
 
+For the 492-record comparison, set `SHIZURU_K4_SPECIMENS` to the separate `.local/repro/i27-nine-attachments` snapshot matching [the #27 nine-attachment inventory](../cs3-native-mapping-family.md#what-survives). Keep the original evidence and active collector directory untouched.
+
 ```powershell
 $env:PYTHONPATH = '.'
-$env:SHIZURU_K4_SPECIMENS = '.local/cs3-specimens'
+$env:SHIZURU_K4_SPECIMENS = '.local/repro/i27-nine-attachments'
 $env:SHIZURU_K_PREFIX_SPECIMENS = '.local/i21-chapter2-evidence/specimens'
 $env:SHIZURU_TEST_PYTHON = (Resolve-Path '.venv/Scripts/python.exe').Path
 $env:SHIZURU_SYSTEM_RECEIPT = '.local/i37/6fd140ab76f342fa8e7e796e8d4bf7f7.jsonl'

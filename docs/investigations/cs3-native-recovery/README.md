@@ -96,11 +96,13 @@ Kotarou and Kagari checked the [green separator evidence](https://github.com/Kve
 
 ## Reproduction and review
 
-Windows x64, Japanese Steam build 16668702 (SHA-256 in `shizuru/sen3.py`), Node 24.22.2, CPython 3.12.10, Frida 17.30.1 and Electron 44.10.1. Use the repository root, the baseline Git object, and the private archives and installed index described in [#40 reproduction](../cs3-system-english/README.md). Keep the original specimens, logs, installed game, index and frames local. The audit prints decisions and locators only.
+Windows x64, Japanese Steam build 16668702 (SHA-256 in `shizuru/engines/phyre/sen3/sen3.py`), Node 24.22.2, CPython 3.12.10, Frida 17.30.1 and Electron 44.10.1. Use the repository root, the baseline Git object, and the private archives and installed index described in [#40 reproduction](../cs3-system-english/README.md). Keep the original specimens, logs, installed game, index and frames local. The audit prints decisions and locators only.
+
+Use a separate snapshot matching [the nine-attachment #27 inventory](../cs3-native-mapping-family.md#what-survives). These checks expect 492 historical metadata files, including the 329 Chapter 2 files counted once. The rolling collector can gain new sessions and retire old controls. Point `SHIZURU_K4_SPECIMENS` at your snapshot and leave the original evidence and collection directory untouched.
 
 ```powershell
 $env:PYTHONPATH = '.'
-$env:SHIZURU_K4_SPECIMENS = '.local/cs3-specimens'
+$env:SHIZURU_K4_SPECIMENS = '.local/repro/i27-nine-attachments'
 $env:SHIZURU_K_PREFIX_SPECIMENS = '.local/i21-chapter2-evidence/specimens'
 $env:SHIZURU_TEST_PYTHON = (Resolve-Path '.venv/Scripts/python.exe').Path
 $env:SHIZURU_SYSTEM_RECEIPT = '.local/i37/6fd140ab76f342fa8e7e796e8d4bf7f7.jsonl'

@@ -1,7 +1,7 @@
 // Decode one saved preparation slice per packet; a trailing zero only stops the reader.
 const { readFileSync } = require("node:fs");
 const { gunzipSync } = require("node:zlib");
-const { decodePages } = require("../../../shizuru/sen3.js");
+const { decodePages } = require("../../../shizuru/engines/phyre/sen3/sen3.js");
 const { pointer } = require("./offline-decoder.cjs");
 
 if (process.argv.length < 3) throw new Error("expected a private specimen filename");

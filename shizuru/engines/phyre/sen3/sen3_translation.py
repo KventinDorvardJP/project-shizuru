@@ -3,7 +3,7 @@
 from dataclasses import asdict
 
 from .sen3_localization import OfficialEnglishReader, Unavailable, UnavailablePage
-from .translation import ProviderUnavailable
+from shizuru.translation import ProviderUnavailable
 
 
 def open_official_english(image, index):

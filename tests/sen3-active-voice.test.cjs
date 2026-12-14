@@ -3,7 +3,7 @@ const fs = require("node:fs");
 const test = require("node:test");
 const vm = require("node:vm");
 
-const source = fs.readFileSync(require.resolve("../shizuru/sen3_active_voice.js"), "utf8");
+const source = fs.readFileSync(require.resolve("../shizuru/engines/phyre/sen3/sen3_active_voice.js"), "utf8");
 const base = 0x140000000, app = 0x10000, owner = app + 0x3738b8, window = owner + 8;
 const table = 0x1000, rows = 0x1800, row = rows + 591 * 0x38, text = 0xb000, command = 0xc000;
 const slot = 3, entry = owner + 0x880 + slot * 0x34, buffer = window + 0x178;

@@ -14,7 +14,7 @@ from cs3_ocr_benchmark import score
 from cs3_ocr_benchmark_summary import timings
 from cs3_ocr_compare import inventory
 from cs3_ocr_compare_summary import evidence
-from shizuru.sen3_specimen_replay import verify_image
+from shizuru.engines.phyre.sen3.sen3_specimen_replay import verify_image
 
 
 def neutral_support(image, cell):

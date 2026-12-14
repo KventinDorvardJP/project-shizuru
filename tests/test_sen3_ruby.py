@@ -3,9 +3,10 @@ from math import inf, nextafter, trunc
 from queue import Queue
 from threading import Event
 
-from shizuru import capture, sen3
-from shizuru.sen3_active import ActivePageDiagnostics
-from shizuru.sen3_positioning import ViewportTransform, map_ruby_page
+from shizuru import capture
+from shizuru.engines.phyre.sen3 import sen3
+from shizuru.engines.phyre.sen3.sen3_active import ActivePageDiagnostics
+from shizuru.engines.phyre.sen3.sen3_positioning import ViewportTransform, map_ruby_page
 
 
 def ruby_runs(advances, continuation_count, final_count):

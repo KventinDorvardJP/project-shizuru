@@ -5,9 +5,9 @@ import json
 from pathlib import Path
 
 from compare import clean_body, close_observed, compare_pass, typed
-from shizuru.sen3 import IMAGE_SHA256
-from shizuru.sen3_active import map_measured_projection
-from shizuru.sen3_specimen_replay import operands
+from shizuru.engines.phyre.sen3.sen3 import IMAGE_SHA256
+from shizuru.engines.phyre.sen3.sen3_active import map_measured_projection
+from shizuru.engines.phyre.sen3.sen3_specimen_replay import operands
 
 SESSION = "6fd140ab76f342fa8e7e796e8d4bf7f7"
 

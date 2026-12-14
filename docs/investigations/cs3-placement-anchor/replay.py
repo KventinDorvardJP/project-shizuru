@@ -14,8 +14,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
-from shizuru.sen3_specimen_replay import active_bytes, operands, read_specimen, renderer_cells, source_candidates
-from shizuru.sen3_localization import OfficialEnglishReader, OfficialPage
+from shizuru.engines.phyre.sen3.sen3_specimen_replay import active_bytes, operands, read_specimen, renderer_cells, source_candidates
+from shizuru.engines.phyre.sen3.sen3_localization import OfficialEnglishReader, OfficialPage
 from variant10_replay import measured_extent, study_window, trial_area
 
 DEFAULT = ROOT / ".local/i21-chapter2-evidence"

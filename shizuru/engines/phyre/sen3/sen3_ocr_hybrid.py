@@ -157,7 +157,8 @@ class HybridScanner:
         python = Path(os.environ.get("SHIZURU_OCR_PYTHON", root / "ocr-env" / "Scripts" / "python.exe"))
         self.panel_installed = python.is_file()
         self.windows = ImageWorker([helper, "--recognize-stream", str(os.getpid())])
-        self.optional = ImageWorker([python, "-m", "shizuru.sen3_ocr_neural", str(os.getpid()), str(root)])
+        self.optional = ImageWorker([python, "-m", "shizuru.engines.phyre.sen3.sen3_ocr_neural",
+                                     str(os.getpid()), str(root)])
         self.current = current
 
     def __call__(self, job):

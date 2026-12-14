@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from alignment import PREFIX, read_pages
 from index import command
 from scripts import Unsupported
-from shizuru.sen3_localization_pages import equal_count
+from shizuru.engines.phyre.sen3.sen3_localization_pages import equal_count
 
 
 def spans(pages):

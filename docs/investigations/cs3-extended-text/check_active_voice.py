@@ -10,8 +10,8 @@ from pathlib import Path
 import re
 from struct import unpack_from
 
-from shizuru.sen3 import IMAGE_NAME, IMAGE_SHA256, SCRIPT
-from shizuru.sen3_active_voice import open_active_voice
+from shizuru.engines.phyre.sen3.sen3 import IMAGE_NAME, IMAGE_SHA256, SCRIPT
+from shizuru.engines.phyre.sen3.sen3_active_voice import open_active_voice
 
 
 def check_sites(image):

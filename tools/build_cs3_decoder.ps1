@@ -6,7 +6,8 @@ if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
     throw 'Run this script from a Visual Studio x64 Developer PowerShell with the C++ tools installed.'
 }
 $sourceRoot = (Resolve-Path -LiteralPath $Source).Path
-$directory = Join-Path (Split-Path -Parent $PSScriptRoot) '.local/cs3-decoder'
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$directory = Join-Path $repoRoot '.local/cs3-decoder'
 $headers = Join-Path $directory 'upstream/headers'
 New-Item -ItemType Directory -Force $headers, (Join-Path $directory 'headers') | Out-Null
 
@@ -33,7 +34,7 @@ foreach ($name in $expected.Keys) {
 foreach ($name in @('functions.h', 'utilities.h')) {
     [IO.File]::WriteAllText((Join-Path $directory "headers/$name"), '')
 }
-$bridge = Join-Path $PSScriptRoot 'cs3_decoder.cpp'
+$bridge = Join-Path $repoRoot 'shizuru/engines/phyre/sen3/native/cs3_decoder.cpp'
 Push-Location $directory
 try {
     & cl.exe /nologo /std:c++20 /EHsc /utf-8 /O2 /LD /I. /Fecs3_decoder.dll $bridge

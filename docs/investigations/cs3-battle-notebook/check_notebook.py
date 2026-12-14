@@ -8,8 +8,8 @@ import re
 from struct import unpack_from
 from time import perf_counter_ns
 
-from shizuru.sen3 import IMAGE_NAME, IMAGE_SHA256, SCRIPT
-from shizuru.sen3_active import ActivePageDiagnostics, NOTEBOOK_HEIGHT, NOTEBOOK_MAX_ADVANCE, NOTEBOOK_PITCH
+from shizuru.engines.phyre.sen3.sen3 import IMAGE_NAME, IMAGE_SHA256, SCRIPT
+from shizuru.engines.phyre.sen3.sen3_active import ActivePageDiagnostics, NOTEBOOK_HEIGHT, NOTEBOOK_MAX_ADVANCE, NOTEBOOK_PITCH
 
 
 def verified(path, digest):

@@ -7,11 +7,11 @@ from time import perf_counter_ns
 from unittest.mock import Mock, patch
 
 from shizuru import overlay_backend
-from shizuru.sen3_active import ActivePageDiagnostics, positioning_source
-from shizuru.sen3_ocr import MS, OcrFallback
-from shizuru.sen3_ocr_hybrid import description_crop
-from shizuru.sen3_positioning import CharacterCell
-from shizuru.sen3_specimens import ViewportHistory
+from shizuru.engines.phyre.sen3.sen3_active import ActivePageDiagnostics, positioning_source
+from shizuru.engines.phyre.sen3.sen3_ocr import MS, OcrFallback
+from shizuru.engines.phyre.sen3.sen3_ocr_hybrid import description_crop
+from shizuru.engines.phyre.sen3.sen3_positioning import CharacterCell
+from shizuru.engines.phyre.sen3.sen3_specimens import ViewportHistory
 
 
 TITLE = {"text": "#-656y春の花", "hidden": [[0, 6]],
@@ -48,7 +48,7 @@ class ReadingTests(unittest.TestCase):
                 return "/* profile fixture */"
             return read(path, **options)
 
-        with patch.object(Path, "read_text", load), patch("shizuru.sen3_active.status") as warning:
+        with patch.object(Path, "read_text", load), patch("shizuru.engines.phyre.sen3.sen3_active.status") as warning:
             prior = positioning_source(notebook=True, profile=True)
             warning.assert_not_called()
             self.assertIn("/* profile fixture */", prior)

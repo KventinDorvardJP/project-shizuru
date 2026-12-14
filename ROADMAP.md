@@ -19,11 +19,15 @@ The existence of a milestone in this document does not constitute authorization 
 
 ## 2. Current development priorities
 
-The current Cold Steel III milestone is **Extended Text Capture**. The owner [accepted #43 at `2e7d147`](https://github.com/KventinDorvardJP/project-shizuru/issues/43#issuecomment-7689933673) for fixed top-center official English on Active Voice, without character mapping, dictionary lookup or Auto placement. The [scope amendment](https://github.com/KventinDorvardJP/project-shizuru/issues/43#issuecomment-7689557101) discontinued scene captions and title cards. Their [offline research](docs/investigations/cs3-extended-text/README.md#scene-captions-and-title-cards) remains available.
+**Rewrite+ is the next game.** The owner authorized [#47](https://github.com/KventinDorvardJP/project-shizuru/issues/47) to organize the existing CS3 implementation before that work. Rewrite+ needs a separate assignment. Maintain CS3 in response to issues observed during play.
+
+**Cold Steel III — Extended Text Capture.** The owner [accepted #43 at `2e7d147`](https://github.com/KventinDorvardJP/project-shizuru/issues/43#issuecomment-7689933673) for fixed top-center official English on Active Voice, without character mapping, dictionary lookup or Auto placement. The [scope amendment](https://github.com/KventinDorvardJP/project-shizuru/issues/43#issuecomment-7689557101) discontinued scene captions and title cards. Their [offline research](docs/investigations/cs3-extended-text/README.md#scene-captions-and-title-cards) remains available.
 
 [Issue #44](https://github.com/KventinDorvardJP/project-shizuru/issues/44) covers two monster-description surfaces. The [Stage 2 amendment](https://github.com/KventinDorvardJP/project-shizuru/issues/44#issuecomment-7691204601) makes [in-battle reading](docs/investigations/cs3-battle-panel/README.md) the primary target, with interactive Japanese lookup and fixed top-center official English. The [Battle Notebook](docs/investigations/cs3-battle-notebook/README.md) remains dictionary-only. The owner [accepted both stages of #44 at `5180425`](https://github.com/KventinDorvardJP/project-shizuru/issues/44#issuecomment-7692049661).
 
 The owner [accepted both stages of #45 at `afb4252`](https://github.com/KventinDorvardJP/project-shizuru/issues/45#issuecomment-7693361679) for Japanese dictionary lookup on [readable book pages and character profiles](docs/investigations/cs3-reading/README.md). Both surfaces are dictionary-only. Other notebook fields, further ordinary native recovery, TITDB and optional machine translation remain outside this assignment.
+
+The owner [accepted the PowerShell 7 launcher in #46 at `df5b942`](https://github.com/KventinDorvardJP/project-shizuru/issues/46#issuecomment-7694654311) for the two CS3 presets. [Usage and adoption](README.md#everyday-powershell-launcher) · [Scope and limits](STATUS.md#current-state)
 
 The prior Native Mapping Coverage milestone is concluded for now. The owner accepted the retained-specimen assessment (#27), exact-start `#4K` with live native targeting (#28), the prefix correspondence research (#29) and the four additional measured K forms (#30) at `c1666e4`. The nine-page #30 live check identified none of the added forms. Their physical targeting, keyboard/mouse lookup and retirement remain unqualified. [Owner’s milestone decision](https://github.com/KventinDorvardJP/project-shizuru/issues/26#issuecomment-7585701935) · [#28 acceptance](https://github.com/KventinDorvardJP/project-shizuru/issues/28#issuecomment-7588140710) · [#29 acceptance](https://github.com/KventinDorvardJP/project-shizuru/issues/29#issuecomment-7589016560) · [#30 acceptance](https://github.com/KventinDorvardJP/project-shizuru/issues/30#issuecomment-7590014537)
 
@@ -39,9 +43,9 @@ The owner [accepted #41 at `ee5514c`](https://github.com/KventinDorvardJP/projec
 
 Under [#42](https://github.com/KventinDorvardJP/project-shizuru/issues/42), all four targeted Chapter 2 system forms demonstrated bound OCR, first and later dictionary lookup and corresponding official English across the initial and corrected runs. Auto can need Shift to establish clearance. Native geometry for these forms remains unqualified. The subtitle projection handles verified presentation commands separately from the local reader. The owner [accepted the tested scope at `dd889235`](https://github.com/KventinDorvardJP/project-shizuru/issues/42#issuecomment-7684774726). [Scope and qualification](docs/investigations/cs3-system-reading/README.md)
 
-The tested borderless Yomitan workflow and indexed local official English support normal play. TITDB fallback and separately optional machine translation remain later provider work. A practical interface and statistics, then replacement of kiseki-texthooker for everyday use, follow. External browser lookup in kiseki-texthooker works for the owner. Its current in-game lookup is unusable for the owner.
+The tested borderless Yomitan workflow and indexed local official English support normal play. TITDB fallback, separately optional machine translation, a practical interface, statistics and replacement of kiseki-texthooker remain separate follow-up work. External browser lookup in kiseki-texthooker works for the owner. Its current in-game lookup is unusable for the owner.
 
-Rewrite Reader already meets the owner's current needs. Defer Rewrite+ and multi-game validation until Cold Steel III is useful for everyday play.
+Rewrite Reader already meets the owner's current needs and remains available while Shizuru adds game support.
 
 Existing applications should remain functional throughout development:
 
@@ -109,7 +113,7 @@ Implement the minimum functionality necessary to:
 
 ### Phase 1B — Second supported game
 
-Extend capture to Rewrite+ after the Cold Steel III workflow is useful for everyday play. Evaluate the capture mechanism when that work is assigned.
+Evaluate the capture mechanism for Rewrite+ when that work is assigned. Use the second game to identify which host behavior can be shared.
 
 Identify opportunities for sharing host functionality and game-adapter infrastructure.
 
@@ -299,7 +303,7 @@ Keep hold-Shift lookup and Left/Right character navigation in reading order as t
 
 Before using the active-page diagnostic for lookup, verify a reliable signal for textbox dismissal and changes to visibility.
 
-### Phase 4A — Rewrite+ (deferred)
+### Phase 4A — Rewrite+ (planned)
 
 Restore the immersive dictionary lookup experience established by Rewrite Reader.
 
@@ -573,7 +577,7 @@ Phase numbers describe priorities. Schedule authorized tasks according to the ev
 - Phase 3A positioning and Phase 3B script metadata are separate investigations. Each can proceed when its test inputs are available. Phase 4 dictionary integration needs captured dialogue and a viable mapping approach for the game being integrated.
 - For any future Cold Steel III system-window production work, retain the accepted #37 binding and guarded-draw evidence and limitations, and obtain a separate owner-authorized issue. #38 is cancelled and authorizes no implementation. TITDB fallback and optional independent machine translation each require their own scope. Early native subtitle placement remains deferred.
 - Phases 4 and 5 can use minimal interaction and configuration surfaces. Phase 6 builds the full game library, interface and persistence. Reading statistics depend on capture events that support the intended measurements.
-- Phase 7 evaluates the integrated features and lifecycle under real gameplay. Assess Cold Steel III replacement readiness independently before taking up Rewrite+.
+- Phase 7 evaluates integrated features and lifecycle under real gameplay. Assess Cold Steel III replacement readiness independently of the start of Rewrite+ work.
 
 Test and document throughout development. Revise the sequence when technical findings change the dependencies.
 

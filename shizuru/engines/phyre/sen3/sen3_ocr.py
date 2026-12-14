@@ -10,7 +10,7 @@ from time import perf_counter_ns
 from .sen3_ocr_alignment import japanese, localize, source_rows
 
 
-WORKER = Path(__file__).resolve().parents[1] / ".local" / "cs3-ocr.exe"
+WORKER = Path(__file__).resolve().parents[4] / ".local" / "cs3-ocr.exe"
 MS = 1_000_000
 AUTOMATIC_ATTEMPTS = 2
 SUBTITLE_PURPOSE = "subtitle-area"

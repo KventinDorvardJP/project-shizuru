@@ -9,13 +9,13 @@ from pathlib import Path
 import re
 
 from body_correspondence import compare_prefix, installed_page
-from shizuru.sen3 import IMAGE_SHA256
-from shizuru.sen3_active import lookup_projection
-from shizuru.sen3_localization import RESOURCE_LIMIT, image_stamp, load_index, read_snapshot, resource_paths
-from shizuru.sen3_localization_pages import PREFIX, selected_page
-from shizuru.sen3_localization_prepare import SenScriptsDecoder
-from shizuru.sen3_positioning import page_lines
-from shizuru.sen3_specimen_replay import read_specimen
+from shizuru.engines.phyre.sen3.sen3 import IMAGE_SHA256
+from shizuru.engines.phyre.sen3.sen3_active import lookup_projection
+from shizuru.engines.phyre.sen3.sen3_localization import RESOURCE_LIMIT, image_stamp, load_index, read_snapshot, resource_paths
+from shizuru.engines.phyre.sen3.sen3_localization_pages import PREFIX, selected_page
+from shizuru.engines.phyre.sen3.sen3_localization_prepare import SenScriptsDecoder
+from shizuru.engines.phyre.sen3.sen3_positioning import page_lines
+from shizuru.engines.phyre.sen3.sen3_specimen_replay import read_specimen
 
 ranking = import_module("rank-mechanisms")
 # This is a tokenizer for the research cohort. Recognizing a tag makes no renderer claim.
