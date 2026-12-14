@@ -49,18 +49,19 @@ function readScenarioString(object) {
     return characters.join("");
 }
 
+function matchesCode(address, bytes) {
+    const actual = new Uint8Array(address.readByteArray(bytes.length));
+    return bytes.every((value, i) => actual[i] === value);
+}
+
 function displayCodeReady(entry, call) {
-    function matches(address, bytes) {
-        const actual = new Uint8Array(address.readByteArray(bytes.length));
-        return bytes.every((value, i) => actual[i] === value);
-    }
     try {
         // The host fingerprints the file. Also verify the unpacked code in this
         // process, including the argument load, length check and direct caller.
         return [entry, call].every(at => Process.findRangeByAddress(at)?.protection.includes("x")) &&
             entry.readU8() === 0x55 &&
-            matches(entry.add(0x30), [0x8b, 0x7d, 0x08, 0x83, 0x7f, 0x10, 0x00]) &&
-            matches(call.sub(4), [0x8d, 0x45, 0x10, 0x50, 0xe8]) &&
+            matchesCode(entry.add(0x30), [0x8b, 0x7d, 0x08, 0x83, 0x7f, 0x10, 0x00]) &&
+            matchesCode(call.sub(4), [0x8d, 0x45, 0x10, 0x50, 0xe8]) &&
             CALL_RVA + 5 + call.add(1).readS32() === ENTRY_RVA;
     } catch (_) {
         return false;
@@ -86,19 +87,25 @@ function installCapture() {
             setTimeout(installWhenReady, 100);
             return;
         }
+        // The diagnostic host prepends positioning.js. Console sessions install
+        // only the capture hook and keep their original message format.
+        let positioning;
         const listener = Interceptor.attach(entry, {
             onEnter(args) {
                 if (!this.returnAddress.equals(caller)) return;
+                const page = positioning?.start(this.context);
                 try {
                     const source = readScenarioString(args[0]);
-                    if (source) this.page = { source, remainder: args[1] };
+                    if (source) this.page = { source, remainder: args[1], page };
+                    else positioning?.clear(page);
                 } catch (error) {
+                    positioning?.clear(page);
                     send({ type: "decode-error", detail: error.message });
                 }
             },
             onLeave() {
                 if (!this.page) return;
-                const { source, remainder } = this.page;
+                const { source, remainder, page } = this.page;
                 let text;
                 try {
                     // On overflow the callee returns the unconsumed suffix in the
@@ -107,10 +114,17 @@ function installCapture() {
                     if (!source.endsWith(suffix)) throw new Error("inconsistent dialogue remainder");
                     text = source.slice(0, source.length - suffix.length);
                 } catch (error) {
+                    positioning?.clear(page);
                     send({ type: "decode-error", detail: error.message });
                     return;
                 }
-                if (text) send({ type: "dialogue", game: "rewrite", text });
+                if (text) {
+                    const event = { type: "dialogue", game: "rewrite", text };
+                    if (positioning) event.page = page;
+                    send(event);
+                }
+                if (text && text.length === source.length) positioning?.submitted(page, text);
+                else positioning?.clear(page);
             },
         });
         try {
@@ -119,7 +133,9 @@ function installCapture() {
             listener.detach();
             throw error;
         }
+        if (typeof createRewritePositioning === "function") positioning = createRewritePositioning(image);
         send({ type: "ready" });
+        if (positioning && !positioning.available) send({ type: "rewrite-unavailable", game: "rewrite" });
     }
     installWhenReady();
 }
