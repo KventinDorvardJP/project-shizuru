@@ -13,7 +13,7 @@ from unittest.mock import Mock, call, patch
 
 from shizuru import __main__ as cli, capture
 from shizuru.engines.phyre.sen3 import sen3
-from shizuru.engines.siglus.rewrite import rewrite
+from shizuru.engines.siglus.rewrite import diagnostics, rewrite
 
 
 class ConsoleTests(unittest.TestCase):
@@ -31,6 +31,17 @@ class ConsoleTests(unittest.TestCase):
             with self.subTest(options=options):
                 frida, run = self.invoke(*options)
                 run.assert_called_once_with(frida, adapter)
+
+    def test_rewrite_indices_is_explicit(self):
+        frida, run = self.invoke("--game", "rewrite", "--indices")
+        mapping = rewrite.SCRIPT.with_name("positioning.js").read_text(encoding="utf-8")
+        console = rewrite.SCRIPT.read_text(encoding="utf-8")
+        run.assert_called_once_with(frida, rewrite, source=mapping + "\n" + console, overlay=diagnostics.overlay)
+        with patch.object(sys, "argv", ["shizuru", "--indices"]), redirect_stderr(io.StringIO()) as err:
+            with self.assertRaises(SystemExit) as exit_code:
+                cli.main()
+            self.assertEqual(exit_code.exception.code, 2)
+            self.assertIn("--indices requires --game rewrite", err.getvalue())
 
     def test_existing_cs3_modes(self):
         with patch("shizuru.overlay_backend.run_overlay_backend") as overlay:
@@ -53,7 +64,7 @@ class ConsoleTests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as exit_code:
                     cli.main()
                 self.assertEqual(exit_code.exception.code, 2)
-                self.assertIn("Rewrite+ supports console capture only", err.getvalue())
+                self.assertIn("requires --game sen3", err.getvalue())
 
 
 def process(pid, path):

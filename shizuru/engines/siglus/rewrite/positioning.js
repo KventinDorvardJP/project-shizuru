@@ -168,7 +168,8 @@ function createRewritePositioning(image) {
         check(object(0x6d3d24, 3).add(2).readU8() === 0 &&
             object(0x6d3d60, 0x139).add(0x138).readU8() === 0 &&
             wait.add(0x367).readU8() === 0 && object(0x6d3df8, 0xb5).add(0xb4).readU8() === 0);
-        if (q.cells) check(wait.readS32() === 26);
+        // The dispatcher can temporarily switch tasks between collections.
+        // Only verify the active wait and key inside the collector itself.
         return wait;
     }
 
@@ -185,8 +186,12 @@ function createRewritePositioning(image) {
         const revealed = renderer.getUint32(0x188, true);
         check(revealed <= records.count);
         // The caller schedules the wait only after the submission returns.
-        if (!q.cells && (revealed < records.count || owner.getUint8(0x1d5) || wait.readS32() === 25)) return;
-        check(revealed === records.count && owner.getUint8(0x1d5) === 0 && owner.getUint8(0x1d6) === 1 &&
+        // At 0x1ae71d..0x1ae851 the engine animates fade-in, fade-out and
+        // translation. An opening transition may finish before the first map.
+        check(owner.getUint8(0x1d6) === 1 && owner.getInt32(0x20c, true) === -1);
+        const settled = owner.getInt32(0x200, true) === -1 && owner.getInt32(0x218, true) === -1;
+        if (!q.cells && (!settled || revealed < records.count || owner.getUint8(0x1d5) || wait.readS32() === 25)) return;
+        check(settled && revealed === records.count && owner.getUint8(0x1d5) === 0 &&
             owner.getUint8(0x338) === 1 && wait.readS32() === 26);
         const key = snapshot(wait.add(4), 0x80);
         for (let i = 0; i < q.key.length; i++) {
