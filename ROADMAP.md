@@ -19,7 +19,7 @@ The existence of a milestone in this document does not constitute authorization 
 
 ## 2. Current development priorities
 
-**Rewrite+ is the next game.** The owner authorized [#47](https://github.com/KventinDorvardJP/project-shizuru/issues/47) to organize the existing CS3 implementation before that work. Rewrite+ needs a separate assignment. Maintain CS3 in response to issues observed during play.
+**Rewrite+ is the second capture target.** Following [acceptance of #47](https://github.com/KventinDorvardJP/project-shizuru/issues/47#issuecomment-7696775642), the owner authorized [#48](https://github.com/KventinDorvardJP/project-shizuru/issues/48) for independent Japanese console extraction and lifecycle checks. Native positioning requires a separate decision. Maintain CS3 in response to issues observed during play.
 
 **Cold Steel III — Extended Text Capture.** The owner [accepted #43 at `2e7d147`](https://github.com/KventinDorvardJP/project-shizuru/issues/43#issuecomment-7689933673) for fixed top-center official English on Active Voice, without character mapping, dictionary lookup or Auto placement. The [scope amendment](https://github.com/KventinDorvardJP/project-shizuru/issues/43#issuecomment-7689557101) discontinued scene captions and title cards. Their [offline research](docs/investigations/cs3-extended-text/README.md#scene-captions-and-title-cards) remains available.
 
@@ -113,7 +113,7 @@ Implement the minimum functionality necessary to:
 
 ### Phase 1B — Second supported game
 
-Evaluate the capture mechanism for Rewrite+ when that work is assigned. Use the second game to identify which host behavior can be shared.
+Use the existing Python/Frida host to capture Japanese dialogue and narration on the fingerprinted Rewrite+ PC build. Verify page boundaries, text fidelity and the applicable Phase 1C lifecycle cases for this build.
 
 Identify opportunities for sharing host functionality and game-adapter infrastructure.
 

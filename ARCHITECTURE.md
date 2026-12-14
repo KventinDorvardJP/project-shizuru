@@ -4,7 +4,7 @@
 
 This document describes the architectural direction of Project Shizuru and records established, proposed and unresolved technical decisions.
 
-Shizuru is developing its first standalone capture prototype.
+Shizuru’s Python/Frida host supports two game-specific console adapters. The overlay currently serves Cold Steel III.
 
 The architecture described here represents intended responsibilities and component boundaries. It does not necessarily prescribe individual processes, packages, programming languages or communication protocols.
 
@@ -67,7 +67,7 @@ Rust is a preferred candidate for the native backend.
 
 Evaluate the backend first against the prototype's needs for Frida integration, Windows process management and receipt of dialogue from the instrumentation. Assign any additional responsibilities as the corresponding features are designed.
 
-The approved Phase 1A prototype uses x64 CPython 3.12 and official Frida 17.30.1. Its scope is the fingerprinted Japanese Steam Cold Steel III x64 build 16668702. See [issue #2](https://github.com/KventinDorvardJP/project-shizuru/issues/2) and [STATUS.md](STATUS.md).
+The Phase 1 console uses x64 CPython 3.12 and official Frida 17.30.1. The same host supports the fingerprinted Japanese Steam Cold Steel III x64 build 16668702 ([#2](https://github.com/KventinDorvardJP/project-shizuru/issues/2)) and Japanese Rewrite+ x86 build 1.1.101.0 ([#48](https://github.com/KventinDorvardJP/project-shizuru/issues/48)). See [STATUS.md](STATUS.md) for qualification limits.
 
 The suitability of Rust and the available Frida bindings must be evaluated before committing to the backend implementation.
 
@@ -153,7 +153,7 @@ Game-specific behavior must remain separate from reusable application infrastruc
 
 Each supported game should have an individual identifier and configuration.
 
-CS3 uses `sen3`. The proposed identifier for Rewrite+ is `rewrite`.
+CS3 uses `sen3` (console default). Rewrite+ uses `rewrite` (explicit console selection).
 
 Additional Kiseki titles should receive individual identifiers rather than share a single generic Kiseki profile.
 
@@ -177,14 +177,13 @@ Engine-level abstractions should be introduced when actual supported games demon
 | Location | Responsibility |
 | --- | --- |
 | [`shizuru/engines/phyre/sen3/`](shizuru/engines/phyre/sen3/) | CS3 executable identity, Python adapter and readers, Frida scripts, prefix data, positioning, OCR, specimens and replay. The two C++ sources live in [`native/`](shizuru/engines/phyre/sen3/native/). |
+| [`shizuru/engines/siglus/rewrite/`](shizuru/engines/siglus/rewrite/) | Rewrite+ executable identity and read-only [scenario capture](docs/investigations/rewrite-capture.md), including caller selection, UTF-16 decoding and page boundaries. |
 | [`shizuru/`](shizuru/) | Capture lifecycle, page translations, console and overlay entry points. Three small forwarders preserve [documented Python commands](README.md#building-and-running). |
 | [`overlay/`](overlay/) and [`tools/`](tools/) | Electron, Yomitan, Win32 presentation and existing build and launch commands. |
 
-The shared components retain several CS3 dependencies. The CLI and overlay backend select the CS3 adapter and providers, the capture host handles specimen acknowledgements, and the overlay uses CS3 event types and the [prefix table](shizuru/engines/phyre/sen3/sen3_prefix_compositions.json). The PowerShell launcher still selects only `-sen3`. Keep these boundaries until another game demonstrates what can be shared. [Issue #47](https://github.com/KventinDorvardJP/project-shizuru/issues/47)
+The [console](shizuru/__main__.py) selects one adapter with `--game`. Both supply a game ID, executable name, SHA-256 and script. The [host](shizuru/capture.py) rejects ambiguous processes, checks the file before attaching, rechecks the PID and path, and creates a fresh script and message queue for each session. After hook readiness it prints the selected game’s `dialogue` text to stdout. Diagnostics go to stderr. A normal exit returns to detection. Ctrl+C detaches. Unexpected session loss or initialization failure ends the command with a diagnostic.
 
-The planned location for Rewrite+ is `shizuru/engines/siglus/rewrite/`. Its implementation requires a separate assignment.
-
-Use the requirements of both games to guide the shared adapter interface.
+CS3 still assembles additional scripts and can qualify optional script identity. The capture host handles CS3 specimen acknowledgements. The overlay backend selects the CS3 adapter and providers, and the overlay uses CS3 event types and the [prefix table](shizuru/engines/phyre/sen3/sen3_prefix_compositions.json). The PowerShell launcher selects only `-sen3`. [Package organization (#47)](https://github.com/KventinDorvardJP/project-shizuru/issues/47)
 
 ## 6. Dialogue event model
 

@@ -8,7 +8,9 @@ Named after Shizuru from Rewrite, the project aims to integrate language assista
 
 Shizuru captures Japanese dialogue from **Trails of Cold Steel III** and supports in-game Yomitan lookup and optional official English subtitles. For a configured 1080p installation, use [`shizuru -sen3` or `shizuru -sen3 -debug`](#everyday-powershell-launcher). See [setup](#building-and-running) for a new installation.
 
-Support varies by text surface. Active Voice has official English only. [In-battle monster descriptions](#in-battle-monster-descriptions) support lookup and English. Japanese lookup is available without English subtitles in the [Battle Notebook](#battle-notebook-monster-descriptions) and on [book and character profile pages](#books-and-character-profiles). Scene captions and title cards are outside the current scope. [Qualification evidence and limitations](STATUS.md)
+CS3 support varies by text surface. Active Voice has official English only. [In-battle monster descriptions](#in-battle-monster-descriptions) support lookup and English. Japanese lookup is available without English subtitles in the [Battle Notebook](#battle-notebook-monster-descriptions) and on [book and character profile pages](#books-and-character-profiles). Scene captions and title cards are outside the current scope. [Qualification evidence and limitations](STATUS.md)
+
+For **Rewrite+**, use [`--game rewrite`](#rewrite-console-capture) to read Japanese dialogue and narration in the terminal.
 
 ## Planned features
 
@@ -22,7 +24,7 @@ Support varies by text surface. Active Voice has official English only. [In-batt
 | Game | Status |
 |---|---|
 | 英雄伝説 閃の軌跡III (Trails of Cold Steel III) | Japanese Steam build 16668702. Maintenance follows observed gameplay needs. |
-| Rewrite+ | [Next planned game](ROADMAP.md#2-current-development-priorities). Implementation requires a separate assignment. |
+| Rewrite+ | [Japanese PC console capture](#rewrite-console-capture) on the verified version 1.1.101.0 build. |
 
 ## Background
 
@@ -31,7 +33,7 @@ Shizuru builds upon the experience and existing functionality of two application
 - **[Rewrite Reader](https://github.com/KventinDorvardJP/rewrite-reader)** — Immersive in-game dictionary lookup and reading statistics.
 - **[kiseki-texthooker](https://github.com/KventinDorvardJP/kiseki-texthooker)** — Japanese dialogue extraction, Yomitan integration and official English translation retrieval.
 
-Shizuru aims to unify their functionality around independent game-specific capture while preserving proven components and algorithms. The CS3 adapter uses Frida.
+Shizuru aims to unify their functionality around independent game-specific capture while preserving proven components and algorithms. Both game adapters use Frida.
 
 ## Documentation
 
@@ -58,15 +60,34 @@ The current CS3 workflow uses Python and Frida for capture, Electron for the off
 
 Already set up for 1080p CS3? [Register the PowerShell launcher](#everyday-powershell-launcher) to run `shizuru -sen3` from any directory.
 
-From the repository root in PowerShell, with x64 CPython 3.12 installed:
+Both games use the same environment. With x64 CPython 3.12 installed, run these commands once from the repository root in PowerShell.
 
 ```powershell
 py -3.12-64 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --only-binary=:all: --require-hashes -r requirements.txt
-.\.venv\Scripts\python.exe -m shizuru
 ```
 
 If the Python launcher is unavailable, use the full path to your x64 Python 3.12 executable for the first command.
+
+### Rewrite+ console capture
+
+```powershell
+.\.venv\Scripts\python.exe -m shizuru --game rewrite
+```
+
+Use the Japanese PC Rewrite+ installation (`Rewrite_PLUS`). Start the game before or after the command. Leave only one `SiglusEngine.exe` running. Shizuru checks the [supported executable’s SHA-256](docs/investigations/rewrite-capture.md) before attaching. Harvest festa! uses the same filename and is unsupported. LunaTranslator, Agent and Rewrite Reader can stay closed.
+
+Wait for `rewrite: ready`, then advance to a fresh page. A page already visible at attachment is not replayed. Read Japanese on standard output in UTF-8, with a blank line between events. Status and errors go to standard error. Press Ctrl+C to detach without closing the game. Rerun the command to reattach. After a normal game exit the host waits for a new instance. If setup fails, check the diagnostic and retry once the supported game is running.
+
+This mode captures scenario text only. The overlay, lookup, subtitles, positioning flags, specimens and PowerShell launcher remain specific to CS3. See [tested cases and limits](docs/investigations/rewrite-capture.md).
+
+### Cold Steel III console capture
+
+The default is `sen3`. You can also select it explicitly with `--game sen3`.
+
+```powershell
+.\.venv\Scripts\python.exe -m shizuru
+```
 
 Start the Japanese Steam executable `ed8_3_PC_JP.exe` for app 991270, build 16668702, version 1.0.7. Keep Agent closed. Wait for the ready message and start a fresh conversation. Japanese dialogue goes to standard output in UTF-8. The terminal separates textboxes with a blank line and prints diagnostics to standard error.
 
@@ -78,11 +99,11 @@ Text capture omits the verified leading `#E[I]` expression, line-leading `#4S` s
 
 The console entry point remains `.\.venv\Scripts\python.exe -m shizuru`. For CS3 diagnostics, the existing `-m shizuru.sen3_localization`, `-m shizuru.sen3_sample` and `-m shizuru.sen3_specimen_replay` commands forward to the [CS3 package](shizuru/engines/phyre/sen3/). The [documented reader imports](docs/specifications/cs3-local-official-english.md#python-contract) still work. Use the new package paths for other direct imports.
 
-Run the host tests with the project Python and the decoder fixtures with Node.js:
+Run the host tests with the project Python and both sets of decoder fixtures with Node.js.
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
-node --test tests/sen3.test.cjs
+node --test tests/sen3.test.cjs tests/rewrite.test.cjs
 ```
 
 See [STATUS.md](STATUS.md) for validation coverage. The CS3 adapter includes its [MIT notice](licenses/agent-scripts-MIT.txt).

@@ -231,7 +231,7 @@ Game profiles should accommodate the availability or absence of optional transla
 
 ## 9. Initial game support
 
-英雄伝説 閃の軌跡III (Trails of Cold Steel III) is the first supported game. The owner chose [Rewrite+ as the next game](ROADMAP.md#2-current-development-priorities). CS3 maintenance follows observed gameplay needs. Rewrite Reader remains available while support for Rewrite+ is planned.
+英雄伝説 閃の軌跡III (Trails of Cold Steel III) is the first supported game. The owner chose [Rewrite+ as the second capture target](ROADMAP.md#2-current-development-priorities). CS3 maintenance follows observed gameplay needs. Rewrite Reader remains available alongside Shizuru’s console capture.
 
 These games represent the two primary use cases established by the existing applications:
 
