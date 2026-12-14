@@ -1,6 +1,6 @@
 # CS3 Active Voice and scene-card research
 
-On 2026-12-14 the owner [narrowed #43](https://github.com/KventinDorvardJP/project-shizuru/issues/43#issuecomment-7689557101) to Active Voice. **Active Voice is implemented and verified on the two accessible lines.** Scene captions and title cards stopped at offline research. Owner acceptance is pending.
+On 2026-12-14 the owner [narrowed #43](https://github.com/KventinDorvardJP/project-shizuru/issues/43#issuecomment-7689557101) to Active Voice. **Active Voice is implemented and verified on the two accessible lines.** Scene captions and title cards stopped at offline research. The owner [accepted the amended scope at `2e7d147`](https://github.com/KventinDorvardJP/project-shizuru/issues/43#issuecomment-7689933673).
 
 ## Active Voice
 

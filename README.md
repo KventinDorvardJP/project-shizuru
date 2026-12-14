@@ -18,7 +18,7 @@ Named after Shizuru from Rewrite, the project aims to integrate language assista
 
 **Early development — Cold Steel III dialogue capture, in-game Yomitan and opt-in official English subtitles.**
 
-The current [Extended Text Capture milestone](ROADMAP.md#2-current-development-priorities) adds official English for Active Voice. Scene captions and title cards are outside the current scope.
+The [Extended Text Capture milestone](ROADMAP.md#2-current-development-priorities) includes official English for Active Voice and [Japanese dictionary lookup in the Battle Notebook](#battle-notebook-monster-descriptions). Scene captions and title cards are outside the current scope.
 
 See `STATUS.md` for current development progress.
 
@@ -199,6 +199,18 @@ Focus CS3 and open a fresh supported page after capture is ready. Fully reveal i
 
 The input observer polls Shift and the arrows only when lookup can activate. These keys still reach the game and taps shorter than the polling interval may be missed. The trial uses the existing geometry admission rules and positive native visibility remains unverified. If Yomitan or its dictionary data is unavailable, the launcher prints the cause and continues with diagnostics. See [the issue #9 trial record](docs/investigations/cs3-yomitan-feasibility.md) for replay results and limitations.
 
+### Battle Notebook monster descriptions
+
+On Japanese Steam build 16668702, use **1920 × 1080 borderless** with [Yomitan set up](#in-game-yomitan-lookup). The existing `--yomitan` option includes the Battle Notebook (戦闘ノート). For mouse lookup, [hybrid OCR](#opt-in-hybrid-ocr-trial) and diagnostic outlines, run this from the repository root.
+
+```powershell
+npm.cmd --prefix overlay start -- --full-client --indices --yomitan --mouse-lookup --hybrid-ocr --log
+```
+
+Wait for `sen3: ready`, focus CS3 and **select a monster inside a category**. An unlocked description gets character outlines when the game supplies a complete mapping. Hold **Shift** and hover a character. With the mouse still, **Left/Right** step through the mapped characters. If outlines are missing, keep holding Shift for OCR. It can locate only part of a description. Release Shift to dismiss the popup. Input still reaches the game.
+
+Changing monsters, returning to the category list or leaving the notebook clears the old lookup. After a focus or display change, select a monster again. The status panel identifies the session and notebook occurrence. Character numbers include the original line breaks, which have no box. The category preview, hidden descriptions, names, statistics and other menus have no lookup. Notebook descriptions generate no English requests or subtitles, even with `--official-english`. [Qualification and limits](docs/investigations/cs3-battle-notebook/README.md)
+
 ### Optional Shift-held mouse lookup
 
 Use the qualified Japanese Steam build 16668702 in **1920 × 1080 borderless** mode. Build the current native presenter with `npm.cmd --prefix overlay run build:native` and set up the Yomitan profile above. Add `--mouse-lookup` to the normal lookup launch. `--hybrid-ocr` and official English can be enabled in the same launch.
@@ -244,7 +256,7 @@ foreach ($task in 'det','rec') {
 npm.cmd --prefix overlay start -- --full-client --gameplay --yomitan --hybrid-ocr --log
 ```
 
-Each attempt uses one foreground game frame. Windows OCR tries an automatically detected textbox crop, then the full client when the crop supplies no positions. If both are empty, the optional CPU-only PP-OCRv5 worker can try the full client with a 960 px long-side cap. A missing environment or failed model still allows full-client Windows OCR. `SHIZURU_OCR_PYTHON` can point to another compatible isolated environment. Use `--ocr` for the original Windows-only path. The optional model supplies estimated character positions, and the native Japanese capture continues to supply the lookup text. [Eligibility and limitations](docs/specifications/cs3-positioning-contract.md#ocr-fallback)
+Each attempt uses one foreground game frame. For dialogue, Windows OCR first tries an automatically detected textbox crop. For a Battle Notebook description, it first uses the bounds of the current rows. If the crop supplies no positions, it tries the full client. If both are empty, the optional CPU-only PP-OCRv5 worker can try the full client with a 960 px long-side cap. A missing environment or failed model still allows full-client Windows OCR. `SHIZURU_OCR_PYTHON` can point to another compatible isolated environment. Use `--ocr` for the original Windows-only path. The optional model supplies estimated character positions, and the native Japanese capture continues to supply the lookup text. [Eligibility and limitations](docs/specifications/cs3-positioning-contract.md#ocr-fallback)
 
 ### 1080p fullscreen gameplay
 
