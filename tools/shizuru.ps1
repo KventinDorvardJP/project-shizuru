@@ -1,14 +1,14 @@
 # Keep argument parsing literal so PowerShell cannot abbreviate the switches.
-if ($args.Count -lt 1 -or $args.Count -gt 2 -or $args[0] -isnot [string] -or $args[0] -ne '-sen3' -or
+if ($args.Count -lt 1 -or $args.Count -gt 2 -or $args[0] -isnot [string] -or $args[0] -notin '-sen3', '-rewrite' -or
     ($args.Count -eq 2 -and ($args[1] -isnot [string] -or $args[1] -ne '-debug'))) {
-    Write-Error 'Usage: shizuru -sen3 [-debug]. Only -sen3 is supported.' -ErrorAction Continue
+    Write-Error 'Usage: shizuru -sen3 [-debug] or shizuru -rewrite [-debug].' -ErrorAction Continue
     exit 2
 }
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
-$index = '.local/i42/reading.json.gz'
+$isRewrite = $args[0] -eq '-rewrite'
 $mode = if ($args.Count -eq 2) { '--indices' } else { '--gameplay' }
 $exitCode = 1
 
@@ -20,7 +20,6 @@ try {
             throw 'npm.cmd is missing from PATH. Set up Node.js as described in README.md.'
         }
 
-        $ocrPython = $env:SHIZURU_OCR_PYTHON ?? '.local/ocr-env/Scripts/python.exe'
         $yomitan = $env:SHIZURU_YOMITAN_DIR ?? '../rewrite-reader/.local/gsm/GSM_Overlay/yomitan'
         $electronPackage = 'overlay/node_modules/electron'
         $electronPathFile = Join-Path $electronPackage 'path.txt'
@@ -32,18 +31,21 @@ try {
             $electronDist = Join-Path $electronPackage 'dist'
         }
         $requiredFiles = [ordered]@{
-            'Custom official English index' = $index
             'Project Python' = '.venv/Scripts/python.exe'
             'Electron entry point' = Join-Path $electronPackage 'index.js'
             'Electron executable path' = $electronPathFile
             'Electron binary' = Join-Path $electronDist 'electron.exe'
             'Native presenter' = 'overlay/native/bin/Release/net10.0-windows/Presenter.exe'
-            'Windows OCR helper' = '.local/cs3-ocr.exe'
-            'Hybrid OCR Python' = $ocrPython
-            'Hybrid OCR detector' = '.local/ch_PP-OCRv5_det_mobile.onnx'
-            'Hybrid OCR recognizer' = '.local/ch_PP-OCRv5_rec_mobile.onnx'
-            'Yomitan manifest' = Join-Path ($yomitan -eq '' ? '.' : $yomitan) 'manifest.json'
         }
+        if (-not $isRewrite) {
+            $index = '.local/i42/reading.json.gz'
+            $requiredFiles.Insert(0, 'Custom official English index', $index)
+            $requiredFiles['Windows OCR helper'] = '.local/cs3-ocr.exe'
+            $requiredFiles['Hybrid OCR Python'] = $env:SHIZURU_OCR_PYTHON ?? '.local/ocr-env/Scripts/python.exe'
+            $requiredFiles['Hybrid OCR detector'] = '.local/ch_PP-OCRv5_det_mobile.onnx'
+            $requiredFiles['Hybrid OCR recognizer'] = '.local/ch_PP-OCRv5_rec_mobile.onnx'
+        }
+        $requiredFiles['Yomitan manifest'] = Join-Path ($yomitan -eq '' ? '.' : $yomitan) 'manifest.json'
         foreach ($name in $requiredFiles.Keys) {
             $path = $requiredFiles[$name]
             if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
@@ -51,19 +53,24 @@ try {
             }
         }
 
-        $previousFiles = $env:SHIZURU_SPECIMEN_FILES
-        $previousMiB = $env:SHIZURU_SPECIMEN_MIB
-        $previousControls = $env:SHIZURU_SPECIMEN_CONTROLS
-        try {
-            $env:SHIZURU_SPECIMEN_FILES = '512'
-            $env:SHIZURU_SPECIMEN_MIB = '4096'
-            $env:SHIZURU_SPECIMEN_CONTROLS = '16'
-            & $npm.Source --prefix overlay start -- --full-client $mode --yomitan --mouse-lookup --hybrid-ocr --official-english --official-index $index --specimens --log
+        if ($isRewrite) {
+            & $npm.Source --prefix overlay start -- --game rewrite --full-client --yomitan $mode --log
             $exitCode = $LASTEXITCODE
-        } finally {
-            $env:SHIZURU_SPECIMEN_FILES = $previousFiles
-            $env:SHIZURU_SPECIMEN_MIB = $previousMiB
-            $env:SHIZURU_SPECIMEN_CONTROLS = $previousControls
+        } else {
+            $previousFiles = $env:SHIZURU_SPECIMEN_FILES
+            $previousMiB = $env:SHIZURU_SPECIMEN_MIB
+            $previousControls = $env:SHIZURU_SPECIMEN_CONTROLS
+            try {
+                $env:SHIZURU_SPECIMEN_FILES = '512'
+                $env:SHIZURU_SPECIMEN_MIB = '4096'
+                $env:SHIZURU_SPECIMEN_CONTROLS = '16'
+                & $npm.Source --prefix overlay start -- --full-client $mode --yomitan --mouse-lookup --hybrid-ocr --official-english --official-index $index --specimens --log
+                $exitCode = $LASTEXITCODE
+            } finally {
+                $env:SHIZURU_SPECIMEN_FILES = $previousFiles
+                $env:SHIZURU_SPECIMEN_MIB = $previousMiB
+                $env:SHIZURU_SPECIMEN_CONTROLS = $previousControls
+            }
         }
     } finally {
         Pop-Location

@@ -6,20 +6,62 @@ $repo = Join-Path $fixture 'repo with spaces'
 $caller = Join-Path $fixture 'other directory'
 $launcher = Join-Path $repo 'tools/shizuru.ps1'
 $trace = Join-Path $repo 'npm-call.txt'
-$index = Join-Path $repo '.local/i42/reading.json.gz'
-$files = @(
-    '.local/i42/reading.json.gz'
-    '.venv/Scripts/python.exe'
-    'overlay/node_modules/electron/index.js'
-    'overlay/node_modules/electron/path.txt'
-    'overlay/node_modules/electron/dist/electron.exe'
-    'overlay/native/bin/Release/net10.0-windows/Presenter.exe'
-    '.local/cs3-ocr.exe'
-    '.local/ch_PP-OCRv5_det_mobile.onnx'
-    '.local/ch_PP-OCRv5_rec_mobile.onnx'
-    'local overrides/ocr/python.exe'
-    'local overrides/yomitan/manifest.json'
-)
+$fakeNpm = Join-Path $fixture 'bin/npm.cmd'
+$commonFiles = [ordered]@{
+    'Project Python' = '.venv/Scripts/python.exe'
+    'Electron entry point' = 'overlay/node_modules/electron/index.js'
+    'Electron executable path' = 'overlay/node_modules/electron/path.txt'
+    'Electron binary' = 'overlay/node_modules/electron/dist/electron.exe'
+    'Native presenter' = 'overlay/native/bin/Release/net10.0-windows/Presenter.exe'
+    'Yomitan manifest' = 'local overrides/yomitan/manifest.json'
+}
+$cs3Files = [ordered]@{
+    'Custom official English index' = '.local/i42/reading.json.gz'
+    'Windows OCR helper' = '.local/cs3-ocr.exe'
+    'Hybrid OCR Python' = 'local overrides/ocr/python.exe'
+    'Hybrid OCR detector' = '.local/ch_PP-OCRv5_det_mobile.onnx'
+    'Hybrid OCR recognizer' = '.local/ch_PP-OCRv5_rec_mobile.onnx'
+}
+
+function Assert-CallerState {
+    if ((Get-Location).Path -ne $caller -or $env:SHIZURU_SPECIMEN_FILES -ne '9' -or
+        $null -ne $env:SHIZURU_SPECIMEN_MIB -or $env:SHIZURU_SPECIMEN_CONTROLS -ne '0') {
+        throw 'Caller location or specimen environment changed.'
+    }
+}
+
+function Assert-Launch {
+    param([string[]]$Switches, [int]$ExpectedExitCode, [string]$ExpectedCommand, [string]$ExpectedSpecimenLimits)
+
+    shizuru @Switches
+    if ($LASTEXITCODE -ne $ExpectedExitCode) {
+        throw "Expected exit code $ExpectedExitCode for '$Switches', got $LASTEXITCODE."
+    }
+    $expected = @(
+        $repo
+        $ExpectedCommand
+        $ExpectedSpecimenLimits
+        'local overrides/ocr/python.exe'
+        'local overrides/yomitan'
+    )
+    if ((Get-Content -LiteralPath $trace -Raw).TrimEnd() -cne ($expected -join [Environment]::NewLine)) {
+        throw "Unexpected npm invocation for '$Switches'."
+    }
+    Assert-CallerState
+    Remove-Item -LiteralPath $trace
+}
+
+function Assert-LaunchFailure {
+    param([object[]]$Switches, [int]$ExpectedExitCode, [string]$ExpectedError)
+
+    $result = shizuru @Switches 2>&1
+    if ($LASTEXITCODE -ne $ExpectedExitCode -or -not "$result".Contains($ExpectedError) -or
+        (Test-Path -LiteralPath $trace)) {
+        throw "Expected '$ExpectedError' before npm for '$Switches', got exit code $LASTEXITCODE and '$result'."
+    }
+    Assert-CallerState
+}
+
 $savedEnvironment = @{}
 foreach ($name in 'PATH', 'ELECTRON_OVERRIDE_DIST_PATH', 'SHIZURU_OCR_PYTHON', 'SHIZURU_YOMITAN_DIR',
     'SHIZURU_SPECIMEN_FILES', 'SHIZURU_SPECIMEN_MIB', 'SHIZURU_SPECIMEN_CONTROLS') {
@@ -29,21 +71,23 @@ foreach ($name in 'PATH', 'ELECTRON_OVERRIDE_DIST_PATH', 'SHIZURU_OCR_PYTHON', '
 try {
     New-Item -ItemType Directory -Path $caller, "$repo/tools", "$fixture/bin" -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../tools/shizuru.ps1') -Destination $launcher
-    foreach ($relativePath in $files) {
+    foreach ($relativePath in @($commonFiles.Values) + @($cs3Files.Values)) {
         $path = Join-Path $repo $relativePath
         New-Item -ItemType File -Path $path -Force | Out-Null
     }
-    Set-Content -LiteralPath "$fixture/bin/npm.cmd" -Value @'
+    Set-Content -LiteralPath $fakeNpm -Value @'
 @echo off
 >npm-call.txt cd
 >>npm-call.txt echo %*
->>npm-call.txt echo %SHIZURU_SPECIMEN_FILES% %SHIZURU_SPECIMEN_MIB% %SHIZURU_SPECIMEN_CONTROLS%
+>>npm-call.txt echo [%SHIZURU_SPECIMEN_FILES%][%SHIZURU_SPECIMEN_MIB%][%SHIZURU_SPECIMEN_CONTROLS%]
 >>npm-call.txt echo %SHIZURU_OCR_PYTHON%
 >>npm-call.txt echo %SHIZURU_YOMITAN_DIR%
 if "%6"=="--indices" exit /b 37
+if "%9"=="--indices" exit /b 37
 exit /b 0
 '@
-    $env:PATH = "$fixture/bin;$env:PATH"
+    # Prevent the fixture from resolving a real npm, even in the missing-npm checks.
+    $env:PATH = Join-Path $fixture 'bin'
     $env:ELECTRON_OVERRIDE_DIST_PATH = $null
     $env:SHIZURU_OCR_PYTHON = 'local overrides/ocr/python.exe'
     $env:SHIZURU_YOMITAN_DIR = 'local overrides/yomitan'
@@ -54,73 +98,57 @@ exit /b 0
     Push-Location -LiteralPath $caller
     try {
         Set-Alias -Name shizuru -Value $launcher -Scope Local
-        foreach ($mode in '--gameplay', '--indices') {
-            if ($mode -eq '--gameplay') {
-                shizuru -sen3
-                if ($LASTEXITCODE -ne 0) { throw 'Normal launch failed.' }
-            } else {
-                shizuru -sen3 -debug
-                if ($LASTEXITCODE -ne 37) { throw 'Debug launch did not propagate npm status.' }
-            }
-            $expected = @(
-                $repo
-                "--prefix overlay start -- --full-client $mode --yomitan --mouse-lookup --hybrid-ocr --official-english --official-index .local/i42/reading.json.gz --specimens --log"
-                '512 4096 16'
-                'local overrides/ocr/python.exe'
-                'local overrides/yomitan'
-            )
-            if ((Get-Content -LiteralPath $trace -Raw).TrimEnd() -cne ($expected -join [Environment]::NewLine)) {
-                throw "Unexpected npm invocation in $mode mode."
-            }
-            if ((Get-Location).Path -ne $caller -or $env:SHIZURU_SPECIMEN_FILES -ne '9' -or
-                $null -ne $env:SHIZURU_SPECIMEN_MIB -or $env:SHIZURU_SPECIMEN_CONTROLS -ne '0') {
-                throw "Caller location or specimen environment changed in $mode mode."
-            }
-            Remove-Item -LiteralPath $trace
-        }
-
-        foreach ($invalid in @(@(), @('-debug'), @('-sen4'), @('-sen'), @('-sen3', '-deb'),
-            @('-sen3', '-sen3'), @('-sen3', '-debug', 'extra'), @('-debug', '-sen3'), @('-sen3:true'),
-            @($true), (,@()), @('-sen3', $true))) {
-            $result = shizuru @invalid 2>&1
-            if ($LASTEXITCODE -ne 2 -or "$result" -notlike '*Usage: shizuru -sen3*' -or (Test-Path -LiteralPath $trace)) {
-                throw "Unexpected result for invalid arguments '$invalid'."
-            }
-        }
-
-        $missingFiles = [ordered]@{
-            'Custom official English index' = $index
-            'Electron binary' = Join-Path $repo 'overlay/node_modules/electron/dist/electron.exe'
-            'Hybrid OCR Python' = Join-Path $repo 'local overrides/ocr/python.exe'
-            'Yomitan manifest' = Join-Path $repo 'local overrides/yomitan/manifest.json'
-        }
-        foreach ($name in $missingFiles.Keys) {
-            $path = $missingFiles[$name]
-            Remove-Item -LiteralPath $path
-            $result = shizuru -sen3 2>&1
-            if ($LASTEXITCODE -ne 1 -or "$result" -notlike "*$name missing*" -or
-                (Test-Path -LiteralPath $trace) -or (Get-Location).Path -ne $caller) {
-                throw "A missing $name must fail before npm and restore the caller location."
-            }
-            New-Item -ItemType File -Path $path | Out-Null
-        }
-
         $electronOverride = Join-Path $repo 'overlay/local Electron'
         New-Item -ItemType File -Path (Join-Path $electronOverride 'electron.exe') -Force | Out-Null
-        foreach ($value in 'local Electron', $electronOverride) {
-            $env:ELECTRON_OVERRIDE_DIST_PATH = $value
-            shizuru -sen3
-            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $trace)) {
-                throw "Electron override '$value' did not resolve."
+        foreach ($game in '-sen3', '-rewrite') {
+            if ($game -eq '-rewrite') {
+                foreach ($relativePath in $cs3Files.Values) {
+                    Remove-Item -LiteralPath (Join-Path $repo $relativePath)
+                }
+                $requiredFiles = $commonFiles
+                $gameplay = '--prefix overlay start -- --game rewrite --full-client --yomitan --gameplay --log'
+                $limits = '[9][][0]'
+            } else {
+                $requiredFiles = $commonFiles + $cs3Files
+                $gameplay = '--prefix overlay start -- --full-client --gameplay --yomitan --mouse-lookup --hybrid-ocr --official-english --official-index .local/i42/reading.json.gz --specimens --log'
+                $limits = '[512][4096][16]'
             }
-            Remove-Item -LiteralPath $trace
+            Assert-Launch @($game) 0 $gameplay $limits
+            Assert-Launch @($game, '-debug') 37 ($gameplay.Replace('--gameplay', '--indices')) $limits
+
+            foreach ($name in $requiredFiles.Keys) {
+                $path = Join-Path $repo $requiredFiles[$name]
+                Remove-Item -LiteralPath $path
+                Assert-LaunchFailure @($game) 1 "$name missing at"
+                New-Item -ItemType File -Path $path | Out-Null
+            }
+
+            $defaultElectron = Join-Path $repo $commonFiles['Electron binary']
+            Remove-Item -LiteralPath $defaultElectron
+            foreach ($value in 'local Electron', $electronOverride) {
+                $env:ELECTRON_OVERRIDE_DIST_PATH = $value
+                Assert-Launch @($game) 0 $gameplay $limits
+            }
+            $env:ELECTRON_OVERRIDE_DIST_PATH = $null
+            New-Item -ItemType File -Path $defaultElectron | Out-Null
         }
+
+        foreach ($invalid in @(@(), @('-debug'), @('-sen4'), @('-sen'), @('-rew'), @('-sen3', '-deb'),
+            @('-rewrite', '-deb'), @('-sen3', '-sen3'), @('-rewrite', '-rewrite'), @('-sen3', '-rewrite'), @('-rewrite', '-sen3'),
+            @('-sen3', '-debug', 'extra'), @('-rewrite', '-debug', 'extra'), @('-debug', '-sen3'), @('-debug', '-rewrite'),
+            @('-sen3:true'), @('-rewrite:true'), @($true), (,@()), @('-sen3', $true), @('-rewrite', $true))) {
+            Assert-LaunchFailure -Switches $invalid -ExpectedExitCode 2 -ExpectedError 'Usage: shizuru -sen3 [-debug] or shizuru -rewrite [-debug].'
+        }
+
+        Remove-Item -LiteralPath $fakeNpm
+        Assert-LaunchFailure @('-sen3') 1 'npm.cmd is missing from PATH.'
+        Assert-LaunchFailure @('-rewrite') 1 'npm.cmd is missing from PATH.'
     } finally {
         Pop-Location
     }
 } finally {
     foreach ($name in $savedEnvironment.Keys) {
-        [Environment]::SetEnvironmentVariable($name, $savedEnvironment[$name])
+        Set-Item -LiteralPath "Env:$name" -Value $savedEnvironment[$name]
     }
     $resolved = Resolve-Path -LiteralPath $fixture -ErrorAction SilentlyContinue
     if ($resolved -and $resolved.ProviderPath -eq $fixture) {

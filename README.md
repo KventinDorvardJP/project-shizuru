@@ -10,7 +10,7 @@ Shizuru captures Japanese dialogue from **Trails of Cold Steel III** and support
 
 CS3 support varies by text surface. Active Voice has official English only. [In-battle monster descriptions](#in-battle-monster-descriptions) support lookup and English. Japanese lookup is available without English subtitles in the [Battle Notebook](#battle-notebook-monster-descriptions) and on [book and character profile pages](#books-and-character-profiles). Scene captions and title cards are outside the current scope. [Qualification evidence and limitations](STATUS.md)
 
-For **Rewrite+**, use [in-game Yomitan](#rewrite-yomitan-lookup) to look up Japanese dialogue and narration with Shift and the game cursor. [Console capture](#rewrite-console-capture) and [native character borders](#rewrite-character-borders) also work independently.
+For **Rewrite+**, use [`shizuru -rewrite` or `shizuru -rewrite -debug`](#everyday-powershell-launcher) to look up Japanese dialogue and narration with [Shift and the game cursor](#rewrite-yomitan-lookup). [Console capture](#rewrite-console-capture) and [native character borders](#rewrite-character-borders) also work independently.
 
 ## Planned features
 
@@ -58,7 +58,7 @@ The current CS3 workflow uses Python and Frida for capture, Electron for the off
 
 ## Building and running
 
-Already set up for 1080p CS3? [Register the PowerShell launcher](#everyday-powershell-launcher) to run `shizuru -sen3` from any directory.
+If the overlay is already set up, use the [PowerShell launcher](#everyday-powershell-launcher) from any directory for either game.
 
 Both games use the same environment. With x64 CPython 3.12 installed, run these commands once from the repository root in PowerShell.
 
@@ -79,7 +79,7 @@ Use the Japanese PC Rewrite+ installation (`Rewrite_PLUS`). Start the game befor
 
 Wait for `rewrite: ready`, then advance to a fresh page. A page already visible at attachment is not replayed. Read Japanese on standard output in UTF-8, with a blank line between events. Status and errors go to standard error. Press Ctrl+C to detach without closing the game. Rerun the command to reattach. After a normal game exit the host waits for a new instance. If setup fails, check the diagnostic and retry once the supported game is running.
 
-The console works independently of positioning and Yomitan. See [tested cases and limits](docs/investigations/rewrite-capture.md). Official English subtitles, specimens and the PowerShell launcher remain specific to CS3.
+The console works independently of positioning and Yomitan. See [tested cases and limits](docs/investigations/rewrite-capture.md). Official English subtitles and specimen collection remain specific to CS3.
 
 ### Rewrite+ character borders
 
@@ -99,10 +99,10 @@ The diagnostic is click-through. Advancing, hiding dialogue, opening Save or lea
 Use the verified [Japanese game and Python environment](#rewrite-console-capture) with a **1280 × 720 client** fully inside one monitor. Keep the current font and make sure the picture fills the client. No calibration, OCR or separate reader process is needed.
 
 1. Install x64 Node.js 22.12 or later and the x64 .NET 10 SDK with Windows Desktop support. For a new overlay installation run `npm.cmd --prefix overlay ci` from the repository root.
-2. **Rebuild the presenter** with `npm.cmd --prefix overlay run build:native`, including after updating an existing installation.
+2. **Build the presenter** with `npm.cmd --prefix overlay run build:native`. Rebuild when upgrading from a version that predates Rewrite+ lookup or the arrow-key correction. The launcher presets alone need no rebuild.
 3. Use the [GSM Yomitan bundle and dictionary setup](#in-game-yomitan-lookup). An existing Shizuru dictionary works for both games. Close settings before playing.
 
-Run one command at a time. The first keeps the game clear between lookups. The second adds borders, zero-based indices and page status.
+With the [PowerShell alias](#everyday-powershell-launcher), run `shizuru -rewrite` for gameplay or `shizuru -rewrite -debug` for borders, zero-based indices and page status. Both save a private log. To run without logging, use one of these commands from the repository root.
 
 ```powershell
 npm.cmd --prefix overlay start -- --game rewrite --full-client --yomitan --gameplay
@@ -116,7 +116,9 @@ Wait for `rewrite: ready`, focus the game and advance to a **fresh page**. Let t
 - Move onto the entry while holding Shift and use the **mouse wheel** to scroll. Away from the popup the wheel goes to the game. Clicks still reach the game, even over the popup.
 - Release **Shift** to dismiss. Advance to a new page after hiding the text, opening Save, switching away or changing the viewport. Press **Ctrl+C** in the terminal to detach.
 
-Lookup needs a [complete, eligible native map](docs/investigations/rewrite-positioning.md) for an ordinary horizontal body of 1–128 BMP characters. The speaker is separate. Unsupported pages can still print in the terminal. If lookup is unavailable, check the bundle location, Japanese scanning and enabled dictionaries in `--yomitan-settings`. The [Python diagnostic](#rewrite-character-borders) also works without Yomitan. See [lookup qualification and limits](docs/investigations/rewrite-yomitan.md).
+Lookup needs a [complete, eligible native map](docs/investigations/rewrite-positioning.md) for an ordinary horizontal body of 1–128 BMP characters. The speaker is separate. The [owner confirmed lookup on wrapped dialogue](https://github.com/KventinDorvardJP/project-shizuru/issues/50#issuecomment-7700257954). See [lookup qualification and limits](docs/investigations/rewrite-yomitan.md).
+
+Unsupported pages can still print in the terminal. If lookup is unavailable, check the bundle location, Japanese scanning and enabled dictionaries in `--yomitan-settings`. The [Python diagnostic](#rewrite-character-borders) also works without Yomitan.
 
 ### Cold Steel III console capture
 
@@ -369,28 +371,36 @@ In OBS, Display Capture can include the desktop overlay in the stream. Game Capt
 
 ### Everyday PowerShell launcher
 
-After registration, choose one command in **PowerShell 7** from any directory.
+In **PowerShell 7**, use the same `shizuru` alias from any directory. If it already points to this checkout, no profile change or re-registration is needed. Run one command at a time.
 
 ```powershell
-shizuru -sen3          # Gameplay
-shizuru -sen3 -debug   # Character borders, indices and persistent status panel
+shizuru -rewrite          # Rewrite+ gameplay
+shizuru -rewrite -debug   # Rewrite+ with diagnostics
+shizuru -sen3             # Cold Steel III gameplay
+shizuru -sen3 -debug      # Cold Steel III with diagnostics
 ```
 
-Start Japanese CS3 in [1080p borderless mode](#1080p-fullscreen-gameplay). Wait for `sen3: ready` before opening fresh dialogue. Hold **Shift** for [mouse or keyboard lookup](#optional-shift-held-mouse-lookup). Press **Ctrl+C** in the terminal to detach.
+For either game, `-debug` replaces `--gameplay` with `--indices` to show character borders, indices and the persistent status panel. All four commands run from the repository root and save [full logs](#automatic-overlay-diagnostic-logs) in `.local/logs/`. Keep these logs private. Press **Ctrl+C** in the terminal to detach. When npm exits, the launcher restores your directory and environment.
 
-The launcher sets the [three specimen variables above](#1080p-fullscreen-gameplay) and runs this gameplay command from the repository root. Debug replaces only `--gameplay` with `--indices`. When npm exits, the launcher restores your directory and environment.
+**Rewrite+.** Follow the [720p lookup setup](#rewrite-yomitan-lookup). Wait for `rewrite: ready`, advance to a fresh page and let it finish appearing. Hold **Shift** and hover with the game cursor. Rewrite+ handles the arrows. These presets need only the project Python, npm, Electron, presenter and configured Yomitan. They skip CS3 OCR, official English and its index, and specimen collection.
+
+```powershell
+npm.cmd --prefix overlay start -- --game rewrite --full-client --yomitan --gameplay --log
+```
+
+**Cold Steel III.** Start Japanese CS3 in [1080p borderless mode](#1080p-fullscreen-gameplay). Wait for `sen3: ready` before opening fresh dialogue. Hold **Shift** for [mouse or keyboard lookup](#optional-shift-held-mouse-lookup). Only the CS3 presets set the [three specimen variables above](#1080p-fullscreen-gameplay).
 
 ```powershell
 npm.cmd --prefix overlay start -- --full-client --gameplay --yomitan --mouse-lookup --hybrid-ocr --official-english --official-index .local/i42/reading.json.gz --specimens --log
 ```
 
-Both modes save [full logs](#automatic-overlay-diagnostic-logs) in `.local/logs/` and [private specimens](docs/specifications/cs3-native-specimens.md#operational-limits) in `.local/cs3-specimens/`. The recorder keeps up to 512 specimens and 4096 MiB including image sidecars. Failures take priority, with at most 16 successful comparisons. Use the explicit npm command for other options, including [agent-assisted tests](#agent-assisted-live-validation) without collection.
+Both CS3 modes save [private specimens](docs/specifications/cs3-native-specimens.md#operational-limits) in `.local/cs3-specimens/`. The recorder keeps up to 512 specimens and 4096 MiB including image sidecars. Failures take priority, with at most 16 successful comparisons. Use the explicit npm command for other options, including [agent-assisted tests](#agent-assisted-live-validation) without collection.
 
-**Updating an existing checkout for [#47](https://github.com/KventinDorvardJP/project-shizuru/issues/47).** Leave the checkout on its current revision during play or collection. After owner approval and an orderly stop, confirm the checkout is on `main` and clean with `git status --short --branch`. Run `git fetch origin`, verify the reviewed commit against the issue report and use `git merge --ff-only <reviewed-commit>` with that exact hash. Stop if the history diverges. In the same checkout, keep the existing alias, builds, index and private data. No migration or re-registration is needed.
+**One-time CS3 setup.** Install the [overlay and presenter](#live-diagnostic-character-boundaries), configure [Yomitan and a dictionary](#in-game-yomitan-lookup), set up [Windows OCR](#optional-cs3-ocr-fallback) and [hybrid OCR](#opt-in-hybrid-ocr-trial), and [prepare the v2 index](docs/specifications/cs3-local-official-english.md#prepare-and-check-an-installation) at `.local/i42/reading.json.gz`. The CS3 presets require that file even if a default index exists.
 
-**One-time setup.** Install the [overlay and presenter](#live-diagnostic-character-boundaries), configure [Yomitan and a dictionary](#in-game-yomitan-lookup), set up [Windows OCR](#optional-cs3-ocr-fallback) and [hybrid OCR](#opt-in-hybrid-ocr-trial), and [prepare the v2 index](docs/specifications/cs3-local-official-english.md#prepare-and-check-an-installation) at `.local/i42/reading.json.gz`. The launcher requires that file even if a default index exists.
+**Updating an existing checkout.** Leave the checkout on its current revision during play or collection. After owner approval and an orderly stop, confirm the checkout is on `main` and clean with `git status --short --branch`. Run `git fetch origin`, verify the reviewed commit against the issue report and use `git merge --ff-only <reviewed-commit>` with that exact hash. Stop if the history diverges. Keep the existing alias, index and private data. If the [#50 lookup build](https://github.com/KventinDorvardJP/project-shizuru/commit/8b23ef3e8bc4c19208c3358b1520f0f718ef7190) is already installed, the launcher update needs no rebuild.
 
-In a PowerShell 7 session that loads local profiles, run this once from the repository root. It adds one alias to your user profile.
+**First registration only.** In a PowerShell 7 session that loads local profiles, run this once from the repository root. It adds one alias to your user profile.
 
 ```powershell
 if (Get-Command shizuru -ErrorAction SilentlyContinue) {
