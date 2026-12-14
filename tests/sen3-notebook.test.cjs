@@ -1,133 +1,47 @@
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
 const test = require("node:test");
 const vm = require("node:vm");
+const { descriptionFixture, frames, script, image, app, field, cursor, text, rsp, rbp, keys, metrics } =
+    require("./sen3-description-fixture.cjs");
 
-const script = name => fs.readFileSync(require.resolve("../shizuru/" + name + ".js"), "utf8");
 const observer = ["sen3", "sen3_sample", "sen3_notebook"].map(script).join("\n") + "\ninstallNotebook";
 const guards = new Map([
     [0x455689, "e8f2c1eaff"], [0x45568e, "0f1045b0488d4590"], [0x2e31d5, "498b6b38498b7340"],
     [0x475ae3, "488991b8020000"], [0x447dc6, "c783ea07000000000300"],
     [0x398100, "48895c2408"], [0x398470, "48895c2408"],
 ]);
-const calls = new Map([
-    [0x3019c5, 0x301b20], [0x29e9e3, 0x29d830], [0x305ddd, 0x29e890],
-    [0x305a94, 0x305aa0], [0x304fc5, 0x305970], [0x3021df, 0x304ef0], [0x301fc2, 0x304ef0],
-]);
-const image = 0x140000000, app = 0x10000, field = 0x390000, menu = 0x1000;
+const menu = 0x1000;
 const panel = 0x1400, list = 0x1900, entries = 0x2300, item = 0x2400, selectedKey = 0x2500;
 const table = 0x2600, rows = 0x4000, row = rows + 7 * 0x108, state = app + 0x36503e + 5 * 0x30;
-const cursor = 0x3000, text = " 仮𠮷\n表示。";
-const rsp = 0xf0000, rbp = rsp + 0x150, parser = rsp - 0x590, scratch = parser + 0x190;
-const stack = parser - 0x910, wrapper = stack + 0x720, frame = stack - 0x148;
-const glyphs = 0x50000, font = 0x51000, metrics = 0x52000, header = 0x53000, keys = 0x54000;
+const { parser, scratch, stack, frame } = frames(0x590);
 
-function fixture({ mismatch, fail, flushFailure, native = true, clock = () => "123456789", source = text } = {}) {
-    const events = [], callbacks = new Map(), timers = new Set();
-    const memory = Buffer.alloc(0x400000);
-    const write = (a, v) => memory.writeBigUInt64LE(BigInt(v), a);
-    const word = (a, v) => memory.writeUInt16LE(v, a);
-    const int = (a, v) => memory.writeInt32LE(v, a);
-    const float = (a, v) => memory.writeFloatLE(v, a);
-    const decode = new TextDecoder("utf-8", { fatal: true });
-    const ptr = a => ({
-        a, add: n => ptr(a + n), sub: b => ptr(a - (b.a ?? b)), equals: b => a === b.a,
-        compare: b => Math.sign(a - b.a), isNull: () => !a, toInt32: () => a | 0,
-        readPointer: () => ptr(a === image + 0xc3d290 ? app : Number(memory.readBigUInt64LE(a))),
-        readU8: () => a < image ? memory.readUInt8(a) : calls.has(a - image + 5) ? 0xe8 : 0,
-        readU16: () => memory.readUInt16LE(a), readS16: () => memory.readInt16LE(a),
-        readU32: () => memory.readUInt32LE(a), readFloat: () => memory.readFloatLE(a),
-        readS32: () => a < image ? memory.readInt32LE(a) : calls.get(a - image + 4) - (a - image + 4),
-        readUtf8String: n => decode.decode(memory.subarray(a, a + n)),
-        readByteArray(n) {
-            if (a < image) return Uint8Array.from(memory.subarray(a, a + n)).buffer;
-            const data = Buffer.from(guards.get(a - image), "hex");
-            if (a - image === mismatch) data[data.length - 1] ^= 1;
-            return Uint8Array.from(data.subarray(0, n)).buffer;
-        },
-    });
+function fixture(options) {
+    const f = descriptionFixture({ observer, guards, parser, scratch, stack, frame,
+        x: 768, y: 558, height: 32, pitch: 36 }, options);
+    const { write, word, int, float, memory, fire, wrap, run } = f;
     for (const [a, v] of [
-        [app + 0x1ce8, field], [field + 0x5a730, menu], [menu, image + 0x80b0a8],
+        [field + 0x5a730, menu], [menu, image + 0x80b0a8],
         [menu + 0x1f0, list], [menu + 0x230, panel], [list, image + 0x807068], [panel, image + 0x807120],
         [list + 0x2c0, entries], [entries + 8, item], [panel + 0x2b8, item],
         [item + 0x18, selectedKey], [selectedKey, 0x2801], [row, 0x2901], [row + 0xa8, cursor + 1],
         [app + 0x20d988, table], [table, image + 0x7fdcf8], [table + 0x40, rows],
         [rsp + 0x478, image + 0x450e5e], [rsp + 0x558, image + 0x39af69],
-        [parser, cursor], [stack, image + 0x29e9e3], [stack + 0x4c0, image + 0x305ddd],
-        [stack + 0x698, stack + 0x828], [stack + 0x6a0, image + 0x305a94], [wrapper, image + 0x304fc5],
-        [stack + 0x858, parser], [font + 0x48, metrics], [font + 0x50, header], [font + 0x58, keys],
     ]) write(a, v);
     for (const [a, v] of [[menu + 0x58, 2], [panel + 0x2c2, 5], [item + 0x12, 4],
-        [list + 0x7ea, 1], [list + 0x800, 1], [header + 2, 48]]) word(a, v);
+        [list + 0x7ea, 1], [list + 0x800, 1]]) word(a, v);
     int(list + 0x2b8, 2);
     int(table + 0x38, 8);
     for (const address of [0x2800, 0x2900, state]) memory.write("test-key", address);
     memory[state + 0x21] = 8;
-    memory.write(source, cursor);
     float(rbp - 0x38, 656);
     float(rbp - 0x34, 212);
     [1, 32, 1, 0, 1, 0].forEach((value, i) => float(rsp + 0x30 + 8 * i, value));
-    int(rsp + 0xc0, 3);
-    int(parser - 0x80, 3);
-    memory[parser - 0x78] = 1;
-    float(parser - 0x24, 768);
-    float(parser - 0x64, 558);
-    int(font + 0x60, 36);
-    int(header + 8, 96);
-    int(metrics + 8, 96);
-    float(frame + 0x188, 1);
-    float(frame + 0x190, 32);
-    float(frame + 0x198, 1);
-    float(frame - 0x60, 768);
-
-    let flushes = 0;
-    const install = vm.runInNewContext(observer, {
-        module: { exports: {} }, Process: { arch: "x64", findRangeByAddress: () =>
-            ({ base: ptr(0x80000), size: 0x80000, protection: "rw-" }) },
-        Instruction: { parse: () => ({ mnemonic: native ? "movss" : "nop" }) },
-        Interceptor: {
-            attach(address, callback) {
-                const site = address.a - image;
-                if (site === fail) throw new Error("mock attach failed");
-                callbacks.set(site, callback);
-                return { detach: () => callbacks.delete(site) };
-            },
-            flush() { if (++flushes === flushFailure) throw new Error("mock flush failed"); },
-        },
-        setTimeout(callback) { timers.add(callback); return callback; },
-        clearTimeout: callback => timers.delete(callback),
-        send: event => events.push(structuredClone(event)),
-    });
-    function fire(site, registers = {}, threadId = 1) {
-        const context = Object.fromEntries(Object.entries(registers).map(([k, v]) => [k, ptr(v)]));
-        callbacks.get(site)?.call({ context, threadId });
-        return context;
-    }
     const registers = { rsp, rbp, r13: panel, r12: row, rsi: state };
     const before = changes => fire(0x455689, { ...registers, rcx: app, r9: cursor, ...changes });
     const after = changes => fire(0x45568e, { ...registers, ...changes });
     const finish = () => fire(0x2e31d5);
-    const wrap = () => fire(0x305970, { rsp: wrapper, rbp: wrapper + 0x108, r9: scratch });
-    function run(index, alter = () => {}) {
-        const lines = source.split("\n"), line = lines[index], n = Buffer.byteLength(line);
-        const saved = cursor + Buffer.byteLength(lines.slice(0, index + 1).join("\n")) + 1;
-        write(stack + 0x878, saved);
-        write(stack + 0x860, image + (index === lines.length - 1 ? 0x301fc2 : 0x3021df));
-        memory.write(line + "\0", scratch);
-        float(frame - 0x68, 558 + 36 * index);
-        Array.from(line).forEach((letter, i) => {
-            int(glyphs + 4 * i, i);
-            int(keys + 8 * i, letter.codePointAt(0));
-            int(metrics + 0x44 + 8 * i, 0x400 + 16 * i);
-            word(metrics + 0x400 + 16 * i, i === 1 ? 39 : 37);
-        });
-        int(glyphs + Array.from(line).length * 4, -1);
-        alter();
-        fire(0x29d8b6, { rbp: frame, r11: stack, rdi: scratch, rbx: n, r10: glyphs, r15: font });
-    }
     const render = () => { wrap(); run(0); wrap(); run(1); after(); finish(); };
-    return { callbacks, events, timers, memory, write, word, int, float, before, after, wrap, run, render, fire, finish,
-        install: () => install({ name: "ed8_3_PC_JP.exe", base: ptr(image) }, clock) };
+    return { ...f, before, after, finish, render };
 }
 
 test("a current unlocked selection binds once and measures LF and NUL rows in a single draw", () => {
