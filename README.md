@@ -16,9 +16,9 @@ Named after Shizuru from Rewrite, the project aims to integrate language assista
 
 ## Project status
 
-**Early development — Cold Steel III console capture, overlay diagnostics and an opt-in Yomitan trial.**
+**Early development — Cold Steel III dialogue capture, in-game Yomitan and opt-in official English subtitles.**
 
-Reliable in-game Yomitan lookup is the next Cold Steel III milestone.
+The current [Extended Text Capture milestone](ROADMAP.md#2-current-development-priorities) adds official English for Active Voice. Scene captions and title cards are outside the current scope.
 
 See `STATUS.md` for current development progress.
 
@@ -271,7 +271,9 @@ Use the qualified Japanese Steam build and its original installed English script
 npm.cmd --prefix overlay start -- --full-client --gameplay --yomitan --ocr --official-english
 ```
 
-Open fresh dialogue in framed 1280 × 720 or borderless 1920 × 1080. Auto placement is the default. It tries top center first, then bottom center if the wrapped English block would overlap the protected Japanese area. It waits for current placement evidence and hides English when neither position is safe. Use `--subtitle-position top` or `--subtitle-position bottom` to force a position, which can cover Japanese text.
+With `--official-english`, a new [Active Voice](docs/specifications/cs3-local-official-english.md#active-voice) line also gets a **top-center** English subtitle while it is displayed. This uses the installed Japanese and English Active Voice tables directly and needs no new index or extra flag. It ignores the dialogue placement setting and provides no character outlines or dictionary lookup for that line. After a focus or display change, wait for a new line.
+
+For ordinary and system dialogue, open a fresh page in framed 1280 × 720 or borderless 1920 × 1080. Auto placement is the default. It tries top center first, then bottom center if the wrapped English block would overlap the protected Japanese area. It waits for current placement evidence and hides English when neither position is safe. Use `--subtitle-position top` or `--subtitle-position bottom` to force a position, which can cover Japanese text.
 
 Auto uses bound native geometry first. When needed, it can use the Windows OCR helper and Japanese language capability from the [OCR setup](#optional-cs3-ocr-fallback). This placement check runs independently of the `--ocr` and `--yomitan` flags and needs no Shift press. An optional panel detector can help on the second attempt when full-window OCR misses the Japanese text. [Panel detector setup](docs/specifications/cs3-local-official-english.md#optional-panel-assisted-retry)
 
@@ -283,7 +285,7 @@ npm.cmd --prefix overlay start -- --full-client --indices --yomitan --mouse-look
 
 Hold **Shift** on a fresh page for dictionary OCR. Wait for the character outlines, then hover or use the arrow keys. Only matched characters receive outlines. Auto can show English before lookup. When Windows OCR misses the Japanese area, English may appear only after Shift supplies a usable dictionary result. A quickly dismissed page may never show English. Use `--official-index <path>` for another index, or omit `--official-english` to disable English subtitles.
 
-The subtitle clears on advance or observed native textbox close/reset. Start a fresh page after returning focus or changing display mode. When identity, correspondence, the index or installed resources are unavailable, the subtitle area stays clear and Japanese capture and lookup continue. Conservative and inferred correspondence and the English source span are available with `--log`. Printable markup outside the recognized display rules can appear literally. [Source, lifecycle and presentation limits](docs/specifications/cs3-local-official-english.md#live-overlay)
+The dialogue subtitle clears on advance or observed native textbox close/reset. Start a fresh page after returning focus or changing display mode. When identity, correspondence, the index or installed resources are unavailable, that page's English stays hidden and Japanese capture and lookup continue. Conservative and inferred correspondence and the English source span are available with `--log`. Printable markup outside the recognized display rules can appear literally. [Source, lifecycle and presentation limits](docs/specifications/cs3-local-official-english.md#live-overlay)
 
 ### Agent-assisted live validation
 
