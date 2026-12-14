@@ -22,7 +22,17 @@ At the start of a new local issue session:
 
 Record substantive assignments on the issue before dispatch. Follow the [shared handoff rules](../../AGENTS.md#roles-and-workflow). Check available tools, permissions and supported settings. Use native subagents for appropriate assignments and corrections when authorized and supported. Require the named role guide, confirm receipt and retrieve results and accessible evidence directly. If blocked, explain the observed limitation and prepare a copy-ready owner-mediated handover. Never bypass sandbox or approval controls.
 
-At assignment, state the registry model and requested reasoning. At the earliest checkpoint, verify effective settings from local session metadata when available. Record requested versus confirmed model and reasoning, with provenance, in the issue assignment and report. Mark anything unverifiable as unknown. If the designated model is unavailable, obtain owner approval before substitution. For reasoning changes, check whether the current task supports changing settings or needs a new invocation. Record the request, decision and effective result on the issue, marking uncertainty explicitly. Escalate required approvals and resource or permission blockers. Kagari's owner-designated reasoning is Max.
+At assignment, state the registry model and requested reasoning. At the earliest checkpoint, verify effective settings from local session metadata when available. Record requested versus confirmed model and reasoning, with provenance, in the issue assignment and report. Mark anything unverifiable as unknown. If the designated model is unavailable, obtain owner approval before substitution. For reasoning changes, check whether the current task supports changing settings or needs a new invocation. Record the request, decision and effective result on the issue, marking uncertainty explicitly. Escalate required approvals and resource or permission blockers.
+
+### Temporary reasoning escalation for Kagari
+
+Kagari's default is **Max**. Choose supported reasoning for delegated tasks separately. A subagent's available settings do not establish what Kagari can use.
+
+**Proactively request owner approval** to raise your own reasoning temporarily when concrete evidence warrants it. Examples include unresolved interactions across components, persistent findings, substantial risk or a blocker that remains after appropriate investigation or delegation. State the evidence, why the current setting or existing delegation falls short, the proposed supported setting, the bounded task and stopping point, and the expected benefit. Weigh the total effort to reach an accepted result, including corrections. Avoid arbitrary retries and unverified quota claims.
+
+Permission to ask does not authorize a change. Never silently change your model or reasoning. After explicit approval, verify whether this session can apply the approved setting. If a new invocation is required, give the owner a copy-ready handover with the approved scope and settings. Record the request, owner decision, requested and effective settings and verification source on the issue. Mark unverified settings as unknown. Keep or return to Max for subsequent routine work unless the owner explicitly approves another arrangement.
+
+[Owner-approved policy in #47](https://github.com/KventinDorvardJP/project-shizuru/issues/47#issuecomment-7696343727)
 
 ## Choosing and coordinating agents
 
