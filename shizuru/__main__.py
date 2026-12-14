@@ -29,8 +29,11 @@ def main():
                         help="collect bounded private CS3 native positioning specimens")
     args = parser.parse_args()
     if args.game == "rewrite":
+        if args.indices and args.overlay_backend:
+            parser.error("--indices and --overlay-backend use separate presenters.")
+        supported = {"game", "indices", "overlay_backend", "overlay_log", "overlay_lookup"}
         for name, value in vars(args).items():
-            if name not in ("game", "indices") and value is not None and value is not False:
+            if name not in supported and value is not None and value is not False:
                 option = "--" + name.replace("_", "-")
                 parser.error(f"{option} requires --game sen3.")
     elif args.indices:
@@ -84,6 +87,9 @@ def main():
         if args.indices:
             from .engines.siglus.rewrite.diagnostics import overlay, positioning_source
             run_capture(frida, adapter, source=positioning_source(), overlay=overlay)
+        elif args.overlay_backend and args.game == "rewrite":
+            from .overlay_backend import run_rewrite_overlay_backend
+            run_rewrite_overlay_backend(frida, logging=args.overlay_log, lookup=args.overlay_lookup)
         elif args.overlay_backend:
             from .overlay_backend import run_overlay_backend
             run_overlay_backend(frida, logging=args.overlay_log, lookup=args.overlay_lookup, shadow=args.shadow_native,

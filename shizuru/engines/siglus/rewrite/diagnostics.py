@@ -51,16 +51,22 @@ def checked_cells(cells, count, width, height):
 class Page:
     number: int
     at: int
-    count: int = 0
+    text: str = ""
     cells: tuple = ()
     expires: float = 0
+
+    @property
+    def count(self):
+        return len(self.text)
 
 
 class Diagnostics:
     """One capture session and one presenter. Never reuse a retired occurrence."""
 
-    def __init__(self, pid):
+    def __init__(self, pid, *, revision=1, publish=None):
         self.pid = pid
+        self.revision = revision
+        self.publish = publish
         self.changed = Condition()
         self.closed = False
         self.epoch = 0
@@ -72,8 +78,11 @@ class Diagnostics:
         page, self.page = self.page, None
         if page is not None:
             self.changed.notify_all()
-            action = "clear" if page.cells else "skip"
-            status(f"rewrite: p{page.number} {action} ({reason})")
+            if self.publish:
+                self.publish("invalidated", page, self.epoch, reason=reason)
+            else:
+                action = "clear" if page.cells else "skip"
+                status(f"rewrite: p{page.number} {action} ({reason})")
 
     def clear(self, reason="session ended"):
         with self.changed:
@@ -88,7 +97,7 @@ class Diagnostics:
     def viewport(self, snapshot):
         # A move within the same monitor preserves the epoch. Tracker moves
         # the window, conceals on epoch changes and rechecks epoch at Present.
-        if snapshot["revision"] != 1 or snapshot["pid"] != self.pid:
+        if snapshot["pid"] != self.pid:
             return
         epoch = snapshot["epoch"]
         hwnd, width, height = int(snapshot["hwnd"]), snapshot["Width"], snapshot["Height"]
@@ -97,6 +106,12 @@ class Diagnostics:
         with self.changed:
             if self.closed or epoch <= self.epoch:
                 return
+            # The dedicated bitmap presenter always uses revision 1. Electron
+            # reuses its presenter, with a new target revision per attachment.
+            if self.revision is None:
+                self.revision = snapshot["revision"]
+            if snapshot["revision"] != self.revision:
+                return
             self._retire("viewport changed")
             self.epoch = epoch
             self.view = (hwnd, width, height) if usable else None
@@ -104,11 +119,20 @@ class Diagnostics:
             # regain raced an old start in the independent Frida queue.
             self.since = time_ns() // 1_000_000 + CLOCK_TICK_MS
             state = f"{width}x{height}" if usable else f"unavailable ({snapshot['State']} {width}x{height})"
-            status(f"rewrite: indices viewport {state}, epoch {epoch}")
+            mode = "overlay" if self.publish else "indices"
+            status(f"rewrite: {mode} viewport {state}, epoch {epoch}")
 
     def _expire(self):
         if self.page and self.page.cells and perf_counter() >= self.page.expires:
             self._retire("expired")
+
+    def monitor_expiry(self):
+        """Enforce the same deadline when Electron replaces the bitmap worker."""
+        with self.changed:
+            while not self.closed:
+                self._expire()
+                page = self.page
+                self.changed.wait(page.expires - perf_counter() if page and page.cells else None)
 
     def handle(self, event):
         if event.get("game") != rewrite.GAME_ID:
@@ -130,9 +154,12 @@ class Diagnostics:
                 self._retire("replacement")
                 self.last_page = number
                 if kind == "rewrite-start":
-                    self.page = Page(number, at)
                     if self.view is None or not fresh or at <= self.since:
-                        self._retire("no fresh foreground viewport")
+                        status(f"rewrite: p{number} skip (no fresh foreground viewport)")
+                        return
+                    self.page = Page(number, at)
+                    if self.publish:
+                        self.publish("pending", self.page, self.epoch)
                 return
 
             page = self.page
@@ -145,7 +172,7 @@ class Diagnostics:
                 if page.count or not isinstance(text, str) or not text:
                     self._retire("invalid dialogue")
                 else:
-                    page.count = len(text)
+                    page.text = text
             elif kind == "rewrite-map":
                 view = tuple(event.get(k) for k in ("hwnd", "width", "height"))
                 if not fresh or at < page.at or view != self.view or any(type(v) is not int for v in view):
@@ -160,9 +187,13 @@ class Diagnostics:
                 # Refresh only the lease. Time in transit counts against it.
                 page.at = at
                 page.expires = perf_counter() + (MAX_AGE_MS - max(0, now - at)) / 1000
-                if not page.cells:
+                first = not page.cells
+                if first:
                     page.cells = cells
+                if first or self.publish:
                     self.changed.notify_all()
+                if self.publish:
+                    self.publish("sampled" if first else "renewed", page, self.epoch)
 
     def read(self, stream):
         try:

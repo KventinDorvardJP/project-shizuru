@@ -54,9 +54,23 @@ class ConsoleTests(unittest.TestCase):
         self.assertEqual(run.call_args.args, (frida, sen3))
         self.assertIn("SHIZURU_NATIVE_SHADOW", run.call_args.kwargs["source"])
 
+    def test_rewrite_overlay_with_and_without_lookup(self):
+        for lookup in (False, True):
+            options = ["--overlay-log", "--overlay-lookup"] if lookup else []
+            with (self.subTest(lookup=lookup),
+                  patch("shizuru.overlay_backend.run_rewrite_overlay_backend") as overlay):
+                frida, run = self.invoke("--game", "rewrite", "--overlay-backend", *options)
+                run.assert_not_called()
+                overlay.assert_called_once_with(frida, logging=lookup, lookup=lookup)
+        for options in (("--indices", "--overlay-backend"), ("--overlay-log",), ("--overlay-lookup",)):
+            with (self.subTest(options=options), patch.object(sys, "argv", ["shizuru", "--game", "rewrite", *options]),
+                  redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as exit_code):
+                cli.main()
+            self.assertEqual(exit_code.exception.code, 2)
+            self.assertIn("--overlay-backend", err.getvalue())
+
     def test_rewrite_rejects_cs3_options_before_starting_capture(self):
-        for option in ("--native-positioning", "--shadow-native", "--specimens", "--overlay-backend",
-                       "--overlay-log", "--overlay-lookup", "--overlay-ocr", "--overlay-hybrid-ocr",
+        for option in ("--native-positioning", "--shadow-native", "--specimens", "--overlay-ocr", "--overlay-hybrid-ocr",
                        "--overlay-official-index=", "--overlay-auto-subtitles",
                        "--overlay-mouse-lookup=00000000-0000-0000-0000-000000000000"):
             with self.subTest(option=option), patch.object(sys, "argv", ["shizuru", "--game", "rewrite", option]), \

@@ -4,6 +4,7 @@ import json
 import os
 import sys
 from contextlib import contextmanager, redirect_stdout
+from functools import partial
 from threading import Event, Lock, Thread
 from time import perf_counter_ns
 
@@ -16,33 +17,28 @@ from .engines.phyre.sen3.sen3_translation import open_official_english
 from .translation import PageTranslations
 
 
-def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, specimens=None, ocr=False,
-                        hybrid_ocr=False, official_index=None, auto_subtitles=False, mouse_lookup=None):
+@contextmanager
+def _transport(logging, viewport, *, acknowledge):
     stop = Event()
     protocol = sys.stdout
     protocol_lock = Lock()
-    collector_options = {}
-    viewport = None
-    if specimens is not None or ocr or auto_subtitles:
-        from .engines.phyre.sen3.sen3_specimens import ViewportHistory
-        viewport = ViewportHistory()
-    if specimens is not None:
-        from .engines.phyre.sen3.sen3_specimens import SpecimenWriter
-        collector_options["specimen_factory"] = lambda *args: SpecimenWriter(specimens, *args, viewport=viewport, ocr=ocr)
 
     def watch_parent():
         try:
             if viewport is None:
-                # Without the recorder, the companion holds the pipe open and sends no data.
+                # Without viewport updates, the companion just holds the pipe open.
                 os.read(sys.stdin.fileno(), 1)
                 return
-            for line in iter(lambda: sys.stdin.buffer.readline(2048), b""):
-                try:
-                    event = json.loads(line)
-                    if isinstance(event, dict):
-                        viewport.add(event)
-                except ValueError:
-                    continue
+            # On a capture failure the parent may still hold the pipe open.
+            # Do not block interpreter shutdown on sys.stdin's buffered lock.
+            with open(sys.stdin.fileno(), "rb", closefd=False) as reader:
+                for line in iter(lambda: reader.readline(2048), b""):
+                    try:
+                        event = json.loads(line)
+                        if isinstance(event, dict):
+                            viewport(event)
+                    except ValueError:
+                        continue
         finally:
             stop.set()
 
@@ -56,19 +52,6 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
             except BrokenPipeError:
                 stop.set()
 
-    def emit_occurrence(event):
-        if event["type"] == "translation-page":
-            event["type"] = "translation-" + event["provider"].removeprefix("cs3-")
-            event["occurrence_id"] = event.pop("page_id")
-        emit(event)
-
-    # Each surface has its own installation checks, latest request and lifetime.
-    translations = voices = battles = None
-    if official_index is not None:
-        translations = PageTranslations(emit, output="official-en", provider="cs3-local")
-        voices = PageTranslations(emit_occurrence, output="official-en", provider="cs3-active-voice")
-        battles = PageTranslations(emit_occurrence, output="official-en", provider="cs3-battle")
-
     class DialogueOutput:
         def write(self, text):
             emit({"type": "terminal-dialogue", "message": text})
@@ -76,6 +59,44 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
 
         def flush(self):
             pass  # Each protocol record is flushed by emit.
+
+    Thread(target=watch_parent, daemon=True).start()
+    with redirect_stdout(DialogueOutput() if logging else sys.stderr):
+        yield emit, stop
+    if acknowledge and stop.is_set():
+        # On Windows a Frida descendant can keep the redirected handles open
+        # after this process has detached and exited normally.
+        sys.stderr.flush()
+        emit({"type": "overlay-capture-stopped"}, final=True)
+
+
+def run_rewrite_overlay_backend(frida, *, logging=False, lookup=False):
+    from .engines.siglus.rewrite import rewrite
+    from .engines.siglus.rewrite.diagnostics import positioning_source as rewrite_source
+    from .engines.siglus.rewrite.overlay import RewriteOverlay
+
+    source = rewrite_source()
+    overlay = RewriteOverlay(logging=logging, lookup=lookup)
+    with _transport(logging, overlay.viewport, acknowledge=True) as (emit, stop):
+        run_capture(frida, rewrite, source=source, overlay=partial(overlay.session, emit=emit), stop=stop)
+
+
+def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, specimens=None, ocr=False,
+                        hybrid_ocr=False, official_index=None, auto_subtitles=False, mouse_lookup=None):
+    collector_options = {}
+    viewport = None
+    if specimens is not None or ocr or auto_subtitles:
+        from .engines.phyre.sen3.sen3_specimens import ViewportHistory
+        viewport = ViewportHistory()
+    if specimens is not None:
+        from .engines.phyre.sen3.sen3_specimens import SpecimenWriter
+        collector_options["specimen_factory"] = lambda *args: SpecimenWriter(specimens, *args, viewport=viewport, ocr=ocr)
+
+    def emit_occurrence(event):
+        if event["type"] == "translation-page":
+            event["type"] = "translation-" + event["provider"].removeprefix("cs3-")
+            event["occurrence_id"] = event.pop("page_id")
+        emit(event)
 
     @contextmanager
     def session(pid, image):
@@ -162,9 +183,9 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
                 battles.retire(diagnostic.session_id)
             emit({"type": "session-end", **identity})
 
+    official = official_index is not None
     flags = dict(shadow=shadow, specimens=specimens is not None, ocr=ocr or auto_subtitles,
-                 active_voice=voices is not None, notebook=lookup, battle=battles is not None, battle_lookup=lookup,
-                 book=lookup, profile=lookup)
+                 active_voice=official, notebook=lookup, battle=official, battle_lookup=lookup, book=lookup, profile=lookup)
     mouse_source_error = None
     try:
         source = positioning_source(**flags, mouse_lookup=mouse_lookup)
@@ -174,18 +195,18 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
         source = positioning_source(**flags)
         mouse_source_error = f"could not load the optional CS3 mouse adapter ({error})"
 
-    Thread(target=watch_parent, daemon=True).start()
-    try:
-        with redirect_stdout(DialogueOutput() if logging else sys.stderr):
+    with _transport(logging, viewport.add if viewport else None, acknowledge=lookup or official) as (emit, stop):
+        # Each surface has its own installation checks, latest request and lifetime.
+        translations = voices = battles = None
+        if official:
+            translations = PageTranslations(emit, output="official-en", provider="cs3-local")
+            voices = PageTranslations(emit_occurrence, output="official-en", provider="cs3-active-voice")
+            battles = PageTranslations(emit_occurrence, output="official-en", provider="cs3-battle")
+        try:
             run_capture(frida, sen3, source=source,
                         overlay=session, stop=stop, **collector_options)
-    finally:
-        if translations is not None:
-            translations.close()
-            voices.close()
-            battles.close()
-    if (lookup or official_index is not None) and stop.is_set():
-        # On Windows a Frida descendant can keep the redirected handles open
-        # after this process has detached and exited normally.
-        sys.stderr.flush()
-        emit({"type": "overlay-capture-stopped"}, final=True)
+        finally:
+            if translations is not None:
+                translations.close()
+                voices.close()
+                battles.close()
