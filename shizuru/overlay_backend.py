@@ -11,6 +11,7 @@ from . import sen3
 from .capture import run_capture, status
 from .sen3_active import ActivePageDiagnostics, positioning_source
 from .sen3_active_voice import open_active_voice
+from .sen3_battle import open_battle
 from .sen3_translation import open_official_english
 from .translation import PageTranslations
 
@@ -55,17 +56,18 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
             except BrokenPipeError:
                 stop.set()
 
-    def emit_voice(event):
+    def emit_occurrence(event):
         if event["type"] == "translation-page":
-            event["type"] = "translation-active-voice"
+            event["type"] = "translation-" + event["provider"].removeprefix("cs3-")
             event["occurrence_id"] = event.pop("page_id")
         emit(event)
 
-    # One latest request per surface. A transient line cannot cancel a page lookup.
-    translations = voices = None
+    # Each surface has its own installation checks, latest request and lifetime.
+    translations = voices = battles = None
     if official_index is not None:
         translations = PageTranslations(emit, output="official-en", provider="cs3-local")
-        voices = PageTranslations(emit_voice, output="official-en", provider="cs3-active-voice")
+        voices = PageTranslations(emit_occurrence, output="official-en", provider="cs3-active-voice")
+        battles = PageTranslations(emit_occurrence, output="official-en", provider="cs3-battle")
 
     class DialogueOutput:
         def write(self, text):
@@ -79,18 +81,20 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
     def session(pid, image):
         def publish(event):
             if event["type"] in ("position-ocr", "subtitle-area", "mouse-lookup", "active-voice-hook",
-                                  "notebook", "notebook-hook", "notebook-native", "notebook-ocr"):
+                                  "notebook", "notebook-hook", "notebook-native", "notebook-ocr",
+                                  "battle-hook", "battle-native", "battle-ocr"):
                 emit(event)
                 return
-            if event["type"] == "active-voice":
+            if event["type"] in ("active-voice", "battle"):
+                provider = voices if event["type"] == "active-voice" else battles
                 occurrence = event["occurrence_id"]
                 # The provider alone needs the raw Japanese record.
                 identity = event.pop("identity", None)
-                if event["state"] == "invalidated":
-                    voices.retire(event["session_id"], occurrence)
+                if provider is not None and event["state"] == "invalidated":
+                    provider.retire(event["session_id"], occurrence)
                 emit(event)
-                if event["state"] == "pending":
-                    voices.page(event["session_id"], occurrence, identity, None)
+                if provider is not None and event["state"] == "pending":
+                    provider.page(event["session_id"], occurrence, identity, None)
                 return
             if event["type"] == "position-shadow":
                 # Keep the occurrence and decision available in ordinary logs.
@@ -131,7 +135,7 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
                 status(terminal)
 
         diagnostic = ActivePageDiagnostics(emit=publish, shadow=shadow, active_voice=voices is not None,
-                                           notebook=lookup)
+                                           notebook=lookup, battle=battles is not None, battle_lookup=lookup)
         if ocr or auto_subtitles:
             from .sen3_ocr import OcrFallback
             diagnostic.ocr = OcrFallback(diagnostic, pid, viewport, lookup, specimens.controls if specimens else 0,
@@ -143,6 +147,7 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
         if translations is not None:
             translations.attach(diagnostic.session_id, lambda: open_official_english(image, official_index))
             voices.attach(diagnostic.session_id, lambda: open_active_voice(image))
+            battles.attach(diagnostic.session_id, lambda: open_battle(image))
         try:
             if mouse_source_error is not None:
                 emit({"type": "mouse-lookup", **identity, "state": "unavailable", "reason": mouse_source_error})
@@ -151,10 +156,11 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
             if translations is not None:
                 translations.retire(diagnostic.session_id)
                 voices.retire(diagnostic.session_id)
+                battles.retire(diagnostic.session_id)
             emit({"type": "session-end", **identity})
 
     flags = dict(shadow=shadow, specimens=specimens is not None, ocr=ocr or auto_subtitles,
-                 active_voice=voices is not None, notebook=lookup)
+                 active_voice=voices is not None, notebook=lookup, battle=battles is not None, battle_lookup=lookup)
     mouse_source_error = None
     try:
         source = positioning_source(**flags, mouse_lookup=mouse_lookup)
@@ -173,6 +179,7 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
         if translations is not None:
             translations.close()
             voices.close()
+            battles.close()
     if (lookup or official_index is not None) and stop.is_set():
         # On Windows a Frida descendant can keep the redirected handles open
         # after this process has detached and exited normally.

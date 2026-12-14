@@ -17,6 +17,9 @@ SYSTEM_COLOR = {"family": "system-color", "entry": "exact-start"}
 NOTEBOOK_HEIGHT = 32
 NOTEBOOK_PITCH = 36
 NOTEBOOK_MAX_ADVANCE = 26
+BATTLE_HEIGHT = 36
+BATTLE_PITCH = 40
+BATTLE_MAX_ADVANCE = 29.25
 
 
 def native_cells_in_bounds(cells):
@@ -24,7 +27,7 @@ def native_cells_in_bounds(cells):
 
 
 def positioning_source(*, shadow=False, specimens=False, ocr=False, mouse_lookup=None,
-                       active_voice=False, notebook=False):
+                       active_voice=False, notebook=False, battle=False, battle_lookup=False):
     names = ("sen3_sample.js", "sen3_active.js")
     if shadow:
         names += ("sen3_shadow.js",)
@@ -34,8 +37,11 @@ def positioning_source(*, shadow=False, specimens=False, ocr=False, mouse_lookup
     if mouse_lookup is not None:
         names += ("sen3_mouse.js",)
         flags += f'const SHIZURU_MOUSE_EVENT = {json.dumps(f"Local\\ShizuruMouse-{mouse_lookup}")};\n'
+    if battle_lookup:
+        flags += "const SHIZURU_BATTLE_LOOKUP = true;\n"
     for enabled, label, filename in ((active_voice, "Active Voice", "sen3_active_voice.js"),
-                                     (notebook, "Battle Notebook", "sen3_notebook.js")):
+                                     (notebook, "Battle Notebook", "sen3_notebook.js"),
+                                     (battle or battle_lookup, "Battle panel", "sen3_battle.js")):
         if enabled:
             try:
                 flags += sen3.SCRIPT.with_name(filename).read_text(encoding="utf-8") + "\n"
@@ -109,13 +115,16 @@ def capture_clock(stamp):
             and 0 < int(stamp) <= perf_counter_ns())
 
 
-class NotebookLookup:
-    """One display-bound Japanese description, independent of dialogue and subtitles."""
+class MonsterDescription:
+    """One display-bound Japanese description with a surface-specific lifetime."""
 
     specimens = None
 
-    def __init__(self, active):
+    def __init__(self, active, surface, layout, *, english=False):
         self.active = active
+        self.surface = surface
+        self.layout = layout
+        self.english = english
         self.session_id = active.session_id
         self.last_id = 0
         self.page_id = None
@@ -123,12 +132,12 @@ class NotebookLookup:
         self.ocr = None
 
     def emit(self, event):
-        # OCR uses page IDs internally. Never mix notebook IDs into dialogue diagnostics.
+        # OCR uses page IDs internally. Keep surface IDs out of dialogue diagnostics.
         occurrence = event.pop("page_id")
-        self.active.emit({**event, "type": "notebook-ocr", "occurrence_id": occurrence})
+        self.active.emit({**event, "type": self.surface + "-ocr", "occurrence_id": occurrence})
 
     def publish(self, state, cells=(), **detail):
-        self.active.emit({"type": "notebook", "session_id": self.session_id, "occurrence_id": self.page_id,
+        self.active.emit({"type": self.surface, "session_id": self.session_id, "occurrence_id": self.page_id,
                           "state": state, "cells": [asdict(cell) for cell in cells], **detail})
 
     def retire(self, reason):
@@ -139,11 +148,11 @@ class NotebookLookup:
         self.publish("invalidated", reason=reason)
         self.page_id = self.projection = None
 
-    @staticmethod
-    def row_bounds(text, origin):
-        # Exclude other notebook fields. This envelope never supplies a character box.
-        if not isinstance(origin, dict):
+    def row_bounds(self, text, origin):
+        # Exclude other fields. This envelope never supplies a character box.
+        if self.layout is None or not isinstance(origin, dict):
             return None
+        height, pitch, max_advance = self.layout
         x, y = origin.get("x"), origin.get("y")
         if (type(x) not in (int, float) or type(y) not in (int, float) or
                 not 0 <= x < 1920 or not 0 <= y < 1080):
@@ -151,12 +160,12 @@ class NotebookLookup:
         bounds = {}
         start = 0
         for row in text.split("\n"):
-            if y + NOTEBOOK_HEIGHT > 1080:
+            if y + height > 1080:
                 return None
-            area = x, y, x + NOTEBOOK_MAX_ADVANCE * len(row), y + NOTEBOOK_HEIGHT
+            area = x, y, x + max_advance * len(row), y + height
             bounds.update(dict.fromkeys(range(start, start + len(row)), area))
             start += len(row) + 1
-            y += NOTEBOOK_PITCH
+            y += pitch
         return bounds
 
     def handle(self, payload):
@@ -174,39 +183,47 @@ class NotebookLookup:
                     any(c != "\n" and category(c) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for c in text)):
                 return
             bounds = self.row_bounds(text, payload.get("origin"))
-            if not bounds:
+            if not bounds and not self.english:
                 return
             self.page_id = occurrence
-            self.projection = lookup_projection(text)
-            self.x, self.y = bounds[0][:2]
+            if bounds:
+                self.projection = lookup_projection(text)
+                self.x, self.y = bounds[0][:2]
             self.position_revision = 0
             self.native = False
             if self.ocr is not None:
                 self.ocr.reset(stamp, row_bounds=bounds)
-                self.ocr.bound_ns = int(stamp)
-                if self.ocr.current_view():
-                    self.active.ocr.interrupt(int(stamp))
-            self.publish("pending", captured_ns=stamp, dismissal_bound=True, scalar_count=len(text))
+                if bounds:
+                    self.ocr.bound_ns = int(stamp)
+                worker = self.active.ocr
+                if worker.running is not None and worker.running is not worker.current_surface():
+                    worker.running.interrupt(int(stamp))
+            detail = {}
+            identity = payload.get("identity")
+            if self.english and isinstance(identity, dict) and identity.keys() == {"key"}:
+                detail["identity"] = {"key": identity["key"], "japanese_text": text}
+            self.publish("pending", captured_ns=stamp, dismissal_bound=True, scalar_count=len(text), **detail)
         elif occurrence == self.page_id and state == "invalidated":
             reason = payload.get("reason")
             self.retire(reason if isinstance(reason, str) and re.fullmatch("[a-z0-9-]+", reason) else "retired")
-        elif occurrence == self.page_id and state == "sampled" and not self.native:
+        elif occurrence == self.page_id and state == "sampled" and self.projection is not None and not self.native:
             text, _ = self.projection
+            height, pitch, _ = self.layout
             try:
                 runs = payload["runs"]
                 if not isinstance(runs, list) or any(
                     not isinstance(run, dict) or any(type(run[k]) not in (int, float) for k in ("x", "y")) or
-                    run["x"] != self.x or run["y"] != self.y + i * NOTEBOOK_PITCH or
-                    run["height"] != NOTEBOOK_HEIGHT or not isinstance(run["advances"], list)
+                    run["x"] != self.x or run["y"] != self.y + i * pitch or
+                    run["height"] != height or not isinstance(run["advances"], list)
                     for i, run in enumerate(runs)
                 ):
-                    raise ValueError("invalid notebook rows")
+                    raise ValueError("invalid description rows")
                 cells = map_page(text, runs, measured_advances=True)
                 if not native_cells_in_bounds(cells):
-                    raise ValueError("notebook rows outside native viewport")
+                    raise ValueError("description rows outside native viewport")
             except (KeyError, TypeError, ValueError, OverflowError):
                 # Preserve independently eligible OCR even if the native pass is incomplete.
-                self.active.emit({"type": "notebook-native", "session_id": self.session_id,
+                self.active.emit({"type": self.surface + "-native", "session_id": self.session_id,
                                   "occurrence_id": occurrence, "state": "unavailable", "reason": "invalid-rows"})
                 return
             self.native = True
@@ -218,7 +235,8 @@ class NotebookLookup:
 
 
 class ActivePageDiagnostics:
-    def __init__(self, emit=None, *, shadow=False, active_voice=False, notebook=False):
+    def __init__(self, emit=None, *, shadow=False, active_voice=False, notebook=False,
+                 battle=False, battle_lookup=False):
         self.session_id = uuid4().hex
         self.emit = emit if emit is not None else self.log
         self.last_id = 0
@@ -226,7 +244,13 @@ class ActivePageDiagnostics:
         self.active_voice = active_voice and emit is not None
         self.last_voice_id = 0
         self.voice_id = None
-        self.notebook = NotebookLookup(self) if notebook and emit is not None else None
+        self.notebook = self.battle = None
+        if notebook and emit is not None:
+            layout = NOTEBOOK_HEIGHT, NOTEBOOK_PITCH, NOTEBOOK_MAX_ADVANCE
+            self.notebook = MonsterDescription(self, "notebook", layout)
+        if (battle or battle_lookup) and emit is not None:
+            layout = (BATTLE_HEIGHT, BATTLE_PITCH, BATTLE_MAX_ADVANCE) if battle_lookup else None
+            self.battle = MonsterDescription(self, "battle", layout, english=battle)
         self.text = None
         self.position_revision = 0
         self.shadow_enabled = shadow
@@ -244,7 +268,7 @@ class ActivePageDiagnostics:
         diagnostics.emit = lambda _event: None
         diagnostics.ocr = None
         diagnostics.active_voice = False
-        diagnostics.notebook = None
+        diagnostics.notebook = diagnostics.battle = None
         return diagnostics
 
     @staticmethod
@@ -309,8 +333,9 @@ class ActivePageDiagnostics:
         # The capture host clears the attachment before draining the OCR worker.
         if reason is None:
             self.retire_voice("session-end")
-            if self.notebook is not None:
-                self.notebook.retire("session-end")
+            for description in (self.notebook, self.battle):
+                if description is not None:
+                    description.retire("session-end")
         self.clear_page(reason, retired_ns)
 
     def clear_page(self, reason=None, retired_ns=None):
@@ -350,13 +375,14 @@ class ActivePageDiagnostics:
 
     def handle(self, payload):
         kind = payload.get("type")
-        if kind in ("notebook", "notebook-hook"):
-            if self.notebook is not None and payload.get("game") == sen3.GAME_ID:
-                if kind == "notebook":
-                    self.notebook.handle(payload)
+        if kind in ("notebook", "notebook-hook", "battle", "battle-hook"):
+            description = self.notebook if kind.startswith("notebook") else self.battle
+            if description is not None and payload.get("game") == sen3.GAME_ID:
+                if kind == description.surface:
+                    description.handle(payload)
                 elif payload.get("state") in ("ready", "unavailable"):
                     if payload["state"] == "unavailable":
-                        self.notebook.retire("observer-unavailable")
+                        description.retire("observer-unavailable")
                     self.emit({"type": kind, "session_id": self.session_id, "state": payload["state"]})
             return
         if kind in ("active-voice", "active-voice-hook"):

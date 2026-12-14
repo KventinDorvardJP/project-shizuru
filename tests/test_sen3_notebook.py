@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 from shizuru import overlay_backend
 from shizuru.sen3_active import ActivePageDiagnostics, positioning_source
 from shizuru.sen3_ocr import MS, OcrFallback
-from shizuru.sen3_ocr_hybrid import notebook_crop
+from shizuru.sen3_ocr_hybrid import description_crop
 from shizuru.sen3_positioning import CharacterCell
 from shizuru.sen3_specimens import ViewportHistory
 
@@ -169,9 +169,9 @@ class NotebookOcrTests(unittest.TestCase):
         self.active.handle(notebook())
         self.shift()
         job, = self.jobs
-        self.assertEqual(notebook_crop(job.row_bounds, 1280, 720), (512, 372, 70, 46))
+        self.assertEqual(description_crop(job.row_bounds, 1280, 720), (512, 372, 70, 46))
         clipped = self.active.notebook.row_bounds(TEXT, {"x": 1850, "y": 1012})
-        self.assertEqual(notebook_crop(clipped, 1280, 720), (1233, 674, 47, 46))
+        self.assertEqual(description_crop(clipped, 1280, 720), (1233, 674, 47, 46))
         scanner = self.ocr.scanner
         pixels = bytearray(1920 * 1080 * 4)
         start = (1920 * 558 + 768) * 4

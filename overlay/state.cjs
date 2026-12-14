@@ -69,7 +69,8 @@ class OverlayState {
     this.view = null;
     this.page = null;
     this.notebook = null;
-    this.lastNotebookId = 0;
+    this.battle = null;
+    this.lastDescriptionId = { notebook: 0, battle: 0 };
     this.official = null;
     this.activeVoice = null;
     this.subtitleArea = null;
@@ -80,8 +81,8 @@ class OverlayState {
   end() {
     this.session = this.view = this.page = this.notice = this.official = this.subtitleArea = null;
     this.activeVoice = null;
-    this.notebook = null;
-    this.lastNotebookId = 0;
+    this.notebook = this.battle = null;
+    this.lastDescriptionId = { notebook: 0, battle: 0 };
     this.positionRevision = 0;
     this.revision++;
   }
@@ -102,28 +103,38 @@ class OverlayState {
       this.nativeFailure(event, now);
       return;
     }
-    if (event.type === 'notebook') {
+    if (event.type === 'translation-battle') {
+      if (this.options.subtitlePosition && event.output === 'official-en' && event.provider === 'cs3-battle' &&
+          this.battle && event.occurrence_id === this.battle.occurrence_id) this.battle.official = event;
+      return;
+    }
+    if (event.type === 'notebook' || event.type === 'battle') {
+      const surface = event.type;
+      const current = this[surface];
       const id = event.occurrence_id;
-      if (!this.options.lookup || !Number.isSafeInteger(id) || id <= 0) return;
-      if (event.state === 'pending' && id > this.lastNotebookId) {
-        this.lastNotebookId = id;
+      if ((!this.options.lookup && !(surface === 'battle' && this.options.subtitlePosition)) ||
+          !Number.isSafeInteger(id) || id <= 0) return;
+      if (event.state === 'pending' && id > this.lastDescriptionId[surface]) {
+        this.lastDescriptionId[surface] = id;
         const stamp = event.captured_ns;
         const openedNs = typeof stamp === 'string' && /^\d{1,20}$/.test(stamp) ? BigInt(stamp) : null;
-        this.notebook = event.dismissal_bound === true && openedNs !== null &&
-          (!this.view || openedNs > BigInt(this.view.epoch_ns)) ? { ...event, openedNs, position_revision: 0 } : null;
-      } else if (this.notebook?.occurrence_id === id) {
+        this[surface] = event.dismissal_bound === true && openedNs !== null &&
+          (!this.view || openedNs > BigInt(this.view.epoch_ns))
+          ? { ...event, openedNs, position_revision: 0, official: null } : null;
+      } else if (current?.occurrence_id === id) {
         if (event.state === 'invalidated') {
-          this.notebook = null;
+          this[surface] = null;
           return;
         }
-        if (event.state !== 'sampled' || event.dismissal_bound !== true || typeof event.lookup_text !== 'string' ||
+        if (!this.options.lookup || event.state !== 'sampled' || event.dismissal_bound !== true ||
+            typeof event.lookup_text !== 'string' ||
             !validCells(event.cells) || !Number.isSafeInteger(event.position_revision) ||
-            event.position_revision <= this.notebook.position_revision ||
+            event.position_revision <= current.position_revision ||
             !['ocr', 'native-qualified'].includes(event.position_source) ||
-            (event.position_source === 'ocr' && this.notebook.position_source === 'native-qualified') ||
+            (event.position_source === 'ocr' && current.position_source === 'native-qualified') ||
             ((event.position_source === 'ocr' || event.viewport_epoch !== undefined) &&
               (!this.view || this.view.epoch !== event.viewport_epoch))) return;
-        this.notebook = { ...event, openedNs: this.notebook.openedNs };
+        this[surface] = { ...event, openedNs: current.openedNs, official: current.official };
       }
       return;
     }
@@ -209,6 +220,7 @@ class OverlayState {
         (!this.view || view.epoch >= this.view.epoch)) {
       this.view = view;
       if (this.notebook && this.notebook.openedNs <= BigInt(view.epoch_ns)) this.notebook = null;
+      if (this.battle && this.battle.openedNs <= BigInt(view.epoch_ns)) this.battle = null;
     }
   }
 
@@ -220,18 +232,23 @@ class OverlayState {
     return null;
   }
 
-  // The displayed notebook owns lookup even while OCR is pending. Dialogue
+  // A displayed description owns lookup even while OCR is pending. Dialogue
   // keeps its own positioning, translation and retirement state underneath.
+  get description() {
+    return this.notebook ?? this.battle;
+  }
+
   get reading() {
-    return this.notebook ?? this.page;
+    return this.description ?? this.page;
   }
 
   get readingId() {
-    return this.notebook ? `notebook:${this.notebook.occurrence_id}` : this.page?.page_id;
+    const description = this.description;
+    return description ? `${description.type}:${description.occurrence_id}` : this.page?.page_id;
   }
 
   get readingRevision() {
-    return this.notebook?.position_revision ?? this.positionRevision;
+    return this.description?.position_revision ?? this.positionRevision;
   }
 
   presentation(page = this.reading) {
@@ -261,7 +278,7 @@ class OverlayState {
 
   testTarget() {
     const { page, options } = this;
-    if (this.notebook || !options.testTarget || page?.position_source !== 'native-qualified') return null;
+    if (this.description || !options.testTarget || page?.position_source !== 'native-qualified') return null;
     const { presentation, voice_entry: voice } = page;
     const voiceLabel = voice ? 'Voiced' : 'Unvoiced';
     let form, start;
@@ -313,11 +330,10 @@ class OverlayState {
     } };
   }
 
-  voiceSubtitle() {
-    const voice = this.activeVoice;
-    const result = voice?.official;
+  fixedSubtitle(occurrence) {
+    const result = occurrence?.official;
     if (result?.state !== 'available' || typeof result.text !== 'string' || !result.text.trim() ||
-        this.pagePresentation(voice)) return null;
+        this.pagePresentation(occurrence)) return null;
     return { text: result.text, position: 'top' };
   }
 
@@ -338,18 +354,19 @@ class OverlayState {
     const cells = eligible && (options.boundaries || options.indices)
       ? page.cells.map(cell => projectCell(cell, view)) : [];
     if (suppression) selection = null;
-    const notice = !this.notebook && !suppression && this.notice?.epoch === view.epoch && now < this.notice.expires
+    const notice = !this.description && !suppression && this.notice?.epoch === view.epoch && now < this.notice.expires
       ? this.notice : null;
-    // Preserve an eligible ordinary subtitle. Recheck the transient occurrence
-    // each time the shared English layer becomes available.
+    // Preserve existing subtitle priority. Only a still-current line can
+    // use the shared layer after another source retires.
     const ordinary = this.subtitle();
-    const subtitle = ordinary ?? this.voiceSubtitle();
+    const voice = this.fixedSubtitle(this.activeVoice);
+    const subtitle = ordinary ?? voice ?? this.fixedSubtitle(this.battle);
     const target = lookupBlocked ? null : this.testTarget();
     const targetBanner = target && !lookupHeld && !selection ? `${target} · Page ${page.page_id}` : null;
     if (!options.status && !cells.length && !selection && !notice && !subtitle) return null;
     const overlayIdentity = [this.revision, view.epoch, selection?.id, notice?.expires];
     const subtitleKey = subtitle && JSON.stringify([this.revision, view.epoch,
-      ordinary ? this.page.page_id : `active-voice:${this.activeVoice.id}`,
+      ordinary ? this.page.page_id : voice ? `active-voice:${this.activeVoice.id}` : `battle:${this.battle.occurrence_id}`,
       subtitle.position, subtitle.text, options.status]);
     if (!options.gameplay) overlayIdentity.push(this.readingId, this.readingRevision, outcome, binding, detail,
       page?.visits, suppression);
@@ -373,7 +390,8 @@ class OverlayState {
       notice,
       subtitle,
       status: options.status ? [
-        `Session ${session.session_id}   ${this.notebook ? `Notebook ${page.occurrence_id}` : `Page ${page?.page_id ?? '—'}`}`,
+        `Session ${session.session_id}   ${this.description
+          ? `${this.notebook ? 'Notebook' : 'Battle'} ${page.occurrence_id}` : `Page ${page?.page_id ?? '—'}`}`,
         `Backend ${outcome}${page?.position_source === 'ocr' ? ' (OCR)' : ''}   Cells ${page?.cells?.length ?? 0}   Visits ${page?.visits ?? '—'}   Dismissal ${binding}`,
         `Overlay ${suppression ?? (eligible ? 'eligible' : 'waiting for bound cells')}   ${viewport}   ${view.Width}×${view.Height}   DPI ${view.Dpi}`,
         'Native visibility unverified',

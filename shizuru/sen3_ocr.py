@@ -380,13 +380,14 @@ class _OcrSurface:
 
 
 class OcrFallback(_OcrSurface):
-    """Serialize both surfaces on the same capture worker and optional OCR models."""
+    """Serialize all surfaces on the same capture worker and optional OCR models."""
 
     def __init__(self, active, pid, viewport, lookup, controls, *, worker=scan, hybrid=False,
                  dictionary_ocr=True, subtitle_placement=False):
         super().__init__(active, pid, viewport, lookup, controls, hybrid, dictionary_ocr, subtitle_placement)
-        if active.notebook is not None:
-            active.notebook.ocr = _OcrSurface(active.notebook, pid, viewport, lookup, 0, hybrid,
+        for description in (active.notebook, active.battle):
+            if description is not None:
+                description.ocr = _OcrSurface(description, pid, viewport, lookup, 0, hybrid,
                                               dictionary_ocr, subtitle_placement=False)
         self.subtitle_worker = (lambda job: scan(job, current=lambda: self.stage_current(job))) if worker is scan else worker
         self.closing = False
@@ -400,9 +401,9 @@ class OcrFallback(_OcrSurface):
         self.running = None
 
     def current_surface(self):
-        notebook = self.active.notebook
-        if notebook is not None and notebook.page_id is not None and notebook.ocr.current_view():
-            return notebook.ocr
+        for description in (self.active.notebook, self.active.battle):
+            if description is not None and description.page_id is not None and description.ocr.current_view():
+                return description.ocr
         return self
 
     def stage_current(self, job):

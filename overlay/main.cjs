@@ -176,12 +176,14 @@ function updateSubtitle(next) {
 
 function readingIdentity() {
   const session_id = state.session.session_id;
-  return state.notebook ? { session_id, surface: 'notebook', occurrence_id: state.notebook.occurrence_id }
+  const description = state.description;
+  return description ? { session_id, surface: description.type, occurrence_id: description.occurrence_id }
     : { session_id, page_id: state.page.page_id };
 }
 
 function readingLabel() {
-  return state.notebook ? `notebook ${state.notebook.occurrence_id}` : `page ${state.page?.page_id ?? '—'}`;
+  const description = state.description;
+  return description ? `${description.type} ${description.occurrence_id}` : `page ${state.page?.page_id ?? '—'}`;
 }
 
 function update() {
@@ -190,7 +192,7 @@ function update() {
   const suppressionLog = suppression && `Overlay suppressed (${occurrence}): ${suppression}.`;
   if (suppressionLog !== lastSuppression && suppressionLog) {
     overlayMessage(suppressionLog);
-    if (!state.notebook) log?.suppression(state.session.session_id, state.page.page_id, suppression);
+    if (!state.description) log?.suppression(state.session.session_id, state.page.page_id, suppression);
   }
   lastSuppression = suppressionLog;
   const candidate = state.lookupPage();
@@ -219,10 +221,10 @@ function update() {
 
 function suppressFrame(layer, reason) {
   const session = state.session.session_id;
-  const notebook = layer === overlayLayer && state.notebook;
-  const label = notebook ? readingLabel() : `page ${state.page?.page_id ?? '—'}`;
+  const description = layer === overlayLayer && state.description;
+  const label = description ? readingLabel() : `page ${state.page?.page_id ?? '—'}`;
   overlayMessage(`Overlay suppressed (session ${session} ${label}): ${reason}.`);
-  if (!notebook) log?.suppression(session, state.page?.page_id, reason);
+  if (!description) log?.suppression(session, state.page?.page_id, reason);
   layer.waiting = false;
   clearTimeout(layer.timeout);
   layer.surface.webContents.stopPainting();
@@ -396,11 +398,11 @@ async function start() {
         log?.record('test-target-popup', { session_id: state.session.session_id, page_id: state.page.page_id,
           form, source: state.page.position_source, request: popup.id, visible: popup.visible });
       }
-      if (state.notebook) {
-        log?.record('notebook-popup', { ...readingIdentity(), request: popup.id, visible: popup.visible });
+      if (state.description) {
+        log?.record(`${state.description.type}-popup`, { ...readingIdentity(), request: popup.id, visible: popup.visible });
       }
       if (popup.visible) {
-        const label = state.notebook ? readingLabel() : popup.query;
+        const label = state.description ? readingLabel() : popup.query;
         overlayMessage(`Yomitan result ${popup.id}: ${label} at ${JSON.stringify(popup.bounds)}.`, true);
         if (pendingShift && pendingShift.page === state.readingId) {
           log?.record('lookup-first-popup', { ...readingIdentity(),
@@ -467,8 +469,8 @@ async function start() {
       const steps = lookup.input(snapshot);
       if (lookup.request !== previous) {
         const selection = lookup.selection();
-        if (logMode === 'full' && selection && (state.notebook || (snapshot.pointerActive && lookup.pointerSelected))) {
-          log?.record(state.notebook ? 'notebook-selection' : 'mouse-lookup-selection', { ...readingIdentity(),
+        if (logMode === 'full' && selection && (state.description || (snapshot.pointerActive && lookup.pointerSelected))) {
+          log?.record(state.description ? `${state.description.type}-selection` : 'mouse-lookup-selection', { ...readingIdentity(),
             viewport_epoch: snapshot.epoch, position_revision: state.readingRevision,
             input: lookup.pointerSelected ? 'mouse' : 'keyboard',
             source: state.reading.position_source, captured_index: selection.box.index, request: selection.id });
@@ -555,13 +557,14 @@ async function start() {
       } else enableMouseIfReady();
       return;
     }
-    if (['notebook', 'notebook-hook', 'notebook-ocr', 'notebook-native'].includes(event.type)) {
+    if (['notebook', 'notebook-hook', 'notebook-ocr', 'notebook-native',
+      'battle', 'battle-hook', 'battle-ocr', 'battle-native'].includes(event.type)) {
       if (stopping || event.session_id !== state.session?.session_id) return;
-      const { type, cells, text, lookup_text, lookup_indices, ...detail } = event;
+      const { type, cells, text, identity, lookup_text, lookup_indices, ...detail } = event;
       if (cells) detail.cell_count = cells.length;
       log?.record(type, detail);
       console.error(JSON.stringify({ type, ...detail }));
-      if (type === 'notebook') {
+      if (type === 'notebook' || type === 'battle') {
         state.backend(event);
         update();
       }
@@ -569,14 +572,15 @@ async function start() {
     }
     if (event.type === 'active-voice-hook' || event.type === 'active-voice' ||
         event.type === 'translation-active-voice' || event.type === 'translation-provider' ||
-        event.type === 'translation-page') {
+        event.type === 'translation-page' || event.type === 'translation-battle') {
       if (stopping || event.session_id !== state.session?.session_id) return;
       const { type, text, ...metadata } = event;
       log?.record(type, metadata);
       if (type === 'active-voice-hook') {
         if (event.state !== 'ready') overlayMessage('Active Voice display observer unavailable.');
       } else if (type === 'translation-provider') {
-        const label = event.provider === 'cs3-active-voice' ? 'Active Voice English' : 'Local official English';
+        const label = event.provider === 'cs3-active-voice' ? 'Active Voice English'
+          : event.provider === 'cs3-battle' ? 'Battle panel English' : 'Local official English';
         overlayMessage(event.state === 'ready' ? `${label} is ready.`
           : `${label} unavailable (${event.reason}).`, event.state === 'ready');
       } else {

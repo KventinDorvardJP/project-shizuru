@@ -95,7 +95,7 @@ def valid_crop(box, width, height):
             min(box[:2]) >= 0 and min(box[2:]) > 0 and box[0] + box[2] <= width and box[1] + box[3] <= height)
 
 
-def notebook_crop(row_bounds, width, height):
+def description_crop(row_bounds, width, height):
     # Round the union outward in client pixels. Per-scalar row checks still
     # apply to the localized boxes, including on shorter authored lines.
     rows = row_bounds.values()
@@ -231,7 +231,7 @@ class HybridScanner:
         # stage consumes its entire remaining budget.
         reserve = .8
         if job.row_bounds:
-            box = notebook_crop(job.row_bounds, width, height)
+            box = description_crop(job.row_bounds, width, height)
         else:
             started = perf_counter()
             # The subtitle retry may be the first use of the optional detector in the attachment.

@@ -589,6 +589,191 @@ function installTextboxDismissal(image, invalidate) {
     };
 }
 
+// Battle descriptions share a plain LF/NUL renderer with the Battle Notebook.
+// Each surface owns its selection, lifetime, guards and short-lived listeners.
+function createDescriptionObserver(image, captureTime, {
+    type, binding, pointers, lookup, parserDistance, height, pitch, shadow,
+}) {
+    if (!captureTime()) throw new Error(type + " clock unavailable");
+    let current = null;
+    let serial = 0;
+    let sample = null;
+    let sites;
+    try {
+        if (lookup) sites = nativeFlushSites(image, nativeRunSites(image));
+    } catch (_) {
+        // The selected source and lifetime can still support bound OCR.
+    }
+
+    function emit(occurrenceId, state, fields) {
+        send({ type, game: "sen3", occurrenceId, state, ...fields });
+    }
+
+    function stopSample() {
+        const frame = sample;
+        sample = null;
+        if (!frame) return;
+        clearTimeout(frame.timer);
+        for (const listener of frame.listeners) listener.detach();
+    }
+
+    function retire(reason) {
+        const previous = current;
+        current = null;
+        stopSample();
+        if (previous) emit(previous.id, "invalidated", { reason });
+    }
+
+    function unchanged(next) {
+        if (!next || !current || current.origin.x !== next.origin.x || current.origin.y !== next.origin.y ||
+            current.name !== next.name || current.variant !== next.variant ||
+            !pointers.every(field => current[field].equals(next[field]))) return false;
+        const bytes = new Uint8Array(next.cursor.readByteArray(current.bytes.length));
+        return current.bytes.every((byte, index) => bytes[index] === byte);
+    }
+
+    function wrapper(frame, { rsp, rbp, r9 }) {
+        if (frame.wrapper || frame.runs.length >= current.lines.length ||
+            !rsp.readPointer().equals(sites.wrapperCaller) || !rbp.equals(rsp.add(0x108)) ||
+            !r9.equals(frame.base.add(0x190))) return stopSample();
+        frame.wrapper = rsp;
+    }
+
+    function drawRun(frame, c) {
+        const { base, offset, runs } = frame;
+        const { origin, lines, cursor, bytes } = current;
+        if (!frame.wrapper) return stopSample();
+        const y = origin.y + pitch * runs.length;
+        const isShadow = shadow && !frame.shadow;
+        if (isShadow) {
+            if (!shadow(c, sites, origin.x, y)) return stopSample();
+        } else if (!hasNativeRunCallers(c, sites) || c.rbp.add(0x188).readFloat() !== 1 ||
+            c.rbp.add(0x198).readFloat() !== 1) return stopSample();
+        if (!base.readPointer().equals(cursor) ||
+            base.sub(0x80).readS32() !== 3 || base.sub(0x78).readU8() !== 1 ||
+            base.sub(0x24).readFloat() !== origin.x || base.sub(0x64).readFloat() !== origin.y) return stopSample();
+        const flush = nativeFlush(c, base, current, sites);
+        const end = offset + flush.bytes.length;
+        const terminal = runs.length === lines.length - 1;
+        const text = lines[runs.length];
+        if (!frame.wrapper.equals(flush.wrapperStack) || flush.end !== end || flush.terminal !== terminal ||
+            bytes[end] !== (terminal ? 0 : 10) || !flush.bytes.every((v, i) => bytes[offset + i] === v) ||
+            c.rdi.readUtf8String(flush.bytes.length) !== text) return stopSample();
+        if (isShadow) {
+            frame.shadow = true;
+            return;
+        }
+        const run = readNativeRun(c, text, true, 0, true);
+        if (run.x !== origin.x || run.y !== y || run.height !== height) return stopSample();
+        frame.shadow = false;
+        runs.push(run);
+        frame.offset = end + 1;
+        frame.wrapper = null;
+    }
+
+    function startSample(rsp, threadId) {
+        if (!sites || new Set(current.lines).size !== current.lines.length) return;
+        // Limit the shared renderer listeners to this one synchronous call.
+        // A lost return can also be cleaned up by the pass exit or watchdog.
+        const frame = { base: rsp.sub(parserDistance), offset: 0, runs: [], listeners: [] };
+        sample = frame;
+        function watch(address, callback) {
+            frame.listeners.push(Interceptor.attach(address, function () {
+                if (sample !== frame || this.threadId !== threadId) return;
+                try {
+                    callback(frame, this.context);
+                } catch (_) {
+                    stopSample();
+                }
+            }));
+        }
+        try {
+            frame.timer = setTimeout(() => { if (sample === frame) stopSample(); }, 400);
+            watch(sites.wrapper, wrapper);
+            watch(sites.draw, drawRun);
+            Interceptor.flush();
+        } catch (_) {
+            stopSample();
+        }
+    }
+
+    function draw(c, threadId) {
+        const next = binding(c, c.rcx, c.r9, threadId);
+        if (!next) return retire("binding-lost");
+        if (unchanged(next)) {
+            current.drawn = true;
+            return;
+        }
+        retire("replaced");
+        const { cursor, origin } = next;
+        let length = 0;
+        while (length < BUFFER_LIMIT && cursor.add(length).readU8() !== 0) length++;
+        if (!length || length === BUFFER_LIMIT) return;
+        const bytes = new Uint8Array(cursor.readByteArray(length + 1));
+        const text = cursor.readUtf8String(length);
+        const lines = text.split("\n");
+        if (/[#\\\x00-\x09\x0b-\x1f\x7f-\x9f]/.test(text) || lines.some(line => !line.trim())) return;
+        const capturedNs = captureTime();
+        if (!capturedNs) return;
+        current = { ...next, bytes, lines, id: ++serial, drawn: true, first: { rsp: c.rsp, threadId } };
+        emit(current.id, "pending", { capturedNs, text, origin, ...(next.identity ? { identity: next.identity } : {}) });
+        startSample(c.rsp, threadId);
+    }
+
+    function afterDraw(c, threadId) {
+        const first = current?.first;
+        if (!first || first.threadId !== threadId) return;
+        current.first = null;
+        const frame = sample;
+        stopSample();
+        if (!first.rsp.equals(c.rsp) || !unchanged(binding(c, current.app, current.cursor, threadId))) {
+            return retire("binding-lost");
+        }
+        if (frame && !frame.wrapper && frame.runs.length === current.lines.length &&
+            frame.offset === current.bytes.length) {
+            emit(current.id, "sampled", { runs: frame.runs });
+        }
+    }
+
+    function finishPass() {
+        if (!current) return;
+        stopSample();
+        if (!current.drawn) return retire("not-drawn");
+        current.first = null;
+        current.drawn = false;
+    }
+
+    function observe(callback) {
+        return function () {
+            try {
+                callback(this.context, this.threadId);
+            } catch (_) {
+                retire("binding-lost");
+            }
+        };
+    }
+
+    function install(hooks) {
+        const listeners = [];
+        try {
+            for (const [rva, signature, callback] of hooks) {
+                const address = image.base.add(rva);
+                const expected = signature.split(" ").map(v => parseInt(v, 16));
+                const actual = new Uint8Array(address.readByteArray(expected.length));
+                if (!expected.every((v, i) => actual[i] === v)) throw new Error(type + " site mismatch");
+                listeners.push(Interceptor.attach(address, typeof callback === "function" ? observe(callback) : {
+                    onEnter: observe(callback.onEnter), onLeave: observe(callback.onLeave),
+                }));
+            }
+            Interceptor.flush();
+        } catch (error) {
+            for (const listener of listeners) listener.detach();
+            throw error;
+        }
+    }
+    return { draw, afterDraw, finishPass, install, retire, selected: () => current };
+}
+
 function installHooks() {
     const image = Process.mainModule;
     if (Process.arch !== "x64" || image.name.toLowerCase() !== "ed8_3_pc_jp.exe") {
@@ -752,9 +937,19 @@ function installHooks() {
             notebook = "unavailable";
         }
     }
+    let battle;
+    if (typeof installBattle === "function") {
+        try {
+            installBattle(image, positioning.captureTime);
+            battle = "ready";
+        } catch (_) {
+            battle = "unavailable";
+        }
+    }
     send({ type: "ready" });
     if (activeVoice) send({ type: "active-voice-hook", game: "sen3", state: activeVoice });
     if (notebook) send({ type: "notebook-hook", game: "sen3", state: notebook });
+    if (battle) send({ type: "battle-hook", game: "sen3", state: battle });
     if (typeof SHIZURU_MOUSE_EVENT !== "undefined") {
         try {
             installMouseRecenter(image, SHIZURU_MOUSE_EVENT);

@@ -4,7 +4,7 @@ const test = require("node:test");
 const vm = require("node:vm");
 
 const script = name => fs.readFileSync(require.resolve("../shizuru/" + name + ".js"), "utf8");
-const observer = script("sen3_sample") + "\n" + script("sen3_notebook") + "\ninstallNotebook";
+const observer = ["sen3", "sen3_sample", "sen3_notebook"].map(script).join("\n") + "\ninstallNotebook";
 const guards = new Map([
     [0x455689, "e8f2c1eaff"], [0x45568e, "0f1045b0488d4590"], [0x2e31d5, "498b6b38498b7340"],
     [0x475ae3, "488991b8020000"], [0x447dc6, "c783ea07000000000300"],
@@ -82,7 +82,7 @@ function fixture({ mismatch, fail, flushFailure, native = true, clock = () => "1
 
     let flushes = 0;
     const install = vm.runInNewContext(observer, {
-        BUFFER_LIMIT: 4096, Process: { arch: "x64", findRangeByAddress: () =>
+        module: { exports: {} }, Process: { arch: "x64", findRangeByAddress: () =>
             ({ base: ptr(0x80000), size: 0x80000, protection: "rw-" }) },
         Instruction: { parse: () => ({ mnemonic: native ? "movss" : "nop" }) },
         Interceptor: {

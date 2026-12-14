@@ -53,9 +53,129 @@ function notebook(state, id, fields) {
     state: 'pending', captured_ns: '101', ...fields });
 }
 
+function battle(state, id, fields) {
+  state.backend({ type: 'battle', session_id: 'a', occurrence_id: id, dismissal_bound: true,
+    state: 'pending', captured_ns: '101', ...fields });
+}
+
+function battleEnglish(state, id, fields) {
+  state.backend({ type: 'translation-battle', session_id: 'a', occurrence_id: id, output: 'official-en',
+    provider: 'cs3-battle', state: 'available', text: 'Panel\nEnglish', ...fields });
+}
+
 const description = { state: 'sampled', position_revision: 1, position_source: 'native-qualified',
   lookup_text: '𠮷野\n町', cells: [0, 1, 3].map((char_index, i) =>
     ({ ...cell, char_index, left: 768 + i * 26, right: 794 + i * 26 })) };
+
+test('battle English uses fixed Top without requiring lookup, native geometry or Auto evidence', () => {
+  for (const subtitlePosition of ['auto', 'bottom', 'top']) {
+    const state = started({ subtitlePosition, status: false });
+    battle(state, 1);
+    for (const invalid of [{ provider: 'cs3-local' }, { output: 'other' }, { state: 'unavailable' },
+      { text: ' ' }, { session_id: 'other' }, { occurrence_id: 2 }]) {
+      battleEnglish(state, 1, invalid);
+      assert.equal(state.scene(), null);
+    }
+    battleEnglish(state, 1);
+    const visible = state.scene();
+    assert.deepEqual(visible.subtitle, { text: 'Panel\nEnglish', position: 'top' });
+    assert.equal(visible.overlayKey, null);
+    assert.equal(state.official, null);
+    assert.equal(state.subtitleArea, null);
+    battle(state, 1, description);
+    assert.deepEqual(state.scene(), visible);
+  }
+  const lookupOnly = started({ lookup: true });
+  battle(lookupOnly, 1);
+  battleEnglish(lookupOnly, 1);
+  battle(lookupOnly, 1, description);
+  assert.equal(lookupOnly.scene().subtitle, null);
+  assert.equal(lookupOnly.lookupPage().text, description.lookup_text);
+  assert.match(lookupOnly.scene().status[0], /Battle 1/);
+});
+
+test('battle selection, native takeover and exit keep English independent of lookup gate changes', () => {
+  const state = started({ lookup: true, subtitlePosition: 'auto' });
+  const lookup = new LookupState();
+  const sync = () => lookup.setPage(state.lookupPage());
+  battle(state, 1);
+  battleEnglish(state, 1);
+  const key = state.scene().subtitleKey;
+  const ocr = { ...description, position_source: 'ocr', viewport_epoch: 3, cells: description.cells.slice(0, 1) };
+  battle(state, 1, ocr);
+  sync();
+  const gate = lookup.gate;
+  const first = lookup.page.cells[0];
+  lookup.input({ lookupInput: gate, shift: true, keys: [], pointerActive: true, pointer: [first.x, first.y] });
+  assert.equal(state.scene(lookup.selection()).subtitleKey, key);
+  const request = lookup.selection().id;
+  battle(state, 1, { ...description, position_revision: 2 });
+  sync();
+  assert.equal(lookup.setPopup(request, true), false);
+  lookup.input({ lookupInput: gate, shift: true, keys: [] });
+  assert.equal(lookup.selection(), null);
+  lookup.input({ lookupInput: lookup.gate, shift: true, keys: ['right', 'right'] });
+  assert.equal(lookup.selection().box.index, 3);
+  battle(state, 1, { ...ocr, position_revision: 3 });
+  assert.equal(sync(), false);
+  assert.equal(state.scene(lookup.selection()).subtitleKey, key);
+  battle(state, 2);
+  sync();
+  battleEnglish(state, 1);
+  battle(state, 1, description);
+  assert.equal(state.scene().subtitle, null);
+  assert.equal(lookup.selection(), null);
+  battleEnglish(state, 2);
+  assert.notEqual(state.scene().subtitleKey, key);
+  battle(state, 2, { state: 'invalidated' });
+  battle(state, 2);
+  battleEnglish(state, 2);
+  assert.equal(state.scene().subtitle, null);
+});
+
+test('battle, notebook, dialogue and Active Voice can share numbers without sharing lifetimes', () => {
+  const state = started({ lookup: true, subtitlePosition: 'bottom' });
+  event(state, 1, { state: 'pending', captured_ns: '101' });
+  event(state, 1, { ...description, dismissal_bound: true });
+  const ordinary = state.lookupPage();
+  official(state, 1);
+  voice(state, 1);
+  voiceEnglish(state, 1);
+  battle(state, 1);
+  battle(state, 1, description);
+  battleEnglish(state, 1);
+  const panel = state.lookupPage();
+  assert.notEqual(panel.key, ordinary.key);
+  assert.equal(state.scene().subtitle.text, 'Official opening');
+  notebook(state, 1);
+  notebook(state, 1, description);
+  assert.notEqual(state.lookupPage().key, panel.key);
+  notebook(state, 1, { state: 'invalidated' });
+  assert.deepEqual(state.lookupPage(), panel);
+  event(state, 1, { state: 'invalidated' });
+  assert.equal(state.scene().subtitle.text, 'Current line');
+  voice(state, 1, { state: 'invalidated' });
+  assert.equal(state.scene().subtitle.text, 'Panel\nEnglish');
+  state.viewport({ ...layout, epoch: 4, epoch_ns: '103', State: 'background' });
+  assert.equal(state.battle, null);
+  state.viewport({ ...layout, epoch: 5, epoch_ns: '104' });
+  battle(state, 2, { captured_ns: '104' });
+  battleEnglish(state, 2);
+  battle(state, 2, description);
+  assert.equal(state.lookupPage(), null);
+  assert.equal(state.scene().subtitle, null);
+  battle(state, 3, { captured_ns: '105' });
+  battleEnglish(state, 3);
+  assert.ok(state.scene().subtitle);
+  state.backend({ type: 'session-end', session_id: 'a' });
+  state.backend({ type: 'session-start', session_id: 'b', pid: layout.pid });
+  state.viewport({ ...layout, revision: state.revision });
+  battle(state, 1, { session_id: 'b' });
+  battleEnglish(state, 1);
+  assert.equal(state.scene().subtitle, null);
+  battleEnglish(state, 1, { session_id: 'b' });
+  assert.ok(state.scene().subtitle);
+});
 
 test('a bound notebook owns only lookup and leaves current dialogue, placement and Active Voice independent', () => {
   const state = started({ lookup: true, subtitlePosition: 'auto', testTarget: 'p-prefix' });

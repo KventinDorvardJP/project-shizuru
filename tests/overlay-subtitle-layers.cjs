@@ -325,13 +325,50 @@ if (!process.versions.electron) {
     assert.equal(records.slice(exited).some(record => record.kind === 9), false);
     assert.deepEqual(subtitleCommands(notebookStart), [], 'notebook input leaves Active Voice visible');
     assert.equal(viewportWrites, writesBefore, 'notebook lookup never requests subtitle placement');
+    const clearedVoice = records.length;
+    voice(4, 'invalidated');
+    await waitFor(7, clearedVoice);
+    const battleStart = records.length;
+    const battle = fields => backend.send({ type: 'battle', session_id, occurrence_id: page_id,
+      dismissal_bound: true, ...fields });
+    const battleResult = () => backend.send({ type: 'translation-battle', session_id, occurrence_id: page_id,
+      output: 'official-en', provider: 'cs3-battle', state: 'available', text: '#3SBattle fixture#252c' });
+    battle({ state: 'pending', captured_ns: '303' });
+    battleResult();
+    const panel = await waitFor(8, battleStart);
+    assert.ok(panel.pixels.top);
+    assert.equal(panel.pixels.bottom, 0);
+    battle({ state: 'sampled', position_source: 'native-qualified', position_revision: 1, lookup_text: '実験',
+      cells: [740, 780].map((left, char_index) => ({ char_index, ...bounds(left, 120) })) });
+    const battleGate = await waitFor(3, battleStart, record => record.id > notebookGate.id);
+    input(battleGate.id, true, [], [800, 140]);
+    await waitFor(9, battleStart, record => record.id === battleGate.id && record.pixels.second);
+    assert.equal(await lookupContents.executeJavaScript('lookupTarget.textContent'), '験');
+    const battleId = await lookupContents.executeJavaScript('fixtureResult(request, "仮の見出し"); request');
+    await waitFor(9, battleStart, record => record.id === battleGate.id && record.pixels.popup);
+    const back = records.length;
+    input(battleGate.id, true, ['left']);
+    await waitFor(9, back, record => record.pixels.first && !record.pixels.popup);
+    assert.equal(await lookupContents.executeJavaScript('lookupTarget.textContent'), '実験');
+    assert.deepEqual(subtitleCommands(battleStart), [panel], 'battle English remains continuous during lookup');
+    const closedPanel = records.length;
+    battle({ state: 'invalidated' });
+    await Promise.all([waitFor(0, closedPanel), waitFor(7, closedPanel)]);
+    battleResult();
+    await delay(100);
+    assert.deepEqual(subtitleCommands(closedPanel).map(record => record.kind), [7]);
+    assert.equal(viewportWrites, writesBefore, 'battle English does not request Auto placement');
     const raw = readFileSync(logPath, 'utf8');
-    assert.doesNotMatch(raw, /検証|仮の見出し|lookup_text/);
+    assert.doesNotMatch(raw, /検証|実験|仮の見出し|Battle fixture|lookup_text/);
     const logs = raw.trim().split('\n').map(line => JSON.parse(line));
     assert.deepEqual(logs.filter(e => e.type === 'notebook-selection').map(e => [e.input, e.captured_index]),
       [['keyboard', 0], ['mouse', 1]]);
     assert.ok(logs.some(e => e.type === 'notebook-popup' && e.occurrence_id === page_id &&
       e.request === notebookId && e.visible));
+    assert.deepEqual(logs.filter(e => e.type === 'battle-selection').map(e => [e.input, e.captured_index]),
+      [['mouse', 1], ['keyboard', 0]]);
+    assert.ok(logs.some(e => e.type === 'battle-popup' && e.occurrence_id === page_id &&
+      e.request === battleId && e.visible));
     const voiceLogs = logs.filter(event => event.type === 'translation-active-voice');
     assert.ok(voiceLogs.length && voiceLogs.every(event => !('text' in event) && event.source.record_index === 12));
     const ready = logs.find(event => event.type === 'test-target-ready' && event.page_id === 1);
