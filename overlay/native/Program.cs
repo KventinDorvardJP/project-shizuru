@@ -379,16 +379,21 @@ internal sealed class Tracker : IDisposable
             }
         }
         if (!held && shift) lookupHold++;
-        var now = Environment.TickCount64;
         var keys = new List<string>();
-        for (var i = 0; i < repeatAt.Length; i++)
+        // Rewrite+ already moves the physical cursor in response to arrows.
+        // Only CS3 needs a separate keyboard navigation and scrolling path.
+        if (!Rewrite)
         {
-            if (!KeyDown(0x25 + i)) repeatAt[i] = 0;
-            else if (!held || !shift || syncInput) repeatAt[i] = long.MaxValue;
-            else if (repeatAt[i] <= now)
+            var now = Environment.TickCount64;
+            for (var i = 0; i < repeatAt.Length; i++)
             {
-                if (i % 2 == 0 || rewrite is null || rewrite.PopupRequest != 0) keys.Add(ArrowNames[i]);
-                repeatAt[i] = i % 2 == 0 ? long.MaxValue : now + (repeatAt[i] == 0 ? 350 : 75);
+                if (!KeyDown(0x25 + i)) repeatAt[i] = 0;
+                else if (!held || !shift || syncInput) repeatAt[i] = long.MaxValue;
+                else if (repeatAt[i] <= now)
+                {
+                    keys.Add(ArrowNames[i]);
+                    repeatAt[i] = i % 2 == 0 ? long.MaxValue : now + (repeatAt[i] == 0 ? 350 : 75);
+                }
             }
         }
         if (!held && lookupShowing) ConcealOverlay();

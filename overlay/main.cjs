@@ -558,7 +558,7 @@ async function start() {
           const type = rewrite ? 'rewrite-selection' : state.description ? `${state.description.type}-selection` : 'mouse-lookup-selection';
           log?.record(type, { ...readingIdentity(),
             viewport_epoch: snapshot.epoch, position_revision: block?.position_revision ?? state.readingRevision,
-            input: lookup.pointerSelected ? 'mouse' : 'keyboard',
+            input: rewrite ? 'cursor' : lookup.pointerSelected ? 'mouse' : 'keyboard',
             source: (block ?? state.reading).position_source, captured_index: selection.box.index, request: selection.id });
         }
         const form = selection && state.testTarget();
@@ -576,7 +576,7 @@ async function start() {
         void scrollPopup(id, steps).then(result => {
           if (!stopping && lookup.request === id && result && log && !mapExpired()) {
             if (rewrite && logMode === 'full') log.record('rewrite-scroll', { ...readingIdentity(), request: id,
-              input: snapshot.wheel ? 'wheel' : 'keyboard', steps, ...result });
+              input: 'wheel', steps, ...result });
             overlayMessage(`Lookup scroll ${id}: ${result.before} to ${result.after}, max ${result.max}.`);
           }
         }).catch(error => { if (!stopping && lookup.request === id) overlayMessage(`Lookup scroll: ${error.message}`); });

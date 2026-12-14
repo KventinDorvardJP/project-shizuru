@@ -23,6 +23,32 @@ if (process.versions.electron) {
       [second, [lookupBefore.textContent, lookupTarget.textContent]];
     `);
     assert.deepEqual(projected, [['𠮷', '文次'], ['𠮷文', '次']]);
+    // A synthetic popup frame exercises the renderer without a real dictionary or profile.
+    const rewrite = await contents.executeJavaScript(`
+      (() => {
+        const frame = document.createElement('iframe');
+        frame.className = 'yomitan-popup';
+        document.body.append(frame);
+        const reply = id => {
+          window.dispatchEvent(new MessageEvent('message', {
+            source: frame.contentWindow, origin: 'chrome-extension://fixture',
+            data: { type: 'shizuru-yomitan-content', id, ready: true, query: '海' },
+          }));
+          return frame.hasAttribute('data-shizuru-popup-ready');
+        };
+        const text = '「青空と海」';
+        const box = { index: 3, x: 270, y: 602, width: 30, height: 30 };
+        setLookupSelection({ id: 11, text, box }, true);
+        const wrap = [lookupBefore.textContent, lookupTarget.textContent];
+        setLookupSelection({ id: 12, text, box: { ...box, index: 4, x: 300 } }, true);
+        const visible = [reply(11), reply(12)];
+        setLookupSelection(null);
+        visible.push(reply(12));
+        frame.remove();
+        return { wrap, visible, cleared: lookupTarget.textContent };
+      })()
+    `);
+    assert.deepEqual(rewrite, { wrap: ['「青空', 'と海」'], visible: [false, true, false], cleared: '' });
     assert.equal(await contents.executeJavaScript(String.raw`
       subtitleText('#E[5]#M_A#B_0Official rewrite#18W.\n#4S Second #99Z, #keep, #4Slight and #M_90test.<em>')
     `), 'Official rewrite.\n Second #99Z, #keep, #4Slight and #M_90test.<em>');

@@ -90,7 +90,7 @@ internal sealed class RewriteInput(Func<Point?> wheelOrigin)
         if (hook == IntPtr.Zero)
         {
             unavailable = true;
-            Console.Error.WriteLine($"Popup wheel unavailable ({new Win32Exception().Message}). Use Up/Down to scroll.");
+            Console.Error.WriteLine($"Popup wheel unavailable ({new Win32Exception().Message}).");
         }
     }
 

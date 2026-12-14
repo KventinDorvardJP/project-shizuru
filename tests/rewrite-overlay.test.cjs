@@ -57,7 +57,8 @@ test('the Rewrite+ launcher selects normal pointer lookup and excludes CS3-only 
   assert.equal(parseOptions(['--full-client', '--yomitan', '--indices']).game, undefined);
 });
 
-test('use physical cells once, with native body indices across an indented wrap and no lookup before reveal', () => {
+test('the game cursor targets native body indices across an indented wrap only after reveal', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const state = open();
   assert.equal(state.lookupPage(), null);
   assert.deepEqual(state.scene().cells, []);
@@ -69,20 +70,46 @@ test('use physical cells once, with native body indices across an indented wrap 
   input({ pointer: [300, 560] });
   assert.equal(lookup.selection().box.index, 2);
   assert.equal(lookup.pointerSelected, true);
-  input({ keys: ['right'] });
+  input({ pointer: [270, 602] });
+  t.mock.timers.tick(50);
   const { box, text: source } = lookup.selection();
-  assert.equal(lookup.pointerSelected, false);
+  assert.equal(lookup.pointerSelected, true);
   assert.deepEqual(box, cells[3]);
   assert.equal(source, text);
   assert.equal(Array.from(source).slice(box.index).join(''), 'と海」');
-  input({ keys: ['left'] });
+  input({ pointer: [301, 562] });
+  t.mock.timers.tick(50);
   assert.equal(lookup.selection().box.index, 2);
   input({ shift: false, lookupHold: 1 });
   assert.equal(lookup.selection(), null);
   input({ lookupHold: 1, pointer: [240, 602] }); // Wrap indentation has no cell.
   assert.equal(lookup.selection(), null);
-  input({ lookupHold: 1, keys: ['right'] });
+  input({ lookupHold: 1, pointer: [240, 562] });
   assert.equal(lookup.selection().box.index, 0);
+});
+
+test('arrow events never select, step, interrupt a hover or scroll independently of the cursor', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const state = open();
+  state.backend(sampled, 2000, 1000);
+  const control = controls(state);
+  const { lookup, input } = control;
+  input({ keys: ['right'] });
+  assert.equal(lookup.selection(), null);
+  input({ pointer: [275, 570], keys: ['left'] });
+  const selection = lookup.selection();
+  assert.equal(selection.box.index, 1);
+  control.rect = [275, 300, 400, 250];
+  lookup.setPopup(selection.id, true);
+  for (const key of ['left', 'right', 'up', 'down']) {
+    assert.equal(input({ keys: [key] }), 0);
+    assert.deepEqual(lookup.selection(), selection);
+  }
+  input({ pointer: [305, 570], keys: ['right'] });
+  input({ keys: ['right'] });
+  t.mock.timers.tick(50);
+  assert.equal(lookup.selection().box.index, 2);
+  assert.equal(lookup.request, selection.id + 1);
 });
 
 test('an unchanged renewal preserves the visible popup, request, scene, selection and input gate', () => {
@@ -177,9 +204,9 @@ test('retirement, focus and replacement reject delayed maps, old inputs, and pop
     state.backend({ ...pending, ...id, at: 2140 }, 2140, 1140);
     state.backend({ ...sampled, ...id, at: 2150 }, 2150, 1150);
     sync();
-    input({ lookupInput: gate, keys: ['right'] });
+    input({ lookupInput: gate, pointer: [250, 570] });
     assert.equal(lookup.selection(), null);
-    input({ keys: ['right'] });
+    input({ pointer: [250, 570] });
     assert.equal(lookup.selection().box.index, 0);
     assert.equal(lookup.setPopup(request, true), false);
   }
@@ -193,7 +220,7 @@ test('popup wins over cells and hover timers, with scrolling bound to the visibl
   const { input, lookup, sync } = control;
   input({ pointer: [272, 603] });
   const selection = lookup.selection();
-  assert.equal(input({ keys: ['down'] }), 0);
+  assert.equal(input({ wheel: -120 }), 0);
   input({ pointer: [272, 570] }); // The result appears over this point during hover.
   control.rect = popupRect({ x: 263.5, y: 336.5, width: 400.5, height: 250.5 }, view);
   assert.deepEqual(control.rect, [264, 337, 400, 250]);
@@ -204,13 +231,10 @@ test('popup wins over cells and hover timers, with scrolling bound to the visibl
     t.mock.timers.tick(16);
   }
   t.mock.timers.tick(100);
-  assert.equal(input({ keys: ['up'] }), -1);
-  assert.equal(input({ keys: ['down'] }), 1);
-  assert.equal(input({ keys: ['down'] }), 1);
+  assert.equal(input({ wheel: 120 }), -1);
   assert.equal(input({ wheel: -120 }), 1);
   assert.equal(input({ wheel: 60 }), -0.5);
   assert.equal(input({ wheel: -120, request: 0 }), 0);
-  assert.equal(input({ keys: ['down'], request: 0 }), 0);
   assert.deepEqual(lookup.selection(), selection);
   input({ pointer: [252, 570] });
   t.mock.timers.tick(50);

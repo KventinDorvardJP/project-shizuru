@@ -55,7 +55,7 @@ internal static class Fixture
         Renew(2);
         Win32.Shift = true;
         var sample = Poll();
-        Check(sample.GetProperty("pointerActive").GetBoolean() &&
+        Check(sample.GetProperty("keys").GetArrayLength() == 0 && sample.GetProperty("pointerActive").GetBoolean() &&
             sample.GetProperty("pointer").GetRawText() == "[10,20]", "client pointer");
         Win32.Arrow = 0x28;
         Check(Poll().ValueKind == JsonValueKind.Undefined, "stationary cursor or scrolling before popup");
@@ -70,10 +70,16 @@ internal static class Fixture
             !Win32.Wheel(10, 20, 0x0201), "wheel scope, alpha or click pass-through");
         Renew(2);
         var wheel = Poll();
-        Check(wheel.GetProperty("wheel").GetInt32() == -120 && wheel.GetProperty("request").GetInt32() == 3,
+        Check(wheel.GetProperty("keys").GetArrayLength() == 0 &&
+            wheel.GetProperty("wheel").GetInt32() == -120 && wheel.GetProperty("request").GetInt32() == 3,
             "hook queue or renewal");
+        Win32.Arrow = 0x27;
+        Win32.Cursor = new(-89, 70); // Rewrite+ moves the game cursor on arrow input.
+        var moved = Poll();
+        Check(moved.GetProperty("keys").GetArrayLength() == 0 &&
+            moved.GetProperty("pointer").GetRawText() == "[11,20]", "game cursor motion only");
         Win32.Arrow = 0x28;
-        Check(Poll().GetProperty("keys")[0].GetString() == "down", "popup keyboard scrolling");
+        Check(Poll().ValueKind == JsonValueKind.Undefined, "direct Rewrite+ arrow scrolling");
         Win32.Arrow = 0;
         Win32.Foreground = 0;
         Check(!Win32.Wheel(10, 20), "background wheel");
@@ -125,6 +131,16 @@ internal static class Fixture
         Open(6, 5);
         tracker.Dispose();
         Check(Win32.Mouse is null && !Timer.Running(10) && !Timer.Running(25), "active hook teardown");
+        Check(Win32.ArrowPolls == 0, "Rewrite+ must never poll arrow keys");
+
+        using var cs3 = new Tracker(window, subtitles, null, false);
+        cs3.SetTarget(42, 1);
+        cs3.SetLookupGate(1, 1);
+        Poll();
+        Win32.Arrow = 0x27;
+        Check(Poll().GetProperty("keys")[0].GetString() == "right", "CS3 reading order");
+        Win32.Arrow = 0x28;
+        Check(Poll().GetProperty("keys")[0].GetString() == "down", "CS3 keyboard scrolling");
         Console.SetOut(output);
         Console.WriteLine("Rewrite presenter checks passed.");
     }
@@ -163,7 +179,8 @@ internal static class Win32
 {
     public static nint Foreground = 1;
     public static bool Shift;
-    public static int Arrow;
+    public static int Arrow, ArrowPolls;
+    public static Point Cursor = new(-90, 70);
     public static MouseCallback? Mouse;
     public delegate nint MouseCallback(int code, nuint message, nint data);
     public static nint HookMouse(MouseCallback callback) { Mouse = callback; return 1; }
@@ -187,8 +204,12 @@ internal static class Win32
     public static bool IsWindow(nint hwnd) => hwnd != 0;
     public static bool IsWindowVisible(nint hwnd) => true;
     public static bool IsIconic(nint hwnd) => false;
-    public static short GetAsyncKeyState(int key) => (short)((key == 16 && Shift) || key == Arrow ? -1 : 0);
-    public static bool GetCursorPos(out Point point) { point = new(-90, 70); return true; }
+    public static short GetAsyncKeyState(int key)
+    {
+        if (key is >= 0x25 and <= 0x28) ArrowPolls++;
+        return (short)((key == 16 && Shift) || key == Arrow ? -1 : 0);
+    }
+    public static bool GetCursorPos(out Point point) { point = Cursor; return true; }
     public static nint GetWindow(nint hwnd, uint kind) => 0;
     public static int GetWindowLong(nint hwnd, int index) => 0x00C00000;
     public static void GetWindowThreadProcessId(nint hwnd, out uint pid) => pid = 42;

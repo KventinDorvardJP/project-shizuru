@@ -140,17 +140,17 @@ class RewriteLookup extends LookupState {
   }
 
   // As in Rewrite Reader, retain the word across the gap to the popup and
-  // let motion settle before switching cells. Arrow presses take precedence.
+  // let motion settle before switching cells.
   route(input, getRect, submit) {
     if (!this.page || input.lookupInput !== this.gate || !Number.isSafeInteger(input.lookupHold) ||
-        input.lookupHold < 0 || !Array.isArray(input.keys)) return;
-    clearTimeout(this.hover);
-    const { pointer, keys, shift, wheel } = input;
+        input.lookupHold < 0) return;
+    const { pointer, shift, wheel } = input;
+    if (shift && !pointer && wheel === undefined) return;
     const scrollable = shift && this.popup && getRect() && input.request === this.request;
     if (wheel !== undefined && (!scrollable || !Number.isInteger(wheel))) return;
-    const arrows = scrollable ? keys : keys.filter(key => key === 'left' || key === 'right');
-    const event = { ...input, pointerActive: true, pointer: null, keys: arrows };
-    if (shift && pointer && !keys.length && wheel === undefined) {
+    clearTimeout(this.hover);
+    const event = { ...input, pointer: null };
+    if (shift && pointer && wheel === undefined) {
       const [x, y] = pointer;
       const overPopup = () => {
         const rect = getRect();
@@ -169,9 +169,11 @@ class RewriteLookup extends LookupState {
   }
 
   input(event) {
-    const steps = super.input(event);
+    // Siglus moves the cursor with the arrows. Only its resulting position
+    // should target text, including when an older presenter also sends keys.
+    super.input({ ...event, pointerActive: true, keys: [] });
     return this.popup && event.lookupInput === this.gate && event.request === this.request && event.wheel
-      ? -event.wheel / 120 : steps;
+      ? -event.wheel / 120 : 0;
   }
 }
 

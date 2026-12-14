@@ -9,7 +9,7 @@ function launch() {
   if (values.help) {
     console.log('npm --prefix overlay start -- --full-client [--indices] [--no-status] [--no-boundaries] [--log | --log=failed]');
     console.log('For Rewrite+ use --game rewrite --full-client --yomitan with --indices or --gameplay.');
-    console.log('Hold Shift and hover or use Left/Right. Scroll with Up/Down or the wheel over the popup.');
+    console.log('In Rewrite+, hold Shift and hover with the game cursor. Scroll with the wheel over the popup.');
     console.log('--full-client confirms the game fills its physical client without letterboxing.');
     console.log('--gameplay shows enabled subtitles, active lookup and brief native positioning failure notices.');
     console.log('--test-target p-prefix or --test-target prefix-composition highlights native pages ready for lookup.');
