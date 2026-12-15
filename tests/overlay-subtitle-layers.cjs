@@ -84,8 +84,9 @@ if (!process.versions.electron) {
       const { width, height } = frame;
       assert.equal(bytes.length, width * height * 4);
       const pixel = (x, y) => bytes.readUInt32LE(4 * (y * width + x));
-      frame.pixels = rewrite ? { top: pixel(640, subtitleOnly ? 46 : 78), status: pixel(10, 10),
-        cell: pixel(240, 560) } : { top: pixel(960, 66), bottom: pixel(960, 960),
+      frame.pixels = rewrite ? { top: pixel(width / 2, subtitleOnly ? 46 : 78), status: pixel(10, 10),
+        cell: pixel(240, 560), scaledCell: pixel(300, 700), seam: pixel(338, 719) } :
+        { top: pixel(960, 66), bottom: pixel(960, 960),
         first: pixel(739, 139), second: pixel(779, 139), lower: pixel(739, 219), later: pixel(779, 219),
         popup: pixel(540, 370), banner: pixel(820, 480) };
     }
@@ -177,6 +178,7 @@ if (!process.versions.electron) {
       color: getComputedStyle(officialSubtitle, '::before').color,
       notice: getComputedStyle(officialSubtitle, '::after').content,
       top: officialSubtitle.getBoundingClientRect().top, height: officialSubtitle.offsetHeight,
+      center: officialSubtitle.getBoundingClientRect().left + officialSubtitle.getBoundingClientRect().width / 2,
       lineCount: Math.round(officialSubtitle.firstChild.clientHeight /
         parseFloat(getComputedStyle(officialSubtitle.firstChild).lineHeight)),
       compact: officialSubtitle.firstChild.hasAttribute('data-compact'),
@@ -263,6 +265,49 @@ if (!process.versions.electron) {
       const lost = records.length;
       tracker.send({ ...view, State: 'background', epoch: ++epoch, epoch_ns: '200' });
       await waitFor(7, lost);
+      if (!subtitleOnly) {
+        // Reuse both real offscreen surfaces across a simulated DPI transition.
+        // Python has already projected the adjacent edges to 300, 338 and 375.
+        const scaled = records.length;
+        tracker.send({ ...view, epoch: ++epoch, epoch_ns: '300', X: -1710, Y: 81, Width: 1600, Height: 900,
+          rewriteClient: { width: 1280, height: 720, awareness: 0, monitorDpi: 120 } });
+        page_id++;
+        active('pending');
+        active('sampled', { position_revision: 1, position_source: 'native', dismissal_bound: true,
+          lookup_text: '日本', cells: [{ index: 0, x: 300, y: 700, width: 38, height: 38 },
+            { index: 1, x: 338, y: 700, width: 37, height: 38 }] });
+        result({ text: 'Scaled candidate' });
+        const english = await waitFor(12, scaled);
+        assert.deepEqual([english.width, english.height, english.page_id], [1600, 900, page_id]);
+        assert.ok(english.pixels.top && !english.pixels.scaledCell);
+        const candidate = await panel();
+        assert.ok(Math.abs(candidate.center - 800) < 1 && candidate.top >= 72);
+        assert.equal(candidate.cue, '"?"');
+        assert.equal(candidate.color, 'rgb(255, 205, 114)');
+        const borders = await waitFor(10, scaled, frame => frame.hold === -1);
+        assert.ok(borders.pixels.scaledCell && borders.pixels.seam && !borders.pixels.cell);
+        input(english.id, true, [], [338, 719]);
+        const highlighted = await waitFor(10, scaled, frame => frame.request > 0);
+        assert.equal(highlighted.pixels.seam, 0xfffff0a1);
+        const anchor = await lookupContents.executeJavaScript(`({
+          suffix: lookupTarget.textContent, x: lookupTarget.getBoundingClientRect().left,
+          y: lookupLine.getBoundingClientRect().top, width: lookupTarget.getBoundingClientRect().width
+        })`);
+        assert.equal(anchor.suffix, '本');
+        assert.ok(Math.abs(anchor.x - 338) < 1 && anchor.y === 700 && Math.abs(anchor.width - 37) < 1);
+
+        const back = records.length;
+        tracker.send({ ...view, epoch: ++epoch, epoch_ns: '400' });
+        await Promise.all([waitFor(0, back), waitFor(7, back)]);
+        result({ viewport_epoch: epoch - 1, text: 'Stale page' });
+        page_id++;
+        start();
+        result({ text: 'New page' });
+        const restored = await waitFor(12, back);
+        assert.deepEqual([restored.width, restored.height, restored.page_id], [1280, 720, page_id]);
+        assert.ok(Math.abs((await panel()).center - 640) < 1);
+        assert.equal(await lookupContents.executeJavaScript('lookupTarget.textContent'), '');
+      }
       const log = readFileSync(logPath, 'utf8');
       assert.doesNotMatch(log, /Literal|Very long line|Stale page/);
       assert.match(log, /"lookup_ms":13/);

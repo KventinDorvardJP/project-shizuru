@@ -61,6 +61,30 @@ class RewriteState extends OverlayState {
     }
   }
 
+  viewportStatus() {
+    const status = super.viewportStatus();
+    if (!this.view || !this.options.fullClient ||
+        !['windowed', 'fullscreen-window'].includes(this.view.State)) return status;
+
+    const { State, Width, Height, Dpi, rewriteClient: logical } = this.view;
+    const measured = logical && [logical.width, logical.height, logical.awareness, logical.monitorDpi]
+      .every(Number.isSafeInteger);
+    if (status === 'full-client windowed' || status === 'full-client fullscreen-window') {
+      if (logical === undefined || (measured && logical.width === Width && logical.height === Height)) return status;
+      return 'logical and physical client sizes must match for 1:1';
+    }
+    if (State !== 'windowed' || Width !== 1600 || Height !== 900) return status;
+    if (logical === undefined) return 'missing Rewrite+ DPI measurements, rebuild the native presenter';
+    if (!measured || logical.width !== 1280 || logical.height !== 720) {
+      return '1600×900 physical client requires a measured 1280×720 logical client';
+    }
+    if (![0, 1].includes(logical.awareness) || Dpi !== 96 || logical.monitorDpi !== 120 ||
+        Width * Dpi !== logical.width * logical.monitorDpi || Height * Dpi !== logical.height * logical.monitorDpi) {
+      return '1600×900 physical client requires DPI virtualization (window 96, monitor 120)';
+    }
+    return 'full-client windowed';
+  }
+
   presentation() {
     // The host binds a fresh start to a viewport epoch before sending pending.
     return this.pagePresentation(null);

@@ -44,7 +44,7 @@ internal static class Program
                     case 1:
                         window.Invoke(() => tracker.SetTarget(checked((uint)argument), width));
                         break;
-                    case 2 or 4 or 8 or 9 or 10 or 12 when Tracker.IsSupportedSize(width, height) &&
+                    case 2 or 4 or 8 or 9 or 10 or 12 when tracker.IsSupportedSize(width, height) &&
                         (command == 2 || (command is 10 or 12) == tracker.Rewrite):
                         int? hold = command is 9 or 10 ? reader.ReadInt32() : null;
                         RewriteFrame? frame = command == 10 ? new(reader.ReadInt32(),
@@ -111,6 +111,7 @@ internal sealed class Tracker : IDisposable
     private uint pid;
     private int revision;
     private IntPtr target;
+    private IntPtr dpiProbe;
     private Snapshot? last;
     private int epoch;
     private string epochNs = "0";
@@ -224,6 +225,7 @@ internal sealed class Tracker : IDisposable
                 observed_ns = ((Int128)Stopwatch.GetTimestamp() * 1_000_000_000 / Stopwatch.Frequency).ToString(),
                 snapshot.State, snapshot.X, snapshot.Y,
                 snapshot.Width, snapshot.Height, snapshot.Dpi,
+                rewriteClient = snapshot.Client,
                 hwnd = snapshot.Target.ToInt64().ToString(),
                 subtitleLayer = true, rewriteInput = Rewrite, rewriteSubtitles = Rewrite,
             }));
@@ -239,14 +241,18 @@ internal sealed class Tracker : IDisposable
         return owner == pid;
     }
 
-    public static bool IsSupportedSize(int width, int height) =>
-        (width, height) is (1280, 720) or (1920, 1080);
+    // Bound the bitmap read even for an obsolete epoch. Actual presentation
+    // additionally requires a fresh measurement of the foreground window.
+    public bool IsSupportedSize(int width, int height) =>
+        (width, height) is (1280, 720) or (1920, 1080) || (Rewrite && (width, height) == (1600, 900));
 
     private static bool HasCaption(IntPtr handle) =>
         (Win32.GetWindowLong(handle, -16) & 0x00C00000) == 0x00C00000;
 
-    private static Snapshot MeasureClient(IntPtr handle)
+    private Snapshot MeasureClient(IntPtr handle, bool allowProbeCreation = true)
     {
+        if (Rewrite && !Win32.AreDpiAwarenessContextsEqual(Win32.GetThreadDpiAwarenessContext(), new(-4)))
+            return new(handle, "rewrite-physical-dpi-unavailable", 0, 0, 0, 0, 0);
         var origin = new Point();
         if (!Win32.GetClientRect(handle, out var bounds) || !Win32.ClientToScreen(handle, ref origin))
             return new(handle, "geometry-unavailable", 0, 0, 0, 0, 0);
@@ -265,7 +271,62 @@ internal sealed class Tracker : IDisposable
                 : (width, height) is (1920, 1080) && desktop.Contains(monitorInfo.Monitor) ? "fullscreen-window"
                 : "unsupported-unframed-window";
         }
-        return new(handle, state, origin.X, origin.Y, width, height, dpi, monitor);
+        var physical = new Snapshot(handle, state, origin.X, origin.Y, width, height, dpi, monitor);
+        return Rewrite && state is "windowed" or "fullscreen-window"
+            ? MeasureRewriteClient(physical, allowProbeCreation) : physical;
+    }
+
+    private uint MonitorDpi(Snapshot view, bool allowCreation)
+    {
+        // The game's DPI can stay at 96. GetScaleFactorForMonitor also returned
+        // 100% in this presenter on a 120-DPI display. Query a PMv2 HWND on
+        // the same monitor instead. Cache only the window, never its DPI.
+        if (dpiProbe == IntPtr.Zero || Win32.MonitorFromWindow(dpiProbe, 0) != view.Monitor)
+        {
+            if (!allowCreation) return 0; // Never create or destroy windows in the wheel hook.
+            if (dpiProbe != IntPtr.Zero && !Win32.DestroyWindow(dpiProbe)) return 0;
+            dpiProbe = Win32.CreateDpiProbe(view.X + view.Width / 2, view.Y + view.Height / 2);
+            if (dpiProbe == IntPtr.Zero || Win32.MonitorFromWindow(dpiProbe, 0) != view.Monitor) return 0;
+        }
+        return Win32.AreDpiAwarenessContextsEqual(Win32.GetWindowDpiAwarenessContext(dpiProbe), new(-4))
+            ? Win32.GetDpiForWindow(dpiProbe) : 0;
+    }
+
+    private Snapshot MeasureRewriteClient(Snapshot physical, bool allowProbeCreation)
+    {
+        var unavailable = physical with { State = "rewrite-dpi-unavailable" };
+        uint monitorDpi = MonitorDpi(physical, allowProbeCreation);
+        if (monitorDpi == 0) return unavailable;
+        var context = Win32.GetWindowDpiAwarenessContext(physical.Target);
+        int awareness = Win32.GetAwarenessFromDpiAwarenessContext(context);
+        if (awareness is not (0 or 1 or 2)) return unavailable;
+
+        // Only this GetClientRect runs in the game's context. Never change
+        // either process's awareness, or pump messages before restoring PMv2.
+        var previous = Win32.SetThreadDpiAwarenessContext(context);
+        if (previous == IntPtr.Zero) return unavailable;
+        Win32.Rect logical;
+        bool restored;
+        try
+        {
+            if (!Win32.GetClientRect(physical.Target, out logical)) return unavailable;
+        }
+        finally
+        {
+            restored = Win32.SetThreadDpiAwarenessContext(previous) != IntPtr.Zero;
+        }
+        if (!restored || logical.Right <= 0 || logical.Bottom <= 0) return unavailable;
+        var view = physical with { Client = new(logical.Right, logical.Bottom, awareness, monitorDpi) };
+        var size = (logical.Right, logical.Bottom);
+        if (size is (1280, 720) or (1920, 1080) && size == (view.Width, view.Height)) return view;
+        if (size != (1280, 720) || view is not { State: "windowed", Width: 1600, Height: 900 })
+            return view with { State = "unsupported-rewrite-client" };
+        // A native 1600×900 layout or a per-monitor-aware window is not
+        // evidence of DPI virtualization. Verify both axes independently.
+        return awareness is 0 or 1 && view.Dpi == 96 &&
+            (long)logical.Right * monitorDpi == (long)view.Width * view.Dpi &&
+            (long)logical.Bottom * monitorDpi == (long)view.Height * view.Dpi
+            ? view : view with { State = "rewrite-dpi-mismatch" };
     }
 
     public void SetLookupGate(int gate, int gateEpoch)
@@ -296,7 +357,8 @@ internal sealed class Tracker : IDisposable
     // A renewal extends the current map without resetting key repeat, pointer or popup.
     public void RenewRewriteMap(int gate, int gateEpoch, bool enabled, long expires)
     {
-        if (gateEpoch != epoch || rewrite is null || gate < rewrite.LastGate) return;
+        if (gateEpoch != epoch || rewrite is null || gate < rewrite.LastGate ||
+            last is not { State: "windowed" or "fullscreen-window" }) return;
         if (!rewrite.Renew(gate, enabled, expires)) SetLookupGate(0, 0);
         else if (gate != lookupGate) SetLookupGate(gate, gateEpoch);
     }
@@ -313,7 +375,7 @@ internal sealed class Tracker : IDisposable
         // the corresponding WinEvent has arrived and the overlay has followed.
         if (!lookupShowing || !shift || lookupGate == 0 || last is not { } view ||
             target != Win32.GetForegroundWindow() || !KeyDown(0x10) ||
-            !Win32.IsWindowVisible(window.Handle) || MeasureClient(target) != view) return null;
+            !Win32.IsWindowVisible(window.Handle) || MeasureClient(target, allowProbeCreation: false) != view) return null;
         return new Point(view.X, view.Y);
     }
 
@@ -376,10 +438,27 @@ internal sealed class Tracker : IDisposable
         if (Rewrite && (lookupGate == 0 || !rewrite!.Enabled)) return;
         var held = target != IntPtr.Zero && target == Win32.GetForegroundWindow() && KeyDown(0x10);
         Point? pointer = null;
+        int wheel = 0;
         if (rewrite is not null)
         {
             if (held && last is { } view && Win32.GetCursorPos(out var screen))
+            {
                 pointer = rewrite.Sample(new Point(screen.X - view.X, screen.Y - view.Y));
+                wheel = rewrite.TakeWheel();
+                // Input can precede the location event or tracking timer. Only
+                // remeasure on a pending sample, including a queued wheel.
+                if (pointer.HasValue || wheel != 0 || syncInput)
+                {
+                    var current = Refresh();
+                    if (lookupGate == 0) return;
+                    if (current != view)
+                    {
+                        wheel = 0;
+                        rewrite.ResetPointer();
+                        pointer = rewrite.Sample(new Point(screen.X - current.X, screen.Y - current.Y));
+                    }
+                }
+            }
             else
             {
                 held = false;
@@ -419,7 +498,7 @@ internal sealed class Tracker : IDisposable
             Console.WriteLine(JsonSerializer.Serialize(new { lookupInput = lookupGate, epoch, lookupHold, shift = held, keys,
                 pointerActive = Rewrite ? held : mouse?.Active == true, request = rewrite?.PopupRequest,
                 pointer = pointer is Point point ? new[] { point.X, point.Y } : null }));
-        if (held && rewrite is not null && rewrite.TakeWheel() is int wheel && wheel != 0)
+        if (rewrite is not null && wheel != 0)
             Console.WriteLine(JsonSerializer.Serialize(new { lookupInput = lookupGate, epoch, lookupHold, shift = true,
                 keys = Array.Empty<string>(), pointerActive = true, pointer = (int[]?)null, request = rewrite.PopupRequest, wheel }));
         shift = held;
@@ -463,11 +542,8 @@ internal sealed class Tracker : IDisposable
             return;
         }
         subtitlePage = page;
-        if (RewriteSubtitleCurrent())
-        {
-            subtitles.Present(new Point(snapshot.X, snapshot.Y), new Point(width, height), pixels, RewriteSubtitleCurrent);
+        if (RewriteSubtitleCurrent() && Paint(subtitles, snapshot, pixels, gate))
             window.Raise();
-        }
         ExpireRewriteMap();
     }
 
@@ -486,7 +562,7 @@ internal sealed class Tracker : IDisposable
         }
         else if (identity != epoch) return;
         var layer = command == 8 ? subtitles : window;
-        layer.Present(new Point(snapshot.X, snapshot.Y), new Point(width, height), pixels);
+        if (!Paint(layer, snapshot, pixels, frame.HasValue ? identity : 0, lookup)) return;
         if (command == 8) window.Raise();
         else lookupShowing = lookup;
         if (rewrite is not null)
@@ -497,6 +573,28 @@ internal sealed class Tracker : IDisposable
         }
         try { mouse?.Raise(); }
         catch (Exception error) { MouseFailed(error); }
+    }
+
+    private bool Paint(LayeredOverlay layer, Snapshot view, byte[] pixels, int gate, bool lookup = false)
+    {
+        int expectedEpoch = epoch;
+        bool Current()
+        {
+            // The client can change while a full bitmap is copied or submitted.
+            Refresh();
+            return epoch == expectedEpoch && (gate == 0 || gate == lookupGate) &&
+                (!lookup || KeyDown(0x10)) && (layer != subtitles || RewriteSubtitleCurrent());
+        }
+
+        if (!layer.Present(new Point(view.X, view.Y), new Point(view.Width, view.Height), pixels, Rewrite ? Current : null))
+        {
+            if (layer == subtitles) ConcealSubtitles();
+            else ConcealOverlay();
+            return false;
+        }
+        if (Rewrite && last is { } current && current != view)
+            layer.MoveAlong(current.X, current.Y);
+        return true;
     }
 
     public void Dispose()
@@ -510,11 +608,15 @@ internal sealed class Tracker : IDisposable
         if (foregroundHook != IntPtr.Zero) Win32.UnhookWinEvent(foregroundHook);
         if (minimizeHook != IntPtr.Zero) Win32.UnhookWinEvent(minimizeHook);
         if (locationHook != IntPtr.Zero) Win32.UnhookWinEvent(locationHook);
+        if (dpiProbe != IntPtr.Zero) Win32.DestroyWindow(dpiProbe);
     }
 
+    private readonly record struct RewriteClient(int width, int height, int awareness, uint monitorDpi);
+
     private readonly record struct Snapshot(IntPtr Target, string State, int X, int Y, int Width, int Height,
-        uint Dpi, IntPtr Monitor = default)
+        uint Dpi, IntPtr Monitor = default, RewriteClient? Client = null)
     {
-        public (IntPtr, string, int, int, uint, IntPtr) Layout => (Target, State, Width, Height, Dpi, Monitor);
+        public (IntPtr, string, int, int, uint, IntPtr, RewriteClient?) Layout =>
+            (Target, State, Width, Height, Dpi, Monitor, Client);
     }
 }

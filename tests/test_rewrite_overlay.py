@@ -64,10 +64,10 @@ class OverlayTests(unittest.TestCase):
         if event.get("state") == "invalidated":
             self.retired.set()
 
-    def start(self, host, page=1):
-        self.clock.return_value = 1_020_000_000
-        host.handle(native("rewrite-start", page))
-        host.handle(native("dialogue", page, text="「字」"))
+    def start(self, host, page=1, at=1020):
+        self.clock.return_value = at * 1_000_000
+        host.handle(native("rewrite-start", page, at))
+        host.handle(native("dialogue", page, at, text="「字」"))
 
     def test_reveal_then_stable_renewal_and_explicit_retirement(self):
         with self.overlay.session(12, None, emit=self.emit) as host:
@@ -110,6 +110,18 @@ class OverlayTests(unittest.TestCase):
             host.handle(sample(at=1240))
             self.assertIsNone(host.page)
         self.assertEqual([e["state"] for e in self.events[1:-1]], ["pending", "sampled", "invalidated"])
+
+    def test_withheld_geometry_publishes_a_reason_for_the_debug_overlay_and_terminal(self):
+        with self.overlay.session(12, None, emit=self.emit) as host:
+            self.overlay.viewport(viewport(self.events[0]["session_id"]))
+            self.start(host)
+            host.handle(native("rewrite-clear", reason="existing-layout-text"))
+            host.handle(sample())
+            self.assertIsNone(host.page)
+            cleared = self.events[-1]
+            self.assertEqual(cleared["state"], "invalidated")
+            self.assertEqual(cleared["reason"], "existing text in layout, advance to a fresh page")
+            self.assertEqual(json.loads(cleared["terminal_diagnostic"])["reason"], cleared["reason"])
 
     def test_same_pid_reattaches_with_new_revision_and_rejects_stale_viewports(self):
         with self.overlay.session(12, None, emit=self.emit) as old:
@@ -320,6 +332,44 @@ class OverlayTests(unittest.TestCase):
         self.overlay.viewport(viewport(session, epoch=4))
         host.handle(qualified(3))
         self.assertIsNone(host.page)
+        self.assertTrue(self.translations.empty())
+
+    def test_scale_transition_retires_pending_english_and_publishes_only_a_fresh_physical_map(self):
+        entered, release = Event(), Event()
+
+        def reader(key):
+            if key["page"] == 1:
+                entered.set()
+                release.wait(3)
+            return available(key)
+
+        host, session = self.attach(self.subtitles(reader))
+        self.addCleanup(release.set)
+        permit = self.permit(session)
+        self.start(host)
+        host.handle(qualified())
+        self.assertTrue(entered.wait(2))
+        self.overlay.viewport(viewport(session, epoch=3, Width=1600, Height=900, X=-1700, Y=37, Dpi=96,
+                                       rewriteClient=dict(width=1280, height=720, awareness=1, monitorDpi=120)))
+        self.assertEqual(self.events[-1]["reason"], "viewport changed")
+        self.assertEqual(permit[:], bytes(4))
+        host.handle(qualified(at=1040))
+        self.assertIsNone(host.page)
+
+        self.start(host, 2, at=1040)
+        host.handle(qualified(2, at=1040))
+        mapped = self.events[-1]
+        self.assertEqual(mapped["state"], "sampled")
+        self.assertEqual(mapped["viewport_epoch"], 3)
+        self.assertEqual(mapped["lookup_text"], "「字」")
+        self.assertEqual(mapped["cells"], [dict(index=i, x=x, y=y, width=w, height=h)
+                                          for i, (x, y, w, h) in enumerate(((300, 700, 38, 38),
+                                                                          (338, 700, 37, 38),
+                                                                          (338, 753, 37, 37)))])
+        release.set()
+        result = self.translations.get(timeout=2)
+        self.assertEqual((result["page_id"], result["viewport_epoch"], result["text"]), (2, 3, "Literal #0T"))
+        self.assertEqual(int.from_bytes(permit[:], "little"), 2)
         self.assertTrue(self.translations.empty())
 
     def test_slow_lookup_loses_to_a_changed_storage_witness_before_delivery(self):

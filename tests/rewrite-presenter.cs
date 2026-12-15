@@ -185,10 +185,16 @@ internal static class Fixture
         Open(6, 5);
         tracker.Dispose();
         Check(Win32.Mouse is null && !Timer.Running(10) && !Timer.Running(25), "active hook teardown");
+        Check(Win32.ProbeMonitor == 0, "probe leaked on shutdown");
         Check(Win32.ArrowPolls == 0, "Rewrite+ must never poll arrow keys");
 
+        DisplayChanges(window, subtitles, events, session, permit);
+        Check(Win32.ProbeMonitor == 0, "replacement probe leaked");
         using var cs3 = new Tracker(window, subtitles, null, false);
+        Check(!cs3.IsSupportedSize(1600, 900), "Rewrite+ size leaked into CS3");
+        int measurements = Win32.MonitorReads;
         cs3.SetTarget(42, 1);
+        Check(Win32.MonitorReads == measurements, "CS3 entered Rewrite+ measurement path");
         cs3.SetLookupGate(1, 1);
         Poll();
         Win32.Arrow = 0x27;
@@ -197,6 +203,180 @@ internal static class Fixture
         Check(Poll().GetProperty("keys")[0].GetString() == "down", "CS3 keyboard scrolling");
         Console.SetOut(output);
         Console.WriteLine("Rewrite presenter checks passed.");
+    }
+
+    private static void DisplayChanges(LayeredOverlay window, LayeredOverlay subtitles, StringWriter events,
+        string session, MemoryMappedViewAccessor permit)
+    {
+        using var tracker = new Tracker(window, subtitles, null, true);
+        int epoch = 0;
+        JsonElement Observe(string state, Action? trigger = null, bool move = false)
+        {
+            events.GetStringBuilder().Clear();
+            if (trigger is null) Timer.Fire(25);
+            else trigger();
+            var view = JsonSerializer.Deserialize<JsonElement>(events.ToString());
+            if (!move) epoch++;
+            Check(view.GetProperty("State").GetString() == state && view.GetProperty("epoch").GetInt32() == epoch,
+                $"unexpected state or epoch: {view}");
+            Check(Win32.Context == -4, "PMv2 was not restored");
+            if (!move) Check(!window.Shown && !subtitles.Shown && Win32.Mouse is null && !Timer.Running(10),
+                "old layers or input survived transition");
+            return view;
+        }
+
+        Win32.Origin = new(61, 65);
+        Win32.MonitorBounds = new(0, 0, 1920, 1080);
+        Win32.Physical = new(1600, 900);
+        Win32.Awareness = 0;
+        Win32.Dpi = 96;
+        // Laptop regression: the game reports 96 and the old scale API returned
+        // 100%. The independent PMv2 HWND measures 120 on that same monitor.
+        Win32.ProbeDpi = 120;
+        int created = Win32.ProbesCreated;
+        var first = Observe("windowed", () => tracker.SetTarget(42, 1));
+        var client = first.GetProperty("rewriteClient");
+        Check(first.GetProperty("hwnd").GetString() == "1" && first.GetProperty("Width").GetInt32() == 1600 &&
+            first.GetProperty("Height").GetInt32() == 900 && first.GetProperty("Dpi").GetInt32() == 96 &&
+            first.GetProperty("X").GetInt32() == 61 && first.GetProperty("Y").GetInt32() == 65 &&
+            client.GetProperty("width").GetInt32() == 1280 && client.GetProperty("height").GetInt32() == 720 &&
+            client.GetProperty("awareness").GetInt32() == 0 && client.GetProperty("monitorDpi").GetInt32() == 120,
+            "physical and game coordinate evidence");
+        Check(!tracker.IsSupportedSize(1600, 901) && !tracker.IsSupportedSize(int.MaxValue, 900), "allocation bounds");
+
+        var pixels = new byte[1600 * 900 * 4];
+        pixels[(815 * 1600 + 1450) * 4 + 3] = 255;
+        void Send(int command, int identity)
+        {
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream);
+            foreach (int value in new[] { command, identity, 1600, 900 }) writer.Write(value);
+            if (command == 10)
+                foreach (int value in new[] { 0, 1, 1450, 815, 100, 75 }) writer.Write(value);
+            if (command == 12)
+            {
+                writer.Write(1u);
+                writer.Write(Convert.FromHexString(session));
+            }
+            writer.Write(pixels);
+            stream.Position = 0;
+            Program.ReadCommands(stream, window, tracker);
+            Check(tracker.ExitCode == 0, $"command {command} failed");
+        }
+        void Renew(int gate, int when) =>
+            tracker.RenewRewriteMap(gate, when, true, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 300);
+        Send(2, epoch);
+        Check(window.Shown && window.Origin == Win32.Origin && window.Size == Win32.Physical, "standalone bitmap");
+        Renew(1, epoch);
+        Win32.Cursor = new(1511, 880);
+        events.GetStringBuilder().Clear();
+        Timer.Fire(10);
+        Check(JsonSerializer.Deserialize<JsonElement>(events.ToString()).GetProperty("pointer").GetRawText() ==
+            "[1450,815]", "physical cursor was rescaled");
+        permit.Write(0, 1u);
+        Send(10, 1);
+        Send(12, 1);
+        Check(window.Shown && subtitles.Shown && subtitles.Origin == Win32.Origin &&
+            subtitles.Size == Win32.Physical && Win32.Mouse is not null, "physical popup and subtitle");
+        Win32.Origin = new(130, 100);
+        Check(!Win32.Wheel(1450, 815), "wheel during move");
+        Observe("windowed", move: true);
+        Check(window.Origin == Win32.Origin && subtitles.Origin == Win32.Origin &&
+            !Win32.Wheel(1449, 815) && !Win32.Wheel(1451, 815) && Win32.Wheel(1450, 815), "moved hit and misses");
+        Win32.Monitor = 2;
+        Check(!Win32.Wheel(1450, 815), "wheel after unobserved monitor change");
+        Check(Win32.ProbesCreated == created + 1 && Win32.ProbeMonitor == 1,
+            "probe recreated during same-monitor move or from mouse hook");
+        Observe("windowed", () => Timer.Fire(10)); // Discard pending pointer and wheel before the tracking timer.
+        Check(Win32.ProbesCreated == created + 2 && Win32.ProbeMonitor == 2, "probe did not follow changed display");
+        Renew(1, epoch);
+        Renew(2, epoch - 1);
+        Send(2, epoch - 1);
+        Send(10, 1);
+        Send(12, 1);
+        Check(!window.Shown && !subtitles.Shown && !Timer.Running(10), "stale gate, diagnostic or subtitle");
+        Renew(2, epoch);
+        Timer.Fire(10);
+        Send(10, 2);
+        Send(12, 2);
+        Check(window.Shown && subtitles.Shown, "fresh map on new monitor");
+
+        subtitles.BeforeShow = () => Win32.ProbeDpi = 96;
+        int count = subtitles.Presentations;
+        Observe("rewrite-dpi-mismatch", () => Send(12, 2));
+        Check(subtitles.Presentations == count, "DPI change during subtitle copy");
+        subtitles.BeforeShow = null;
+        Win32.ProbeDpi = 120;
+        Observe("windowed");
+        window.BeforeShow = () => Win32.Monitor++;
+        count = window.Presentations;
+        Observe("windowed", () => Send(2, epoch));
+        Check(window.Presentations == count, "monitor change during standalone bitmap copy");
+        Renew(3, epoch);
+        Timer.Fire(10);
+        Observe("windowed", () => Send(10, 3));
+        Check(window.Presentations == count, "monitor change during lookup copy");
+        window.BeforeShow = null;
+
+        Win32.Awareness = 1;
+        Observe("windowed");
+        Win32.Awareness = 2;
+        Observe("rewrite-dpi-mismatch");
+        Win32.Awareness = 0;
+        Win32.Logical = Win32.Physical;
+        Observe("unsupported-rewrite-client");
+        Renew(4, epoch);
+        Send(2, epoch);
+        Check(!Timer.Running(10) && !window.Shown, "native 1600×900 accepted input or pixels");
+        Win32.Logical = new(1280, 719);
+        Observe("unsupported-rewrite-client");
+        Win32.Logical = new(1280, 720);
+        Win32.FailLogical = true;
+        Observe("rewrite-dpi-unavailable");
+        Win32.FailLogical = false;
+        Observe("windowed");
+        Win32.FailSwitch = true;
+        Observe("rewrite-dpi-unavailable");
+        Win32.FailSwitch = false;
+        Observe("windowed");
+        Win32.ProbeDpi = 0;
+        Observe("rewrite-dpi-unavailable");
+        Win32.ProbeDpi = 120;
+        Observe("windowed");
+        Win32.ProbeContext = -1;
+        Observe("rewrite-dpi-unavailable");
+        Win32.ProbeContext = -4;
+        Observe("windowed");
+        Win32.Monitor++;
+        Win32.FailCreate = true;
+        Observe("rewrite-dpi-unavailable");
+        Win32.FailCreate = false;
+        Observe("windowed");
+        Win32.Monitor++;
+        Win32.WrongMonitor = true;
+        Observe("rewrite-dpi-unavailable");
+        Win32.WrongMonitor = false;
+        Observe("windowed");
+        Win32.Origin = new(-1, 65);
+        Observe("geometry-unavailable");
+        Win32.Origin = new(0, 0);
+        Win32.Caption = false;
+        Observe("unsupported-unframed-window");
+        Win32.Physical = Win32.Logical = new(1920, 1080);
+        Observe("fullscreen-window");
+        Win32.Caption = true;
+        Win32.Physical = Win32.Logical = new(1280, 720);
+        Observe("windowed");
+        Send(2, epoch);
+        Check(!window.Shown, "oversized frame on a 1:1 viewport");
+        tracker.Present(epoch, 1280, 720, new byte[1280 * 720 * 4], 2, null, null);
+        Check(window.Shown, "1:1 display at different nominal DPI");
+        Win32.ProbeDpi = 96;
+        Observe("windowed"); // Same physical, logical and window DPI, only the display scale changed.
+        Win32.Awareness = 1;
+        Observe("windowed");
+        Win32.Dpi = 120;
+        Observe("windowed");
     }
 }
 
@@ -233,17 +413,21 @@ internal sealed class LayeredOverlay : IDisposable
     public nint Handle => 2;
     public bool Shown;
     public int Presentations;
+    public Point Origin, Size;
     public Action? BeforeShow;
     public void Invoke(Action action) => action();
     public void Conceal() => Shown = false;
-    public void Present(Point origin, Point size, byte[] pixels, Func<bool>? current = null)
+    public bool Present(Point origin, Point size, byte[] pixels, Func<bool>? current = null)
     {
         BeforeShow?.Invoke();
-        if (current is not null && !current()) return;
+        if (current is not null && !current()) return false;
+        Origin = origin;
+        Size = size;
         Presentations++;
         Shown = true;
+        return true;
     }
-    public void MoveAlong(int x, int y) { }
+    public void MoveAlong(int x, int y) { if (Shown) Origin = new(x, y); }
     public void Raise() { }
     public void Dispose() { }
 }
@@ -264,7 +448,7 @@ internal static class Win32
         var data = Marshal.AllocHGlobal(32);
         try
         {
-            Marshal.Copy(new[] { x - 100, y + 50, -120 << 16, 0, 0, 0, 0, 0 }, 0, data, 8);
+            Marshal.Copy(new[] { x + Origin.X, y + Origin.Y, -120 << 16, 0, 0, 0, 0, 0 }, 0, data, 8);
             return Mouse?.Invoke(0, message, data) == 1;
         }
         finally { Marshal.FreeHGlobal(data); }
@@ -284,13 +468,63 @@ internal static class Win32
     }
     public static bool GetCursorPos(out Point point) { point = Cursor; return true; }
     public static nint GetWindow(nint hwnd, uint kind) => 0;
-    public static int GetWindowLong(nint hwnd, int index) => 0x00C00000;
+    public static int GetWindowLong(nint hwnd, int index) => Caption ? 0x00C00000 : 0;
     public static void GetWindowThreadProcessId(nint hwnd, out uint pid) => pid = 42;
-    public readonly record struct Rect(int Left, int Top, int Right, int Bottom) { public bool Contains(Rect other) => true; }
+    public readonly record struct Rect(int Left, int Top, int Right, int Bottom)
+    {
+        public bool Contains(Rect other) =>
+            other.Left >= Left && other.Top >= Top && other.Right <= Right && other.Bottom <= Bottom;
+    }
     public struct MonitorInfo { public int Size; public Rect Monitor; }
-    public static bool GetClientRect(nint hwnd, out Rect rect) { rect = new(0, 0, 1280, 720); return true; }
-    public static bool ClientToScreen(nint hwnd, ref Point origin) { origin = new(-100, 50); return true; }
-    public static uint GetDpiForWindow(nint hwnd) => 120;
-    public static nint MonitorFromRect(ref Rect rect, uint flags) => 1;
-    public static bool GetMonitorInfo(nint monitor, ref MonitorInfo info) { info.Monitor = default; return true; }
+    public static Point Origin = new(-100, 50), Physical = new(1280, 720), Logical = Physical;
+    public static Rect MonitorBounds = new(-1920, 0, 1920, 1080);
+    public static nint Monitor = 1, Context = -4;
+    public static uint Dpi = 120, ProbeDpi = 120;
+    public static int Awareness = 1, MonitorReads, ProbesCreated;
+    public static nint ProbeMonitor, ProbeContext = -4;
+    public static bool Caption = true, FailSwitch, FailLogical, FailCreate, WrongMonitor;
+    public static bool GetClientRect(nint hwnd, out Rect rect)
+    {
+        if (hwnd != 1) throw new Exception("wrong client");
+        Point size = Context == -4 ? Physical : Logical;
+        rect = new(0, 0, size.X, size.Y);
+        return Context == -4 || !FailLogical;
+    }
+    public static bool ClientToScreen(nint hwnd, ref Point origin) { origin = Origin; return Context == -4; }
+    public static uint GetDpiForWindow(nint hwnd)
+    {
+        if (hwnd == 1) return Dpi;
+        if (hwnd != 3 || ProbeMonitor != Monitor) throw new Exception("probe on wrong monitor");
+        MonitorReads++;
+        return ProbeDpi;
+    }
+    public static nint GetWindowDpiAwarenessContext(nint hwnd) => hwnd == 1 ? -1 - Awareness : ProbeContext;
+    public static int GetAwarenessFromDpiAwarenessContext(nint context) => -1 - (int)context;
+    public static nint GetThreadDpiAwarenessContext() => Context;
+    public static bool AreDpiAwarenessContextsEqual(nint a, nint b) => a == b;
+    public static nint SetThreadDpiAwarenessContext(nint context)
+    {
+        if (FailSwitch || context == 0) return 0;
+        nint previous = Context;
+        Context = context;
+        return previous;
+    }
+    public static nint MonitorFromRect(ref Rect rect, uint flags) => Monitor;
+    public static bool GetMonitorInfo(nint monitor, ref MonitorInfo info) { info.Monitor = MonitorBounds; return true; }
+    public static nint CreateDpiProbe(int x, int y)
+    {
+        if (Context != -4 || ProbeMonitor != 0 || !MonitorBounds.Contains(new Rect(x, y, x + 1, y + 1)))
+            throw new Exception("wrong probe context, duplicate probe or off-monitor probe");
+        if (FailCreate) return 0;
+        ProbesCreated++;
+        ProbeMonitor = WrongMonitor ? Monitor + 1 : Monitor;
+        return 3;
+    }
+    public static nint MonitorFromWindow(nint hwnd, uint flags) => hwnd == 3 && flags == 0 ? ProbeMonitor : 0;
+    public static bool DestroyWindow(nint hwnd)
+    {
+        if (hwnd != 3 || ProbeMonitor == 0) throw new Exception("destroyed wrong window");
+        ProbeMonitor = 0;
+        return true;
+    }
 }

@@ -9,7 +9,7 @@ const { join, resolve } = require('node:path');
 const { createInterface } = require('node:readline');
 const { DiagnosticLog, forwardStream } = require('./diagnostic-log.cjs');
 const { parseOptions } = require('./options.cjs');
-const { OverlayState, viewportStatus } = require('./state.cjs');
+const { OverlayState } = require('./state.cjs');
 const { configureSurface, createSurface } = require('./surface.cjs');
 const { LookupState } = require('./lookup-state.cjs');
 const { RewriteState, RewriteLookup, popupRect } = require('./rewrite.cjs');
@@ -618,7 +618,7 @@ async function start() {
       mouseReady = false;
       overlayMessage('Mouse lookup unavailable. Rebuild the native presenter. Keyboard lookup remains available.');
     }
-    const viewport = viewportStatus(state.view, state.options.fullClient);
+    const viewport = state.viewportStatus();
     if (viewport !== lastViewport) {
       overlayMessage(`Overlay viewport: ${viewport}.`);
       if (mouseId && viewport === 'full-client windowed') {

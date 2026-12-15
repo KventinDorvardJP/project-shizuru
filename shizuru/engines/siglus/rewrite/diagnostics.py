@@ -18,6 +18,16 @@ PRESENTER = Path(__file__).resolve().parents[4] / "overlay/native/bin/Release/ne
 MAX_AGE_MS = 300
 # Windows CPython 3.12 wall time can be coarser than the script's Date.now().
 CLOCK_TICK_MS = ceil(get_clock_info("time").resolution * 1000)
+NATIVE_CLEAR_REASONS = {
+    "existing-layout-text": "existing text in layout, advance to a fresh page",
+    "unsupported-game-viewport": "unsupported game viewport, use a full 1280x720 or 1920x1080 game client",
+}
+PRESENTER_REJECTIONS = {
+    "geometry-unavailable": "keep the game client fully on one display and refocus the game",
+    "unsupported-rewrite-client": "use a full 1280x720 or 1920x1080 game client",
+    "rewrite-dpi-unavailable": "could not measure game and display DPI, refocus the game on the intended display",
+    "rewrite-dpi-mismatch": "DPI does not explain the scaled client, use a supported 720p setup on one display",
+}
 
 
 def positioning_source(*, english=False):
@@ -50,12 +60,72 @@ def checked_cells(cells, count, width, height):
     return tuple(result)
 
 
+@dataclass(frozen=True)
+class Viewport:
+    native: tuple
+    physical: tuple
+
+    def project(self, cells):
+        _, width, height = self.native
+        physical_width, physical_height = self.physical
+        if (width, height) == self.physical:
+            return cells
+
+        def edge(value, physical, logical):
+            return (value * physical + logical - 1) // logical
+
+        # Project half-open edges so a shared boundary rounds the same way
+        # from either cell and a wrapped row keeps its original indentation.
+        result = []
+        for x, y, w, h in cells:
+            left = edge(x, physical_width, width)
+            top = edge(y, physical_height, height)
+            right = edge(x + w, physical_width, width)
+            bottom = edge(y + h, physical_height, height)
+            result.append((left, top, right - left, bottom - top))
+        return tuple(result)
+
+
+def checked_viewport(snapshot, hwnd, physical):
+    state = snapshot["State"]
+    if state not in ("windowed", "fullscreen-window") or hwnd <= 0:
+        detail = PRESENTER_REJECTIONS.get(state)
+        if detail:
+            state = f"{state}, {detail}"
+        return None, state if hwnd > 0 else f"{state}, no HWND"
+
+    measurement = snapshot.get("rewriteClient")
+    logical, awareness, monitor_dpi = (), None, None
+    if isinstance(measurement, dict):
+        logical = (measurement.get("width"), measurement.get("height"))
+        awareness, monitor_dpi = measurement.get("awareness"), measurement.get("monitorDpi")
+    measured = all(type(value) is int for value in (*logical, awareness, monitor_dpi))
+
+    if physical in ((1280, 720), (1920, 1080)):
+        if "rewriteClient" in snapshot and (not measured or logical != physical):
+            return None, "logical and physical client sizes must match for 1:1"
+        return Viewport((hwnd, *physical), physical), ""
+
+    if state != "windowed" or physical != (1600, 900):
+        return None, "unsupported client size or window mode"
+    if "rewriteClient" not in snapshot:
+        return None, "missing Rewrite+ DPI measurements, rebuild the native presenter"
+    if not measured or logical != (1280, 720):
+        return None, "1600x900 physical client requires a measured 1280x720 logical client"
+    window_dpi = snapshot.get("Dpi")
+    if (awareness not in (0, 1) or type(window_dpi) is not int or window_dpi != 96 or monitor_dpi != 120 or
+            any(pixels * window_dpi != units * monitor_dpi for pixels, units in zip(physical, logical))):
+        return None, "1600x900 physical client requires DPI virtualization (window 96, monitor 120)"
+    return Viewport((hwnd, *logical), physical), ""
+
+
 @dataclass
 class Page:
     number: int
     at: int
     text: str = ""
     cells: tuple = ()
+    native_cells: tuple = ()
     expires: float = 0
 
     @property
@@ -104,8 +174,6 @@ class Diagnostics:
             return
         epoch = snapshot["epoch"]
         hwnd, width, height = int(snapshot["hwnd"]), snapshot["Width"], snapshot["Height"]
-        usable = (snapshot["State"] in ("windowed", "fullscreen-window") and hwnd > 0 and
-                  (width, height) in ((1280, 720), (1920, 1080)))
         with self.changed:
             if self.closed or epoch <= self.epoch:
                 return
@@ -117,13 +185,21 @@ class Diagnostics:
                 return
             self._retire("viewport changed")
             self.epoch = epoch
-            self.view = (hwnd, width, height) if usable else None
+            self.view, reason = checked_viewport(snapshot, hwnd, (width, height))
             # Require entry strictly after receipt, even if a focus loss and
             # regain raced an old start in the independent Frida queue.
             self.since = time_ns() // 1_000_000 + CLOCK_TICK_MS
-            state = f"{width}x{height}" if usable else f"unavailable ({snapshot['State']} {width}x{height})"
+            state = f"unavailable ({reason})" if reason else snapshot["State"]
+            measured = snapshot.get("rewriteClient")
+            if isinstance(measured, dict):
+                context = (f"logical {measured.get('width')}x{measured.get('height')}, "
+                           f"DPI window {snapshot.get('Dpi')}, monitor {measured.get('monitorDpi')}, "
+                           f"awareness {measured.get('awareness')}")
+            else:
+                context = f"DPI window {snapshot.get('Dpi')}, no logical/DPI context measurement"
             mode = "overlay" if self.publish else "indices"
-            status(f"rewrite: {mode} viewport {state}, epoch {epoch}")
+            status(f"rewrite: {mode} viewport {state}, epoch {epoch}, HWND {hwnd}, "
+                   f"physical {width}x{height}, {context}")
 
     def _expire(self):
         if self.page and self.page.cells and perf_counter() >= self.page.expires:
@@ -169,7 +245,9 @@ class Diagnostics:
             if not page or kind == "rewrite-start":
                 return
             if kind == "rewrite-clear":
-                self._retire("native invalidation")
+                reason = event.get("reason")
+                detail = NATIVE_CLEAR_REASONS.get(reason) if isinstance(reason, str) else None
+                self._retire(detail or "native invalidation")
             elif kind == "dialogue":
                 text = event.get("text")
                 if page.count or not isinstance(text, str) or not text:
@@ -178,11 +256,17 @@ class Diagnostics:
                     page.text = text
             elif kind == "rewrite-map":
                 view = tuple(event.get(k) for k in ("hwnd", "width", "height"))
-                if not fresh or at < page.at or view != self.view or any(type(v) is not int for v in view):
-                    self._retire("stale or mismatched map")
+                if not fresh or at < page.at:
+                    self._retire("stale map")
+                    return
+                if any(type(value) is not int for value in view):
+                    self._retire("invalid map client fields")
+                    return
+                if view != self.view.native:
+                    self._retire(f"map client mismatch (HWND, width, height {view}, expected {self.view.native})")
                     return
                 cells = checked_cells(event.get("cells"), page.count, view[1], view[2])
-                if not cells or (page.cells and cells != page.cells):
+                if not cells or (page.native_cells and cells != page.native_cells):
                     self._retire("invalid or changed cells")
                     return
                 if page.cells and at == page.at:
@@ -192,7 +276,8 @@ class Diagnostics:
                 page.expires = perf_counter() + (MAX_AGE_MS - max(0, now - at)) / 1000
                 first = not page.cells
                 if first:
-                    page.cells = cells
+                    page.native_cells = cells
+                    page.cells = self.view.project(cells)
                 if first or self.publish:
                     self.changed.notify_all()
                 if self.publish:
@@ -234,7 +319,7 @@ class Diagnostics:
                             continue
                         if page:
                             epoch = self.epoch
-                            _, w, h = self.view
+                            w, h = self.view.physical
                     if shown:
                         command(0)
                         shown = None
@@ -261,7 +346,7 @@ class Diagnostics:
 @contextmanager
 def overlay(pid, image):
     try:
-        child = subprocess.Popen([PRESENTER], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        child = subprocess.Popen([PRESENTER, "--rewrite"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                  creationflags=subprocess.CREATE_NO_WINDOW)
     except OSError as error:
         status(f"rewrite: cannot start {PRESENTER.name} ({error}). Build the native presenter. Console capture continues.")

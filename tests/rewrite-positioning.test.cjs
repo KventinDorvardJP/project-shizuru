@@ -307,6 +307,8 @@ test("unsupported text, empty consumption, overflow, appended or mismatched vect
     const bodies = ["あ\nい", "あ\x07い", "は\u3099", "字𠮷", "文".repeat(129)];
     for (const text of bodies) { f.submit(text); f.sample(); }
     const append = f.enter("追");
+    assert.deepEqual(f.last(), { type: "rewrite-clear", game: "rewrite", page: bodies.length + 1,
+        at: f.events.at(-2).at, reason: "existing-layout-text" });
     f.place("追");
     append();
     f.sample();
@@ -322,6 +324,29 @@ test("unsupported text, empty consumption, overflow, appended or mismatched vect
     }
     assert.deepEqual(f.events.filter(e => e.type === "dialogue").map(e => e.text), [...bodies, "追", "今", "文　字", "文字"]);
     assert.deepEqual(f.maps(), []);
+});
+
+test("unsupported viewport extents and offsets explain clears without reopening the occurrence", () => {
+    for (const [field, invalid, normal] of [[8, 1600, 1280], [0x10, 1, 0], [0x14, 1, 0],
+        [0x20, 1600, 1280], [0x24, 900, 720]]) {
+        for (const active of [false, true]) {
+            const f = fixture();
+            if (active) { f.submit(); f.sample(); }
+            f.write(scene + field, invalid);
+            if (active) f.sample();
+            else f.submit();
+            const clear = f.events.find(e => e.type === "rewrite-clear");
+            assert.deepEqual(clear, { type: "rewrite-clear", game: "rewrite", page: 1,
+                at: clear.at, reason: "unsupported-game-viewport" });
+            assert.equal(f.events.find(e => e.type === "dialogue").text, "文字");
+            f.write(scene + field, normal);
+            f.sample();
+            assert.equal(f.maps().length, active ? 1 : 0);
+            f.submit();
+            f.sample();
+            assert.equal(f.maps().at(-1).page, 2);
+        }
+    }
 });
 
 test("every admitted entry supersedes its predecessor before decoding, including malformed input and suffix", () => {
@@ -408,6 +433,7 @@ test("loss of collection, hide, Save, key, renderer, reveal or viewport changes 
         f.sample();
         invalidate(f);
         assert.equal(f.last().type, "rewrite-clear", String(invalidate));
+        assert.equal(f.last().reason, undefined);
         f.reveal(2);
         f.sample();
         assert.equal(f.maps().length, 1);

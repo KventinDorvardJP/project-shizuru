@@ -2,15 +2,22 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { parseOptions } = require('../overlay/options.cjs');
 const { RewriteState, RewriteLookup, popupRect } = require('../overlay/rewrite.cjs');
+const { viewportStatus } = require('../overlay/state.cjs');
 
 const session = { type: 'session-start', game: 'rewrite', session_id: 'a'.repeat(32), pid: 17 };
 const view = { pid: 17, revision: 1, epoch: 7, State: 'windowed', Width: 1280, Height: 720,
   X: 50, Y: 21, Dpi: 120, hwnd: '123', rewriteInput: true };
+const rewriteClient = { width: 1280, height: 720, awareness: 0, monitorDpi: 120 };
+const scaledView = { ...view, X: -1700, Y: 37, Width: 1600, Height: 900, Dpi: 96, rewriteClient };
 const text = '「青空と海」';
 const cells = Array.from(text, (_, index) => ({
   index, x: index < 3 ? 240 + 30 * index : 270 + 30 * (index - 3),
   y: index < 3 ? 560 : 602, width: 30, height: 30,
 }));
+const scaledCells = [
+  [1487, 700, 37, 38], [1524, 700, 38, 38], [1562, 700, 38, 38],
+  [342, 753, 36, 37], [378, 753, 38, 37], [416, 753, 37, 37],
+].map(([x, y, width, height], index) => ({ index, x, y, width, height }));
 const pending = { type: 'active-page', session_id: session.session_id, page_id: 1, state: 'pending', at: 1000, viewport_epoch: 7 };
 const renewed = { ...pending, state: 'renewed', at: 2100, position_revision: 1 };
 const sampled = { ...renewed, state: 'sampled', at: 2000, dismissal_bound: true,
@@ -19,11 +26,11 @@ const english = { type: 'translation-page', session_id: session.session_id, page
   output: 'official-en', provider: 'rewrite-local', state: 'available', method: 'unique-voice',
   text: '#E[5]<Literal>\n#1PSecond line.', source: { storage_generation: 12 } };
 
-function open({ gameplay = false, lookup = true, rewritePolicy } = {}) {
-  const state = new RewriteState({ fullClient: true, gameplay, lookup, indices: !gameplay,
+function open({ gameplay = false, lookup = true, rewritePolicy, snapshot = view, fullClient = true } = {}) {
+  const state = new RewriteState({ fullClient, gameplay, lookup, indices: !gameplay,
     boundaries: !gameplay, status: !gameplay, rewritePolicy });
   state.backend(session);
-  state.viewport(view);
+  state.viewport(snapshot);
   state.backend(pending, 1010, 10);
   return state;
 }
@@ -177,6 +184,103 @@ test('the game cursor targets native body indices across an indented wrap only a
   assert.equal(lookup.selection(), null);
   input({ lookupHold: 1, pointer: [240, 562] });
   assert.equal(lookup.selection().box.index, 0);
+});
+
+test('only Rewrite+ admits a confirmed 1600×900 window with coherent DPI and logical client measurements', () => {
+  assert.equal(viewportStatus(scaledView, true), 'unsupported client size');
+  for (const [change, reason] of [
+    [{ rewriteClient: undefined }, /rebuild the native presenter/],
+    [{ rewriteClient: null }, /measured 1280×720/],
+    [{ rewriteClient: { ...rewriteClient, width: 1600, height: 900 } }, /measured 1280×720/],
+    [{ rewriteClient: { ...rewriteClient, height: 719 } }, /measured 1280×720/],
+    [{ rewriteClient: { ...rewriteClient, awareness: 2 } }, /requires DPI virtualization/],
+    [{ rewriteClient: { ...rewriteClient, monitorDpi: 144 } }, /requires DPI virtualization/],
+    [{ Dpi: 120 }, /requires DPI virtualization/],
+    [{ State: 'fullscreen-window' }, /unsupported client size/],
+    [{ State: 'rewrite-dpi-unavailable' }, /rewrite-dpi-unavailable/],
+    [{ Width: 1280, Height: 720, rewriteClient: { ...rewriteClient, width: 1920 } }, /must match for 1:1/],
+  ]) {
+    const state = open({ snapshot: { ...scaledView, ...change } });
+    assert.match(state.presentation(), reason);
+    state.backend({ ...sampled, cells: scaledCells }, 2010, 1010);
+    assert.equal(state.lookupPage(), null);
+  }
+  assert.equal(open({ snapshot: scaledView, fullClient: false }).presentation(), 'full-client viewport unconfirmed');
+  const systemAware = { ...scaledView, rewriteClient: { ...rewriteClient, awareness: 1 } };
+  assert.equal(open({ snapshot: systemAware }).presentation(), null);
+  assert.equal(open({ snapshot: { ...view, Dpi: 96, rewriteClient } }).presentation(), null);
+});
+
+test('scaled debug cells and normal highlights use physical pixels with half-open row ends and unchanged suffixes', () => {
+  for (const gameplay of [false, true]) {
+    const state = open({ gameplay, snapshot: scaledView });
+    state.backend({ ...sampled, cells: scaledCells }, 2010, 1010);
+    const { lookup, input } = controls(state);
+    let lookupHold = 0;
+    for (const [pointer, expected] of [
+      [[1487, 700], 0], [[1523, 737], 0], [[1524, 737], 1], [[1562, 737], 2],
+      [[1599, 737], 2], [[1600, 737], null], [[1599, 738], null], [[341, 753], null],
+      [[342, 753], 3], [[377, 789], 3], [[378, 789], 4], [[452, 789], 5], [[453, 789], null],
+      [[342 + scaledView.X, 753 + scaledView.Y], null],
+    ]) {
+      input({ shift: false, lookupHold: ++lookupHold });
+      input({ pointer, lookupHold });
+      const selected = lookup.selection();
+      assert.equal(selected?.box.index ?? null, expected);
+      if (selected) {
+        const shown = state.scene(selected);
+        assert.equal(shown.width, 1600);
+        assert.equal(shown.height, 900);
+        assert.deepEqual(shown.cells, gameplay ? [] : scaledCells);
+        assert.deepEqual(shown.selection.box, scaledCells[expected]);
+        assert.equal(Array.from(selected.text).slice(expected).join(''), ['「青空と海」', '青空と海」', '空と海」',
+          'と海」', '海」', '」'][expected]);
+      }
+    }
+    state.backend({ ...english, method: 'record-only' }, 2020, 1020);
+    assert.equal(state.official, null);
+  }
+});
+
+test('a scaled display transition revokes popup, pending hover and English before a fresh eligible page', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const state = open({ snapshot: scaledView, rewritePolicy: 'record-candidate' });
+  state.backend({ ...sampled, cells: scaledCells }, 2010, 1010);
+  state.backend({ ...english, method: 'record-only' }, 2020, 1020);
+  assert.deepEqual(state.scene().subtitle, { text: english.text, position: 'top', rewrite: true, uncertain: true });
+  const control = controls(state);
+  const { lookup, input, sync } = control;
+  input({ pointer: [1599, 737] });
+  const { gate, request } = lookup;
+  control.rect = popupRect({ x: 1300.5, y: 200.5, width: 400, height: 250 }, scaledView);
+  assert.deepEqual(control.rect, [1301, 201, 299, 249]);
+  assert.equal(lookup.setPopup(request, true), true);
+  assert.equal(input({ wheel: -120 }), 1);
+  input({ pointer: [342, 753] });
+  state.viewport({ ...view, epoch: 8 });
+  assert.equal(sync(), true);
+  t.mock.timers.tick(60);
+  state.backend(renewed, 2110, 1110);
+  state.backend(english, 2110, 1110);
+  assert.equal(lookup.selection(), null);
+  assert.equal(lookup.setPopup(request, true), false);
+  assert.equal(state.scene().subtitle, null);
+  assert.deepEqual(state.scene().cells, []);
+
+  state.backend({ ...pending, page_id: 2, viewport_epoch: 8, at: 2120 }, 2120, 1120);
+  state.viewport({ ...scaledView, epoch: 9 });
+  state.backend({ ...sampled, page_id: 2, viewport_epoch: 8, at: 2130 }, 2130, 1130);
+  assert.equal(state.lookupPage(), null);
+  const fresh = { page_id: 3, viewport_epoch: 9, at: 2140 };
+  state.backend({ ...pending, ...fresh }, 2140, 1140);
+  state.backend({ ...sampled, ...fresh, cells: scaledCells }, 2140, 1140);
+  state.backend({ ...english, ...fresh }, 2140, 1140);
+  assert.deepEqual(state.scene().subtitle, { text: english.text, position: 'top', rewrite: true, uncertain: false });
+  assert.equal(sync(), true);
+  input({ lookupInput: gate, pointer: [342, 753] });
+  assert.equal(lookup.selection(), null);
+  input({ pointer: [342, 753] });
+  assert.equal(lookup.selection().box.index, 3);
 });
 
 test('arrow events never select, step, interrupt a hover or scroll independently of the cursor', t => {

@@ -257,11 +257,14 @@ class OverlayState {
     }
   }
 
+  viewportStatus() {
+    return viewportStatus(this.view, this.options.fullClient);
+  }
+
   pagePresentation(page = this.page) {
-    const { view, options } = this;
-    const viewport = viewportStatus(view, options.fullClient);
+    const viewport = this.viewportStatus();
     if (!admittedViewport(viewport)) return viewport;
-    if (page && (page.openedNs === null || page.openedNs <= BigInt(view.epoch_ns))) return 'waiting for a fresh page';
+    if (page && (page.openedNs === null || page.openedNs <= BigInt(this.view.epoch_ns))) return 'waiting for a fresh page';
     return null;
   }
 

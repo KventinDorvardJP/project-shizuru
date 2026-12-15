@@ -9,11 +9,13 @@ function createRewritePositioning(image) {
     // At most 118.5 KiB per record snapshot, once at submission and then
     // at most once per refresh while the ordinary dialogue wait is active.
     const MAX_CELLS = 128, REFRESH_MS = 80;
+    const existingText = new Error("existing-layout-text");
+    const unsupportedViewport = new Error("unsupported-game-viewport");
     const identity = typeof createRewriteIdentity === "function" ? createRewriteIdentity(image) : null;
     let serial = 0, current = null, available = false;
 
-    function check(condition) {
-        if (!condition) throw new Error("unqualified Rewrite+ layout");
+    function check(condition, failure) {
+        if (!condition) throw failure ?? new Error("unqualified Rewrite+ layout");
     }
 
     function object(rva, size) {
@@ -49,10 +51,11 @@ function createRewritePositioning(image) {
         const scene = snapshot(object(0x6d3df8, 0x28), 0x28);
         const hwnd = object(0x6d3d30, 8).add(4).readU32();
         const width = scene.getInt32(0x20, true), height = scene.getInt32(0x24, true);
-        check(hwnd && scene.getInt32(8, true) === SCENE_WIDTH && scene.getInt32(12, true) === SCENE_HEIGHT &&
+        check(hwnd);
+        check(scene.getInt32(8, true) === SCENE_WIDTH && scene.getInt32(12, true) === SCENE_HEIGHT &&
             !scene.getInt32(0x10, true) && !scene.getInt32(0x14, true) &&
-            ((width === 1280 && height === 720) || (width === 1920 && height === 1080)) &&
-            object(0x6d3e30, 0xcf88).add(0xcf84).readS32() === 0);
+            ((width === 1280 && height === 720) || (width === 1920 && height === 1080)), unsupportedViewport);
+        check(object(0x6d3e30, 0xcf88).add(0xcf84).readS32() === 0);
         return { hwnd, width, height };
     }
 
@@ -120,11 +123,13 @@ function createRewritePositioning(image) {
         return cells;
     }
 
-    function clear(page) {
+    function clear(page, failure) {
         if (current?.page !== page) return;
         current = null;
         identity?.clear();
-        send({ type: "rewrite-clear", game: "rewrite", page, at: Date.now() });
+        const event = { type: "rewrite-clear", game: "rewrite", page, at: Date.now() };
+        if (failure === existingText || failure === unsupportedViewport) event.reason = failure.message;
+        send(event);
     }
 
     function start(context) {
@@ -137,12 +142,12 @@ function createRewritePositioning(image) {
             current.owner = context.edi;
             current.renderer = context.ecx;
             const { owner, records } = destination(current);
-            check(records.count === 0); // No append or guessed prefix offset.
+            check(records.count === 0, existingText); // No append or guessed prefix offset.
             current.key = new Uint32Array(owner.buffer, 0, 32);
             current.view = viewport();
             identity?.start(context, page);
-        } catch (_) {
-            clear(page);
+        } catch (error) {
+            clear(page, error);
         }
         return page;
     }
@@ -231,8 +236,8 @@ function createRewritePositioning(image) {
                 try {
                     check(this.context.esi.equals(q.owner));
                     collect(q);
-                } catch (_) {
-                    clear(q.page);
+                } catch (error) {
+                    clear(q.page, error);
                 }
             },
         }));

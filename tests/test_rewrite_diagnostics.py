@@ -25,6 +25,14 @@ def cells():
             for i, (x, y) in enumerate([(240, 560), (270, 560), (270, 602)])]
 
 
+SCALED_CLIENT = dict(width=1280, height=720, awareness=0, monitorDpi=120)
+
+
+def scaled_viewport(epoch=2, **changes):
+    return viewport(epoch, **dict({"Width": 1600, "Height": 900, "Dpi": 96,
+                                  "rewriteClient": SCALED_CLIENT, "X": -1700, "Y": 37}, **changes))
+
+
 class OccurrenceTests(unittest.TestCase):
     def setUp(self):
         self.log = self.enterContext(redirect_stderr(io.StringIO()))
@@ -97,6 +105,71 @@ class OccurrenceTests(unittest.TestCase):
                 self.update(number)
                 self.assertIsNone(self.host.page)
 
+    def test_scaled_cells_keep_fractional_edges_wraps_and_source_indices(self):
+        self.host.viewport(scaled_viewport())
+        self.now += 20
+        self.start()
+        logical = [dict(index=i, x=x, y=y, width=w, height=30)
+                   for i, (x, y, w) in enumerate(((1219, 560, 30), (1249, 560, 31), (273, 602, 29)))]
+        self.update(cells=logical)
+        physical = self.host.page.cells
+        self.assertEqual(physical, ((1524, 700, 38, 38), (1562, 700, 38, 38), (342, 753, 36, 37)))
+        self.assertEqual(self.host.page.text, "𠮷　語")
+        self.assertIn("physical 1600x900, logical 1280x720, DPI window 96, monitor 120, awareness 0",
+                      self.log.getvalue())
+        self.now += 80
+        self.host.viewport(scaled_viewport(X=-1720, Y=42))
+        self.update(cells=logical)
+        self.assertIs(self.host.page.cells, physical)
+        self.update(cells=[*logical[:2], dict(logical[2], x=274)])
+        self.assertIsNone(self.host.page)
+        self.update(cells=logical)
+        self.assertIsNone(self.host.page)
+
+    def test_scaled_sample_must_match_current_hwnd_and_entire_logical_client(self):
+        self.host.viewport(scaled_viewport())
+        self.now += 20
+        for page, change in enumerate((dict(hwnd=346), dict(width=1600, height=900), dict(height=719)), 1):
+            self.start(page)
+            self.update(page)
+            self.assertTrue(self.host.page.cells)
+            self.update(page, **change)
+            self.assertIsNone(self.host.page)
+        self.assertIn("map client mismatch", self.log.getvalue())
+
+    def test_withholds_unverified_scaled_and_mismatched_unscaled_viewports(self):
+        cases = (
+            (viewport(2, Width=1600, Height=900), "rebuild the native presenter"),
+            (scaled_viewport(3, rewriteClient=None), "measured 1280x720 logical client"),
+            (scaled_viewport(4, rewriteClient=dict(SCALED_CLIENT, width=1600, height=900)), "measured 1280x720"),
+            (scaled_viewport(5, rewriteClient=dict(SCALED_CLIENT, height=719)), "measured 1280x720"),
+            (scaled_viewport(6, rewriteClient=dict(SCALED_CLIENT, awareness=2)), "requires DPI virtualization"),
+            (scaled_viewport(7, Dpi=120), "requires DPI virtualization"),
+            (scaled_viewport(8, rewriteClient=dict(SCALED_CLIENT, monitorDpi=144)), "requires DPI virtualization"),
+            (scaled_viewport(9, State="fullscreen-window"), "unsupported client size or window mode"),
+            (scaled_viewport(10, State="rewrite-dpi-unavailable"), "rewrite-dpi-unavailable, could not measure"),
+            (scaled_viewport(11, Width=1280, rewriteClient=dict(SCALED_CLIENT, height=900)), "unsupported client size"),
+            (viewport(12, rewriteClient=dict(SCALED_CLIENT, width=1920, height=1080)), "must match for 1:1"),
+            (scaled_viewport(13, State="geometry-unavailable"), "geometry-unavailable, keep the game client fully"),
+            (scaled_viewport(14, State="unsupported-rewrite-client"), "unsupported-rewrite-client, use a full"),
+            (scaled_viewport(15, State="rewrite-dpi-mismatch"), "rewrite-dpi-mismatch, DPI does not explain"),
+        )
+        for snapshot, reason in cases:
+            with self.subTest(snapshot=snapshot):
+                self.host.viewport(snapshot)
+                self.assertIsNone(self.host.view)
+                self.assertIn(reason, self.log.getvalue().splitlines()[-1])
+
+    def test_unscaled_720_and_1080_keep_native_cells_with_measured_context(self):
+        for page, size in enumerate(((1280, 720), (1920, 1080)), 1):
+            width, height = size
+            self.host.viewport(viewport(page + 1, Width=width, Height=height, Dpi=96,
+                                       rewriteClient=dict(SCALED_CLIENT, width=width, height=height)))
+            self.now += 20
+            self.start(page)
+            self.update(page, width=width, height=height)
+            self.assertEqual(self.host.page.cells, tuple((c["x"], c["y"], c["width"], c["height"]) for c in cells()))
+
     def test_clear_before_or_after_start_is_terminal_and_session_end_discards_backlog(self):
         self.start()
         self.update()
@@ -114,6 +187,20 @@ class OccurrenceTests(unittest.TestCase):
         self.start(4)
         self.update(4)
         self.assertIsNone(self.host.page)
+
+    def test_only_allowlisted_native_clear_details_are_logged(self):
+        for page, (reason, expected) in enumerate((
+            ("existing-layout-text", "existing text in layout, advance to a fresh page"),
+            ("unsupported-game-viewport", "unsupported game viewport, use a full 1280x720 or 1920x1080 game client"),
+            ("arbitrary", "native invalidation"), ({"unknown": 1}, "native invalidation"),
+            (None, "native invalidation"),
+        ), 1):
+            with self.subTest(reason=reason):
+                self.start(page)
+                self.send("rewrite-clear", page, reason=reason)
+                self.assertEqual(self.log.getvalue().splitlines()[-1], f"rewrite: p{page} skip ({expected})")
+                self.update(page)
+                self.assertIsNone(self.host.page)
 
     def test_delayed_refresh_cannot_extend_or_revive_expired_cells(self):
         self.start()
@@ -182,6 +269,7 @@ class PresenterTests(unittest.TestCase):
         self.popen = self.enterContext(patch.object(subprocess, "Popen"))
         self.child = self.popen.return_value
         self.commands = Queue()
+        self.snapshot = viewport()
         self.eof = Event()
         output = io.BytesIO()
         pipe = self.child.stdin = MagicMock()
@@ -195,7 +283,7 @@ class PresenterTests(unittest.TestCase):
             output.truncate()
 
         def snapshots():
-            yield json.dumps(viewport()).encode()
+            yield json.dumps(self.snapshot).encode()
             self.eof.wait(3)
 
         pipe.flush.side_effect = flush
@@ -219,6 +307,14 @@ class PresenterTests(unittest.TestCase):
         self.assertTrue(self.eof.is_set())
         self.child.kill.assert_not_called()
         self.assertIn("expired", self.log.getvalue())
+
+    def test_standalone_presents_scaled_bitmap_in_physical_pixels(self):
+        self.snapshot = scaled_viewport(1)
+        with patch.object(diagnostics, "bitmap", wraps=bitmap) as draw, diagnostics.overlay(12, None) as host:
+            self.publish(host)
+            self.assertEqual(self.popen.call_args.args[0], [diagnostics.PRESENTER, "--rewrite"])
+            self.assertEqual(self.commands.get(timeout=2), ((2, 1, 1600, 900), 1600 * 900 * 4))
+            draw.assert_called_once_with(1600, 900, ((300, 700, 38, 38), (338, 700, 37, 38), (338, 753, 37, 37)))
 
     def test_clear_during_render_never_writes_the_stale_frame(self):
         def interrupted(*_):
