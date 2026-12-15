@@ -10,8 +10,9 @@ const englishLabels = new Map([
   ['anchored-structure', 'INFERRED POSITION — PAGE UNVERIFIED'],
   ['record-only', 'RECORD ONLY — PAGE UNVERIFIED'],
   ['narration-candidate', 'NARRATION — PAGE UNVERIFIED'],
+  ['voiced-candidate', 'VOICED CANDIDATE — PAGE UNVERIFIED'],
 ]);
-const evaluationOnly = new Set(['record-only', 'narration-candidate']);
+const evaluationOnly = new Set(['record-only', 'narration-candidate', 'voiced-candidate']);
 
 function validMap({ cells, lookup_text: text, lookup_indices: projection }, view, lookup) {
   if (!Array.isArray(cells) || !cells.length || cells.length > 128 || projection !== undefined) return false;

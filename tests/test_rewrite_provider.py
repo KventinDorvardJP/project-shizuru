@@ -192,7 +192,7 @@ class ProviderTests(unittest.TestCase):
 
     def test_review_preempts_index_and_reuses_the_only_parsed_pair(self):
         reviews = Mock()
-        reviews.applies.side_effect = lambda slot, pc: pc == 23
+        reviews.method.side_effect = lambda slot, pc: "exact-structure" if pc == 23 else None
 
         def withhold(reader, key):
             self.assertIsNone(lookup.decoded)

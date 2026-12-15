@@ -12,7 +12,7 @@ from struct import error as StructError
 from tempfile import TemporaryDirectory
 
 from shizuru.translation import ProviderUnavailable
-from . import english, english_format
+from . import english, english_format, english_voice
 from .english_format import FormatError, Record
 
 
@@ -21,9 +21,11 @@ SCHEMA_VERSION = 1
 _APPLICATION_ID = 0x535A5257  # SZRW
 _POLICIES = ("strict", "record-candidate")
 _STRICT_METHODS = {"exact-structure", "anchored-structure", "unique-voice"}
-_METHODS = _STRICT_METHODS | {"record-only", "narration-candidate"}
+_VOICED_METHOD = "voiced-candidate"
+_NO_MATCH = "no-matching-structure"
+_METHODS = _STRICT_METHODS | {"record-only", "narration-candidate", _VOICED_METHOD}
 _REASONS = {
-    "invalid-identity", "japanese-instruction-or-span-mismatch", "no-matching-structure",
+    "invalid-identity", "japanese-instruction-or-span-mismatch", _NO_MATCH,
     "unsupported-page-boundary", "japanese-body-mismatch", "conflicting-page-context",
     "unverified-page-boundary", "invalid-scene-or-literal",
 }
@@ -101,12 +103,12 @@ class Entry:
 
 def _provenance():
     generator = sha256()
-    for module in (__file__, english.__file__, english_format.__file__):
+    for module in (__file__, english.__file__, english_format.__file__, english_voice.__file__):
         generator.update(sha256(Path(module).read_bytes().replace(b"\r\n", b"\n")).digest())
     return dict(
         generator=generator.hexdigest(), reader=english_format.PINNED_READER, reader_profile="0",
         executable=json.dumps(english._IMAGE), japanese=json.dumps(english._JP),
-        english=json.dumps(english._EN), scope="paired-baseline",
+        english=json.dumps(english._EN), scope="paired-baseline-and-voiced-candidates",
     )
 
 
@@ -173,9 +175,16 @@ def _check_outcomes(strict, candidate, target, label):
             or (strict in _STRICT_METHODS and strict != candidate)
             or ((candidate in _STRICT_METHODS) != (strict in _STRICT_METHODS))
             or ((candidate in _METHODS) != (target is not None))
+            or (candidate == _VOICED_METHOD and strict != _NO_MATCH)
             or ((candidate == "narration-candidate") != (label is not None))
             or (label is not None and label not in (2, 17))):
         raise IndexUnavailable("index-invalid")
+
+
+def _sqlite_read_error(error):
+    # Extended SQLite result codes carry the primary code in the low byte.
+    primary = getattr(error, "sqlite_errorcode", 0) & 0xff
+    return "index-unreadable" if primary == sqlite3.SQLITE_CANTOPEN else "index-invalid"
 
 
 class Index:
@@ -211,7 +220,7 @@ class Index:
         except BaseException as exc:
             self.close()
             if isinstance(exc, sqlite3.Error):
-                raise IndexUnavailable("index-invalid") from None
+                raise IndexUnavailable(_sqlite_read_error(exc)) from None
             if isinstance(exc, (OSError, UnicodeError)):
                 raise IndexUnavailable("index-unreadable") from None
             raise
@@ -247,7 +256,9 @@ class Index:
             if row is None:
                 return None
             return _entry(slot, pc, policy, row)
-        except (sqlite3.Error, UnicodeError, ValueError, TypeError):
+        except sqlite3.Error as exc:
+            raise IndexUnavailable(_sqlite_read_error(exc)) from None
+        except (ValueError, TypeError):
             raise IndexUnavailable("index-invalid") from None
 
 
@@ -282,18 +293,37 @@ def _identity(reader, scene, record):
 
 
 def _pair_rows(strict, candidate, slot, peer, left, right):
-    jp_rows, en_rows = [], {}
+    jp_rows, en_rows = {}, {}
     alignment = english._align(left, right)
     strict.cached = candidate.cached = slot, left, right, alignment
     try:
         for statement in left.statements:
             for record in statement.records:
-                if record.scene != slot or not _valid_record(record, len(left.data)):
+                if (record.scene != slot or record.pc in jp_rows
+                        or not _valid_record(record, len(left.data))):
                     raise IndexUnavailable("index-invalid")
-                jp_rows.append(_build_row(strict, candidate, record, left, right, peer, en_rows))
+                jp_rows[record.pc] = _build_row(strict, candidate, record, left, right, peer, en_rows)
     finally:
         strict.cached = candidate.cached = None
-    return sorted(jp_rows), [en_rows[pc] for pc in sorted(en_rows)]
+    _add_voiced_rows(slot, peer, left, right, alignment[1], jp_rows, en_rows)
+    return sorted(jp_rows.values()), [en_rows[pc] for pc in sorted(en_rows)]
+
+
+def _add_voiced_rows(slot, peer, left, right, matches, jp_rows, en_rows):
+    strict = {pc: row[9] for pc, row in jp_rows.items() if row[7] in _STRICT_METHODS}
+    proposed = english_voice.additions(left, right, matches, strict)
+    if proposed.keys() - jp_rows.keys():
+        raise IndexUnavailable("index-invalid")
+    # An addition must leave every #52 result and every already claimed target intact.
+    eligible = {pc: target for pc, target in proposed.items()
+                if jp_rows[pc][7:] == (_NO_MATCH, _NO_MATCH, None, None) and target.pc not in en_rows}
+    claims = Counter(target.pc for target in eligible.values())
+    for pc, target in eligible.items():
+        if claims[target.pc] != 1:
+            continue
+        _add_target(slot, peer, target, right, en_rows)
+        _check_outcomes(_NO_MATCH, _VOICED_METHOD, target.pc, None)
+        jp_rows[pc] = (*jp_rows[pc][:8], _VOICED_METHOD, target.pc, None)
 
 
 def _build_row(strict, candidate, record, left, right, peer, en_rows):
@@ -307,11 +337,8 @@ def _build_row(strict, candidate, record, left, right, peer, en_rows):
         if "method" in b:
             source = b["source"]["english"]
             en = Record(*(source[name] for name in _RECORD_FIELDS))
-            if (en.scene != peer or not _valid_record(en, len(right.data), literal=True)
-                    or _source_record(right, en.pc) != (en,)):
-                raise IndexUnavailable("index-invalid")
+            _add_target(record.scene, peer, en, right, en_rows)
             en_pc = en.pc
-            en_rows[en_pc] = (record.scene, *astuple(en)[1:])
             if "helper" in b["source"]:
                 helper = b["source"]["helper"]
                 jp_target, en_target = english._NARRATION_TARGETS
@@ -324,9 +351,12 @@ def _build_row(strict, candidate, record, left, right, peer, en_rows):
     return (*astuple(record), strict_outcome, candidate_outcome, en_pc, label)
 
 
-def _source_record(scene, pc):
-    statement = scene.by_pc.get(pc)
-    return scene.statements[statement].records if statement is not None else ()
+def _add_target(slot, peer, record, scene, en_rows):
+    statement = scene.by_pc.get(record.pc)
+    if (record.scene != peer or not _valid_record(record, len(scene.data), literal=True)
+            or statement is None or scene.statements[statement].records != (record,)):
+        raise IndexUnavailable("index-invalid")
+    en_rows[record.pc] = (slot, *astuple(record)[1:])
 
 
 def _write_index(path, candidate, provenance):

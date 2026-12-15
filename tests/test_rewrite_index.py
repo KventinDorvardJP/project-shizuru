@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 
 from shizuru.engines.siglus.rewrite import english, english_index
 from shizuru.engines.siglus.rewrite.english_index import Index, IndexUnavailable, build
+from shizuru.engines.siglus.rewrite.english_provider import open_provider
 from tests.test_rewrite_english import HELPER, NAME, VOICE, identity, narration_helper, scene
 
 
@@ -116,6 +117,68 @@ class RewriteIndexTest(unittest.TestCase):
         self.path.write_bytes(b"this file is not a SQLite database")
         self.assertIndexUnavailable("index-invalid", Index, self.path)
 
+    def test_sqlite_cantopen_after_stat_is_unreadable(self):
+        build(self.image, self.path)
+        key = identity(self.left[0])
+        expected = english.open_official_english(self.image)(key)
+        for code in (sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_CANTOPEN_ISDIR):
+            with self.subTest(code=code):
+                denied = sqlite3.OperationalError("private path detail")
+                denied.sqlite_errorcode = code
+                with patch.object(sqlite3, "connect", side_effect=denied):
+                    self.assertIndexUnavailable("index-unreadable", Index, self.path)
+                    with closing(open_provider(self.image, index_path=self.path,
+                                               corrections_path=self.root / "corrections.json")) as provider:
+                        self.assertEqual(provider(key), dict(expected, backend="fallback",
+                                                             fallback_reason="index-unreadable"))
+
+    def test_voiced_additions_preserve_baseline_and_require_unclaimed_targets(self):
+        left, right = scene(0, ["同じ"] * 5 + [""]), scene(4, ["A", "B", "C", "D", "E", "F"])
+        self.left[0], self.right[4] = left, right
+        baseline_align = english._align
+        flank = {left.by_pc[9]: right.by_pc[9]}
+
+        def align(jp, en):
+            return ("anchored-structure", flank) if jp is left else baseline_align(jp, en)
+
+        def target(pc):
+            record, = right.statements[right.by_pc[pc]].records
+            return record
+
+        def additions(jp, en, matches, strict):
+            if jp is not left:
+                return {}
+            self.assertIs(en, right)
+            self.assertEqual(matches, flank)
+            self.assertEqual(strict, {9: 9})
+            return {
+                9: target(37),    # Existing #52 result.
+                23: target(23),   # Eligible, unclaimed target.
+                37: target(9),    # Target claimed by #52.
+                51: target(65),   # Conflicting proposals for one target.
+                65: target(65),
+                79: target(79),   # Invalid JP identity.
+            }
+
+        with (patch.object(english, "_align", side_effect=align),
+              patch.object(english_index.english_voice, "additions", side_effect=additions)):
+            summary = build(self.image, self.path)
+            self.assertEqual(summary, build(self.image, self.root / "second.sqlite"))
+        self.assertEqual(summary["policies"]["record-candidate"]["voiced-candidate"], 1)
+        with closing(Index(self.path)) as index:
+            for policy in ("strict", "record-candidate"):
+                baseline = index.lookup(0, 9, policy)
+                self.assertEqual((baseline.method, baseline.en), ("anchored-structure", target(9)))
+                for pc in (37, 51, 65):
+                    self.assertEqual(index.lookup(0, pc, policy).reason, "no-matching-structure")
+                self.assertEqual(index.lookup(0, 79, policy).reason, "invalid-identity")
+            strict = index.lookup(0, 23, "strict")
+            self.assertEqual(strict.reason, "no-matching-structure")
+            self.assertIsNone(strict.en)
+            voiced = index.lookup(0, 23, "record-candidate")
+            self.assertEqual((voiced.method, voiced.en), ("voiced-candidate", target(23)))
+            self.assertIsNone(voiced.helper)
+
     def test_checksum_detects_valid_looking_edit_or_deleted_key(self):
         for statement in (
             "UPDATE jp_record SET en_pc = 23 WHERE jp_slot = 0 AND pc = 9",
@@ -140,6 +203,9 @@ class RewriteIndexTest(unittest.TestCase):
         for statement, slot in (
             ("UPDATE jp_record SET strict_outcome = 'record-only' WHERE jp_slot = 1", 1),
             ("UPDATE jp_record SET helper_label = 9 WHERE jp_slot = 2", 2),
+            ("UPDATE jp_record SET candidate_outcome = 'voiced-candidate' WHERE jp_slot = 1", 1),
+            ("UPDATE jp_record SET candidate_outcome = 'voiced-candidate', "
+             "strict_outcome = 'no-matching-structure' WHERE jp_slot = 2", 2),
             ("UPDATE en_record SET string_offset = 9999 WHERE jp_slot = 0 AND pc = 9", 0),
         ):
             with self.subTest(statement=statement):

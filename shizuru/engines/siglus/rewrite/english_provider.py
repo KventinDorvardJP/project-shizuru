@@ -5,7 +5,7 @@ from struct import error as StructError
 from . import english
 from .english_corrections import DEFAULT_CORRECTIONS, Corrections
 from .english_format import FormatError, Record, Scene
-from .english_index import DEFAULT_INDEX, Index, IndexUnavailable
+from .english_index import DEFAULT_INDEX, _VOICED_METHOD, Index, IndexUnavailable
 
 
 def open_provider(image, policy="strict", *, index_path=DEFAULT_INDEX, corrections_path=DEFAULT_CORRECTIONS):
@@ -48,7 +48,7 @@ class _Provider:
         reader = self.reader
         if reader is None:
             raise RuntimeError("Rewrite+ English provider is closed")
-        correction = False
+        correction = None
         if not english._valid(key):
             result = english._unavailable("invalid-identity")
         else:
@@ -58,7 +58,7 @@ class _Provider:
             elif (peer := reader.en.slots.get(reader.jp.names[slot])) is None:
                 result = english._unavailable("unpaired-scene")
             else:
-                correction = self.corrections.applies(slot, key["pc"])
+                correction = self.corrections.method(slot, key["pc"])
                 try:
                     result = self._resolve(key, peer, correction)
                 except (FormatError, StructError, UnicodeError):
@@ -66,27 +66,34 @@ class _Provider:
             if not english._unchanged(reader.files):
                 result = english._unavailable("Rewrite+ installation changed. Restart Shizuru.")
 
-        if correction:
+        if correction is not None:
             return dict(result, backend="correction")
         if self.index is None:
             return dict(result, backend="fallback", fallback_reason=self.fallback_reason)
         return dict(result, backend="sqlite")
 
     def _resolve(self, key, peer, correction):
-        if correction:
+        if correction == _VOICED_METHOD:
+            indexed = self._lookup_index(key, peer)
+            return self.corrections.resolve(self.reader, key, indexed=indexed)
+        if correction is not None:
             self.decoded = None
             return self.corrections.resolve(self.reader, key) or english._unavailable("reviewed-correction-conflict")
-        if self.index is not None:
-            try:
-                entry = self.index.lookup(key["scene"], key["pc"], self.reader.policy)
-            except IndexUnavailable as error:
-                # An operational failure retires the index for this attachment.
-                # Abstention, conflicting evidence and review decisions are final.
-                self._drop_index()
-                self.fallback_reason = error.code
-            else:
-                return self._indexed(key, peer, entry)
-        return self.reader(key)
+        indexed = self._lookup_index(key, peer)
+        return self.reader(key) if indexed is None else indexed
+
+    def _lookup_index(self, key, peer):
+        if self.index is None:
+            return None
+        try:
+            entry = self.index.lookup(key["scene"], key["pc"], self.reader.policy)
+        except IndexUnavailable as error:
+            # An operational failure retires the index for this attachment.
+            # Abstention, conflicting evidence and review decisions are final.
+            self._drop_index()
+            self.fallback_reason = error.code
+            return None
+        return self._indexed(key, peer, entry)
 
     def _pair(self, slot, peer):
         # A reviewed correction can have populated the reference reader's

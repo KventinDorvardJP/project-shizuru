@@ -13,13 +13,15 @@ from tempfile import NamedTemporaryFile
 from shizuru.translation import ProviderUnavailable
 from . import english
 from .english_format import FormatError
+from .english_index import _NO_MATCH, _VOICED_METHOD
 
 
 DEFAULT_CORRECTIONS = Path(__file__).resolve().parents[4] / ".local" / "rewrite" / "corrections.json"
 _LOCATION = ("scene", "pc", "string_id", "string_offset", "units")
 _NUMERIC = set(_LOCATION) | {"read_flag", "line", "scene_bytes", "resource_size"}
 _DIGESTS = {"scene_sha256", "resource_sha256", "literal_sha256"}
-_METHODS = {"exact-structure", "anchored-structure", "unique-voice", "record-only", "narration-candidate"}
+_METHODS = {"exact-structure", "anchored-structure", "unique-voice", "record-only", "narration-candidate",
+            _VOICED_METHOD}
 _REVIEW_FIELDS = {"method", "reason", "reviewer"}
 
 
@@ -62,6 +64,8 @@ def _indexed(entries):
                 or not isinstance(review, dict) or review.keys() != _REVIEW_FIELDS
                 or any(not isinstance(value, str) or not value.strip() for value in review.values())):
             raise _CorrectionError("Each correction needs the original method, review method, reason and reviewer.")
+        if replace and entry["baseline_method"] == _VOICED_METHOD:
+            raise _CorrectionError("Indexed voiced candidates support withholding only.")
         if (not _valid_binding(entry["japanese"], english._JP[0])
                 or not _valid_binding(entry["previous_english"], english._EN[0])
                 or (replace and not _valid_binding(entry["replacement_english"], english._EN[0]))):
@@ -130,14 +134,18 @@ class Corrections:
     def __init__(self, path):
         self._entries = _load(path)
 
-    def applies(self, scene, pc):
-        return (scene, pc) in self._entries
+    def method(self, scene, pc):
+        entry = self._entries.get((scene, pc))
+        return entry["baseline_method"] if entry is not None else None
 
-    def resolve(self, reader, key):
+    def resolve(self, reader, key, *, indexed=None):
+        """Apply a reviewed decision to its independently checked original mapping."""
         entry = self._entries.get((key["scene"], key["pc"]))
         if entry is None:
             return None
-        baseline = reader(key)
+        baseline = indexed if entry["baseline_method"] == _VOICED_METHOD else reader(key)
+        if baseline is None:
+            return english._unavailable(_NO_MATCH)
         if baseline["state"] != "available":
             return baseline
         source = baseline["source"]
@@ -178,7 +186,9 @@ def _offline_key(reader, location):
 def _prepare(reader, key, baseline, args):
     if (baseline["state"] != "available"
             or _location(baseline["source"]["english"]) != tuple(args.previous_en)):
-        raise _CorrectionError("The previous English locator must match a qualified reference result.")
+        raise _CorrectionError("The previous English locator must match a qualified mapping.")
+    if baseline["method"] == _VOICED_METHOD and args.command != "withhold":
+        raise _CorrectionError("Indexed voiced candidates support withholding only.")
     entry = {
         "action": args.command,
         "japanese": _binding(baseline["source"]["japanese"], key["text"]),
@@ -220,9 +230,15 @@ def _append(path, entry):
             lock.unlink()
 
 
-def _inspect(reader, key, jp, baseline, args):
+def _active_result(game_dir, policy, key):
     from .english_provider import open_provider
 
+    with closing(open_provider(game_dir / english.IMAGE_NAME, policy=policy,
+                               corrections_path=DEFAULT_CORRECTIONS)) as active:
+        return active(key)
+
+
+def _inspect(reader, key, jp, baseline, args):
     report = {"policy": reader.policy, "japanese": dict(jp, text=key["text"]), "reference": baseline}
     if args.en is not None:
         peer = reader.en.slots.get(reader.jp.names[key["scene"]])
@@ -240,8 +256,7 @@ def _inspect(reader, key, jp, baseline, args):
             },
         )
     try:
-        with closing(open_provider(args.game_dir / english.IMAGE_NAME, policy=reader.policy)) as active:
-            report["active"] = active(key)
+        report["active"] = _active_result(args.game_dir, reader.policy, key)
     except ProviderUnavailable as error:
         report["active"] = english._unavailable(str(error))
     try:
@@ -276,6 +291,12 @@ def main(argv=None):
         if args.command == "inspect":
             _inspect(reader, key, jp, baseline, args)
             return
+        if (args.command == "withhold" and args.policy == "record-candidate"
+                and baseline.get("reason") == _NO_MATCH):
+            active = _active_result(args.game_dir, args.policy, key)
+            if active.get("backend") != "sqlite" or active.get("method") != _VOICED_METHOD:
+                raise _CorrectionError("No active indexed voiced candidate for the supplied Japanese locator.")
+            baseline = active
         entry = _prepare(reader, key, baseline, args)
         if not english._unchanged(reader.files):
             raise _CorrectionError("Rewrite+ installation changed. Check the original files and retry.")

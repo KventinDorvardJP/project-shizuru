@@ -86,6 +86,7 @@ test('subtitle-only scenes retain exact literals and uncertainty cues, with meth
     ['anchored-structure', /INFERRED POSITION .*PAGE UNVERIFIED/, true],
     ['record-only', /RECORD ONLY .*PAGE UNVERIFIED/, true, 'record-candidate'],
     ['narration-candidate', /NARRATION — PAGE UNVERIFIED/, true, 'record-candidate'],
+    ['voiced-candidate', /VOICED CANDIDATE — PAGE UNVERIFIED/, true, 'record-candidate'],
   ]) {
     const state = open({ gameplay: true, lookup: false, rewritePolicy });
     state.backend({ ...sampled, lookup_text: undefined }, 2010, 1010);
@@ -119,7 +120,7 @@ test('official output requires matching scope, attachment, map, epoch, policy an
   state.backend(sampled, 2000, 1000);
   for (const change of [{ session_id: 'b'.repeat(32) }, { page_id: 2 }, { viewport_epoch: 8 },
     { output: 'other' }, { provider: 'cs3-local' }, { method: 'record-only' },
-    { method: 'narration-candidate' }, { method: 'other' },
+    { method: 'narration-candidate' }, { method: 'voiced-candidate' }, { method: 'other' },
     { source: null }, { source: { storage_generation: 0 } }, { text: ' ' }]) {
     state.backend({ ...english, ...change }, 2010, 1010);
     assert.equal(state.scene().subtitle, null);

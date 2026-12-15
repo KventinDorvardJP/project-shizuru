@@ -1,6 +1,6 @@
 """Exercise private corrections against the real reader with synthetic archive bytes."""
 
-from contextlib import closing, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 from dataclasses import replace
 from hashlib import sha256
 from io import StringIO
@@ -15,7 +15,7 @@ from unittest.mock import Mock, patch
 from shizuru.engines.siglus.rewrite import english, english_corrections as corrections
 from shizuru.engines.siglus.rewrite import english_index, english_provider
 from shizuru.translation import ProviderUnavailable
-from tests import test_rewrite_english as fixtures
+from tests import test_rewrite_english as fixtures, test_rewrite_voice as voice_fixtures
 
 
 class RewriteCorrectionsTest(unittest.TestCase):
@@ -64,7 +64,7 @@ class RewriteCorrectionsTest(unittest.TestCase):
         entry = self.prepare("withhold")
         corrections._append(self.path, entry)
         loaded = corrections.Corrections(self.path)
-        self.assertTrue(loaded.applies(0, 9))
+        self.assertEqual(loaded.method(0, 9), "anchored-structure")
         reader = self.reader()
         result = loaded.resolve(reader, self.key)
         self.assertEqual(result["reason"], "reviewed-correction-withheld")
@@ -132,7 +132,7 @@ class RewriteCorrectionsTest(unittest.TestCase):
         self.write([entry])
         self.assertEqual(self.resolve(policy="record-candidate")["reason"], "reviewed-correction-withheld")
         self.assertEqual(self.resolve()["reason"], "unverified-page-boundary")
-        with self.assertRaisesRegex(ValueError, "qualified reference result"):
+        with self.assertRaisesRegex(ValueError, "qualified mapping"):
             self.prepare("withhold")
 
     def test_duplicate_conflicting_or_free_text_artifacts_are_rejected(self):
@@ -169,9 +169,8 @@ class RewriteCorrectionsTest(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), original)
         self.assertTrue(lock.exists())
 
-    def test_corrections_survive_real_index_rebuild_and_operational_fallback(self):
+    def verified_image(self):
         image = self.private / english.IMAGE_NAME
-        index = self.private / "english.sqlite"
         for attribute in ("_IMAGE", "_JP", "_EN"):
             name = getattr(english, attribute)[0]
             blob = name.encode("ascii")
@@ -185,6 +184,11 @@ class RewriteCorrectionsTest(unittest.TestCase):
             package._decode = lambda slot, key, raw=scene.data: raw
         self.enterContext(patch.object(english, "check_reader"))
         self.enterContext(patch.object(english, "Package", side_effect=packages.__getitem__))
+        return image
+
+    def test_corrections_survive_real_index_rebuild_and_operational_fallback(self):
+        image = self.verified_image()
+        index = self.private / "english.sqlite"
 
         other = fixtures.identity(self.jp, pc=23)
         for action in ("withhold", "replace"):
@@ -240,8 +244,95 @@ class RewriteCorrectionsTest(unittest.TestCase):
         self.assertEqual(report["reference"]["text"], "old")
         self.assertEqual(report["inspected_english"]["text"], " #2K[keep] ☕ ")
         self.assertEqual(report["active"]["backend"], "sqlite")
-        provider.open_provider.assert_called_once_with(game / english.IMAGE_NAME, policy="strict")
+        provider.open_provider.assert_called_once_with(game / english.IMAGE_NAME, policy="strict",
+                                                      corrections_path=self.path)
         lookup.close.assert_called_once_with()
+
+    def voiced_installation(self):
+        self.jp = voice_fixtures.voiced_scene(0, "声")
+        self.en = voice_fixtures.voiced_scene(4, "Quite different.", shift=4, gap=2)
+        self.key = fixtures.identity(self.jp, pc=23, text="声")
+        self.previous = (4, 27, 1, 1, 16)
+        return self.verified_image(), self.private / "english.sqlite"
+
+    def test_cli_authors_voiced_withholding_only_for_an_active_matching_target(self):
+        image, index = self.voiced_installation()
+        open_provider = english_provider.open_provider
+
+        def open_local(image, policy, *, corrections_path):
+            return open_provider(image, policy, index_path=index, corrections_path=corrections_path)
+
+        locator = [str(image.parent), "--jp", "0", "23", "1", "1", "1"]
+        review = ["--review-method", "comparison", "--reason", "fixture", "--reviewer", "test"]
+        previous = ["--previous-en", *map(str, self.previous)]
+        evaluate = ["--policy", "record-candidate"]
+        with (patch.object(corrections, "DEFAULT_CORRECTIONS", self.path),
+              patch.object(english_provider, "open_provider", side_effect=open_local),
+              redirect_stdout(StringIO()), redirect_stderr(StringIO())):
+            with self.assertRaises(SystemExit):
+                corrections.main(["withhold", *locator, *review, *previous, *evaluate])
+            self.assertFalse(self.path.exists())
+            english_index.build(image, index)
+            with self.assertRaises(SystemExit):
+                corrections.main(["withhold", *locator, *review, *previous])
+            with self.assertRaises(SystemExit):
+                corrections.main(["withhold", *locator, *review, *previous[:-1], "15", *evaluate])
+            with self.assertRaises(SystemExit):
+                corrections.main(["replace", *locator, *review, *previous, *evaluate,
+                                  "--replacement-en", "4", "13", "0", "0", "1"])
+            self.assertFalse(self.path.exists())
+            corrections.main(["withhold", *locator, *review, *previous, *evaluate])
+        entry, = json.loads(self.path.read_text(encoding="utf-8"))["corrections"]
+        self.assertEqual((entry["action"], entry["baseline_method"]), ("withhold", "voiced-candidate"))
+        self.assertEqual(corrections._location(entry["previous_english"]), self.previous)
+        self.assertEqual(entry["previous_english"]["resource_sha256"], english._EN[2])
+        self.assertEqual(entry["japanese"]["resource_sha256"], english._JP[2])
+        self.assertNotIn("Quite different.", self.path.read_text(encoding="utf-8"))
+
+    def test_voiced_withholding_has_one_verified_index_attempt_and_no_fallback(self):
+        image, index = self.voiced_installation()
+        english_index.build(image, index)
+
+        def open_index(policy="record-candidate"):
+            return closing(english_provider.open_provider(
+                image, policy, index_path=index, corrections_path=self.path,
+            ))
+
+        with open_index() as lookup:
+            args = SimpleNamespace(command="withhold", previous_en=self.previous, review_method="inspection",
+                                   reason="fixture", reviewer="test")
+            active = lookup(self.key)
+            entry = corrections._prepare(lookup.reader, self.key, active, args)
+        self.write([dict(entry, action="replace", replacement_english=entry["previous_english"])])
+        with self.assertRaises(ProviderUnavailable):
+            corrections.Corrections(self.path)
+        self.write([entry])
+
+        with patch.object(english._Reader, "_resolve", side_effect=AssertionError("unexpected reference lookup")):
+            with open_index() as lookup:
+                flank = fixtures.identity(self.jp, pc=9, text="a")
+                self.assertEqual(lookup(flank)["backend"], "sqlite")
+                pair = lookup.decoded
+                with patch.object(lookup.index, "lookup", wraps=lookup.index.lookup) as indexed:
+                    result = lookup(self.key)
+                    indexed.assert_called_once_with(0, 23, "record-candidate")
+                self.assertIs(lookup.decoded, pair)
+                self.assertEqual((result["backend"], result["reason"]), ("correction", "reviewed-correction-withheld"))
+                self.assertEqual(result["source"]["correction"]["previous_english"], entry["previous_english"])
+                self.assertNotIn("text", result)
+                self.assertEqual(lookup(dict(self.key, text="音"))["reason"], "japanese-body-mismatch")
+                lookup.index.close()
+                self.assertEqual(lookup(self.key)["reason"], "no-matching-structure")
+                self.assertIsNone(lookup.index)
+            with open_index("strict") as lookup:
+                self.assertEqual(lookup(self.key)["reason"], "no-matching-structure")
+            stale = dict(entry, previous_english=dict(entry["previous_english"], literal_sha256="0" * 64))
+            self.write([stale])
+            with open_index() as lookup:
+                self.assertEqual(lookup(self.key)["reason"], "reviewed-correction-conflict")
+            index.unlink()
+            with open_index() as lookup:
+                self.assertEqual(lookup(self.key)["reason"], "no-matching-structure")
 
 
 if __name__ == "__main__":
