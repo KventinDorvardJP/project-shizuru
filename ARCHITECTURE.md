@@ -452,7 +452,9 @@ Status: Established
 
 The architecture should accommodate locally stored localization databases.
 
-The [Rewrite+ provider](docs/specifications/rewrite-official-english.md) uses the existing capture attachment and `PageTranslations` worker. Only the English path observes the Siglus VM instruction, checks loaded scene storage and verifies the fully revealed literal against read-only package snapshots. The worker retains one parsed scene pair. The overlay presents plain text on the independent top-center layer. The host can revoke a page while its bitmap is still in transit to the Win32 presenter.
+The [Rewrite+ provider](docs/specifications/rewrite-official-english.md) uses the existing capture attachment and `PageTranslations` worker. Only the English path observes the Siglus VM instruction, checks loaded scene storage and verifies the fully revealed literal against read-only package snapshots. The worker retains at most one scene pair. The overlay presents plain text on the independent top-center layer. The host can revoke a page while its bitmap is still in transit to the Win32 presenter.
+
+Following the [accepted SQLite study](https://github.com/KventinDorvardJP/project-shizuru/issues/53#issuecomment-7705007984), [#54](https://github.com/KventinDorvardJP/project-shizuru/issues/54) authorizes an offline, adapter-specific metadata index. A local generator precomputes qualified instruction and span pairs for both policies. At runtime the provider reads a compatible index first and retrieves original literals from the verified archives. Operational index failure selects the #52 reader. Conflicting source evidence, ambiguity and reviewed suppressions remain terminal. Private reviewed corrections bind to the installed pair and exact locators, independently of regenerated data. Neither provider runs for dictionary-only sessions.
 
 The [#51 investigation](docs/investigations/rewrite-english/README.md) found differing script and wait boundaries. Strict lookup requires a supported single-literal script boundary. The personal Rewrite+ presets explicitly select two marked evaluation cases with unresolved preceding calls. The [original #52 scope](https://github.com/KventinDorvardJP/project-shizuru/issues/52) requires a unique voice and matching speaker. The [owner amendment](https://github.com/KventinDorvardJP/project-shizuru/issues/52#issuecomment-7703295239) also allows bounded narration with matching helper and surrounding structure. Both cases are limited to one linked Rewrite+ record. English renderer pagination remains unverified.
 
@@ -466,9 +468,7 @@ The following remain open for other localization sources:
 - Local storage and retrieval mechanism.
 - Game-version compatibility requirements.
 
-Building the Rewrite+ localization database is not an initial development requirement.
-
-The translation subsystem should remain extensible without requiring premature implementation of these capabilities.
+The optional Rewrite+ index leaves storage choices for other providers open.
 
 ## 10. Reading statistics and dialogue history
 
@@ -514,7 +514,7 @@ Shizuru will eventually require persistent storage for information such as:
 - Reading sessions.
 - Optional translation-provider configuration.
 
-The storage technology and schema have not been selected.
+The storage technology and schema for these application-wide records remain open. The Rewrite+ correspondence index has a separate lifecycle.
 
 SQLite and other suitable storage mechanisms may be evaluated according to actual requirements.
 

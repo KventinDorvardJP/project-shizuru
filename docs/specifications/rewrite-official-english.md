@@ -23,6 +23,48 @@ npm.cmd --prefix overlay run build:native
 
 The [optional requirements file](../../requirements-rewrite.txt) pins the pure Python [siglus-ssu 0.5.10 wheel](https://pypi.org/project/siglus-ssu/0.5.10/) by SHA-256. Use CPython 3.12 x64 and reader profile 0. The wheel's METADATA and [license](https://github.com/Jirehlov/SiglusSceneScriptUtility/blob/73f0e8a561613ee03ef16e0bcff3909af95998f8/LICENSE) specify Unlicense or 0BSD for the code and Unicode-3.0 for the character data. Keep its notices with the installed distribution. Shizuru imports version-specific library functions, uses only silent embedded-key decoding and ships no wheel, third-party source, extracted scripts or keys. No launch-time download, research import path or persistent bilingual index is used.
 
+## Lookup and fallback
+
+Run the [one-time local build](../../README.md#rewrite-english-subtitles) with the pinned reader and Python's SQLite. The [generator](../../shizuru/engines/siglus/rewrite/english_index.py) disassembles each uniquely paired scene once, applies both #52 policies and records outcomes, including abstentions. Each locator includes the scene, instruction PC, string ID, read flag, line, pool offset and length in UTF-16 units. Only full literals are supported. The file contains no dialogue. Preparation checks the completed temporary database, installation and generator before replacing `.local/rewrite/english.sqlite`. A failed build leaves the previous file in place.
+
+Only use your own local build. Schema and application IDs, normalized generator source digest, pinned reader and profile, executable and package fingerprints, database integrity, foreign keys and a checksum over ordered metadata detect incompatible builds and accidental changes. Anyone able to rewrite the database could also recompute its checksum. Original archive fingerprints cannot authenticate arbitrary correspondence decisions. Keep the index, reviews and inspection output private.
+
+The [provider](../../shizuru/engines/siglus/rewrite/english_provider.py) verifies the original files before selecting a backend. The private `translation-page` event identifies the path.
+
+| `backend` | Behavior |
+| --- | --- |
+| `sqlite` | Read the policy outcome by JP scene and PC. Check the observed identity and full body, scene pairing, both decoded digests and original instruction and string spans before publishing. Empty, ambiguous or unsupported matches stay unavailable. |
+| `fallback` | A missing, incompatible, damaged or inaccessible index selects the [#52 reader](../../shizuru/engines/siglus/rewrite/english.py) for this attachment. See `fallback_reason`. Rebuild offline and restart Shizuru to use the index again. |
+| `correction` | A reviewed key takes precedence, including during fallback. Recheck the bound source and target against the original packages. Withholding and conflicting evidence are final. |
+
+Changing an archive, losing native identity or disagreeing with a decoded source suppresses English. Restart after correcting setup. Capture and Yomitan remain independent. There is no network or automatic rebuild.
+
+## Reviewed corrections
+
+Use the private log's `source.japanese` and `source.english`. Take the five integers in order from `scene`, `pc`, `string_id`, `string_offset`, `units`. The offset is the start in the string pool. Keep the log local. The following **read-only** example inspects a retained #52 result. It prints original game text, the reference decision and the active decision.
+
+```powershell
+$python = '.\.venv\Scripts\python.exe'
+$game = 'C:\Games\Key\Rewrite_PLUS'
+$tool = 'shizuru.engines.siglus.rewrite.english_corrections'
+& $python -m $tool inspect $game --jp 69 1199156 10107 91870 33
+```
+
+For a review, use the policy from the log. Direct commands default to strict. Supply `--policy record-candidate` for the personal presets. Inspect a proposed English locator with `--en` and verify the corresponding source independently. A surprising translation alone is no reason to change a link. Never guess a nearby PC or combine spans.
+
+For a **confirmed** issue, set `$jp`, `$previous` and, for replacement only, `$replacement` to five-integer arrays from the reviewed locators. Set `$method`, `$reason` and `$reviewer` to brief review details without dialogue. Choose a single action. The example inspection above has no known error.
+
+```powershell
+$review = @('--review-method', $method, '--reason', $reason, '--reviewer', $reviewer)
+& $python -m $tool withhold $game --policy record-candidate --jp @jp --previous-en @previous @review
+# Or, for one independently verified replacement
+& $python -m $tool replace $game --policy record-candidate --jp @jp --previous-en @previous --replacement-en @replacement @review
+```
+
+The [review tool](../../shizuru/engines/siglus/rewrite/english_corrections.py) writes `.local/rewrite/corrections.json` separately. It binds the decision to the original method, both archive fingerprints, exact locators, scene and literal digests and review details. A replacement requires an unclaimed original literal in the paired scene with the same supported page context. It preserves policy eligibility and uncertainty. Duplicate or conflicting reviews cannot be stacked. No text field can replace the official literal.
+
+Stop Shizuru before editing, keep a private backup and restart to load the new snapshot. To undo a review, remove just that entry from the `corrections` array or restore the backup. Rebuilding the index never removes reviews. A malformed or unreadable review file blocks English setup. A binding conflict withholds that key. Check the file and re-review the original evidence before retrying.
+
 ## Selection and meaning
 
 The Electron option `--official-english` enables the output. On Rewrite+ the default is `--rewrite-policy strict`. Both personal presets explicitly select `--rewrite-policy record-candidate`. Omit `--yomitan` for subtitles alone. With `-nosubs` the launcher omits both English options and the backend omits the identity script, worker, permit and package reader. Neither the CS3 index nor its markup or placement rules apply to Rewrite+.
@@ -42,7 +84,7 @@ The [owner requested a clean subtitle](https://github.com/KventinDorvardJP/proje
 
 1. The [capture host](../../shizuru/capture.py) verifies the process image and creates a fresh attachment. The [reader](../../shizuru/engines/siglus/rewrite/english.py) checks file sizes and SHA-256, snapshots the compressed pair read-only and checks installation metadata again after lookup. Restart Shizuru after replacing files. A missing or incompatible dependency or package reports a setup diagnostic and leaves the Japanese path available.
 2. The [identity observer](../../shizuru/engines/siglus/rewrite/identity.js) runs inside the existing capture script. At renderer entry it checks the fresh caller, staged scene and flag, VM, decoded vector and descriptor, executed text instruction and literal push, line, string ID and span. It keeps small storage and operand snapshots. Partial consumption, append and continuation calls cannot qualify. After consumption, deferred callbacks verify the prefix and hash the active scene in 64 KiB chunks, yielding between chunks. Writable storage is hashed afresh per occurrence, even at a reused address. The observer rechecks storage before and after hashing and at collection. It checks dispatcher context at entry and the qualified wait, since another task can run between collections.
-3. Only a fully revealed [native map](../investigations/rewrite-positioning.md) can submit the matching occurrence. The [background worker](../../shizuru/translation.py) keeps the latest pending request. A fresh digest can qualify a pending map on renewal. Identical renewals extend the 300 ms presentation lease without resubmitting. The provider verifies the decoded Japanese digest, instruction and complete captured literal. It retains at most one parsed scene pair, independently aligned by unique scene name and [structural anchors](../investigations/rewrite-english/README.md#match-rules-and-candidate-counts). It reads the one linked English literal at its own instruction and span. Equal offsets, flags, counts and text alone cannot select a result.
+3. Only a fully revealed [native map](../investigations/rewrite-positioning.md) can submit the matching occurrence. The [background worker](../../shizuru/translation.py) keeps the latest pending request. A fresh digest can qualify a pending map on renewal. Identical renewals extend the 300 ms presentation lease without resubmitting. The provider verifies the decoded Japanese digest, instruction and complete captured literal. It retains at most one scene pair, decoded for indexed lookup or disassembled for [reference alignment](../investigations/rewrite-english/README.md#match-rules-and-candidate-counts). It reads the one linked English literal at its own instruction and span. Equal offsets, flags, counts and text alone cannot select a result. The worker releases its own read-only handle after in-flight work when an attachment changes or ends.
 4. [The adapter](../../shizuru/engines/siglus/rewrite/subtitles.py) sends `official-en` results from `rewrite-local` over the existing private overlay pipe. Metadata includes attachment, occurrence, viewport epoch, method, policy, storage generation, both resource and scene digests, PCs and literal spans. The Electron log omits English text. Full logs still contain Japanese dialogue and dictionary queries and must stay private.
 5. The [presenter](../../overlay/native/Program.cs) checks the current map, viewport and a four-byte attachment-local shared page number. The host clears this number independently of the bitmap pipe. A frame queued before retirement must pass the permit check after receipt and again during presentation. Replacement, native hide/reset, menu transition, lost evidence, expiry, focus/viewport loss, detach or shutdown retire English. Loss of English alone leaves an eligible Japanese map usable. After a retired map, advance to a fresh page.
 

@@ -21,6 +21,7 @@ class PageTranslations:
         Thread(target=self._run, name=f"translation-{output}", daemon=True).start()
 
     def attach(self, session_id, open_provider):
+        """The worker opens the lookup and calls its optional close() on release."""
         with self.condition:
             self.attachment = (session_id, open_provider)
             self.request = None
@@ -53,8 +54,26 @@ class PageTranslations:
                    "provider": self.provider, **fields})
 
     def _run(self):
+        self._lookup = None
+        try:
+            self._serve()
+        finally:
+            self._release()
+
+    def _release(self):
+        # Only the worker owns the lookup. Never close a thread-bound resource
+        # from the capture thread or while a lookup is still in progress.
+        previous, self._lookup = self._lookup, None
+        try:
+            close = getattr(previous, "close", None)
+            if close is not None:
+                close()
+        except Exception:
+            pass  # A failed cleanup must not strand the next attachment.
+
+    def _serve(self):
         opened = handled = None
-        lookup = failure = None
+        failure = None
         while True:
             with self.condition:
                 self.condition.wait_for(lambda: self.closed or self.attachment is not opened
@@ -63,12 +82,13 @@ class PageTranslations:
                     return
                 attachment, request = self.attachment, self.request
             if attachment is not opened:
+                self._release()
                 opened, handled = attachment, None
-                lookup = failure = None
+                failure = None
                 if attachment is None:
                     continue
                 try:
-                    lookup = attachment[1]()
+                    self._lookup = attachment[1]()
                     result = {"state": "ready"}
                 except ProviderUnavailable as error:
                     failure = str(error)
@@ -91,7 +111,7 @@ class PageTranslations:
                 result = {"state": "unavailable", "reason": failure}
             else:
                 try:
-                    result = lookup(identity)
+                    result = self._lookup(identity)
                 except Exception:
                     result = {"state": "unavailable", "reason": "provider-error"}
             with self.condition:

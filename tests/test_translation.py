@@ -1,5 +1,5 @@
 from queue import Queue
-from threading import Event
+from threading import Event, get_ident
 import unittest
 
 from shizuru.translation import PageTranslations, ProviderUnavailable
@@ -73,6 +73,71 @@ class PageTranslationsTests(unittest.TestCase):
         release.set()
         self.assertEqual(self.read()["session_id"], "new")
         self.assertEqual(self.read()["reason"], "page-unmapped")
+
+    def test_worker_releases_owned_lookups_before_replacing_and_after_detach_or_shutdown(self):
+        actions = Queue()
+
+        def open_reader():
+            actions.put(("open", get_ident()))
+
+            def close():
+                actions.put(("close", get_ident()))
+                raise RuntimeError("private cleanup failure")
+
+            def lookup(identity):
+                actions.put(("lookup", get_ident()))
+                return {"state": "available", "text": identity}
+
+            lookup.close = close
+            return lookup
+
+        self.translations.attach("first", open_reader)
+        self.read()
+        action, worker = actions.get(timeout=2)
+        self.assertEqual(action, "open")
+        self.assertNotEqual(worker, get_ident())
+        self.translations.page("first", 1, "one", None)
+        self.assertEqual(self.read()["text"], "one")
+        self.translations.retire("first", 1)
+        self.translations.page("first", 2, "two", None)
+        self.assertEqual(self.read()["text"], "two")
+        self.translations.attach("second", open_reader)
+        self.assertEqual(self.read()["state"], "ready")
+        self.translations.retire("second")
+        for action in ("lookup", "lookup", "close", "open", "close"):
+            self.assertEqual(actions.get(timeout=2), (action, worker))
+        self.translations.attach("last", open_reader)
+        self.read()
+        self.translations.close()
+        for action in ("open", "close"):
+            self.assertEqual(actions.get(timeout=2), (action, worker))
+
+    def test_stale_open_and_inflight_lookup_finish_before_release(self):
+        for stage in ("open", "lookup"):
+            entered, release, wait = self.gate()
+            closed = Event()
+
+            def open_reader():
+                if stage == "open":
+                    wait()
+
+                def lookup(identity):
+                    wait()
+                    return {"state": "available", "text": identity}
+
+                lookup.close = closed.set
+                return lookup
+
+            self.translations.attach(stage, open_reader)
+            if stage == "lookup":
+                self.read()
+                self.translations.page(stage, 1, "old", None)
+            self.assertTrue(entered.wait(2))
+            self.translations.retire(stage)
+            self.assertFalse(closed.is_set())
+            release.set()
+            self.assertTrue(closed.wait(2))
+            self.assertTrue(self.events.empty())
 
     def test_late_identity_supersedes_inflight_result_for_same_page(self):
         entered, release, wait = self.gate()

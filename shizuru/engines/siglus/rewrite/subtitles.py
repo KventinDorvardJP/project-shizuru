@@ -37,21 +37,22 @@ class RewriteSubtitles:
     def attach(self, image):
         can_present = self.permit is not None
 
-        def open_provider():
+        def open_lookup():
             if not can_present:
                 raise ProviderUnavailable("Cannot share Rewrite+ subtitle state with the presenter. Restart Shizuru.")
-            from .english import open_official_english
-            reader = open_official_english(image, policy=self.policy)
+            from .english_provider import open_provider
+            reader = open_provider(image, policy=self.policy)
 
             def lookup(identity):
                 start = perf_counter()
                 result = reader(identity)
                 return dict(result, lookup_ms=_elapsed(start))
 
+            lookup.close = reader.close
             return lookup
 
         self.opening = perf_counter()
-        self.worker.attach(self.session, open_provider)
+        self.worker.attach(self.session, open_lookup)
 
     def sample(self, page, epoch, identity, timing):
         if self.permit is None:

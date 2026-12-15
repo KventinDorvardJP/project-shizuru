@@ -13,7 +13,7 @@ from threading import Event, Thread
 from unittest.mock import Mock, patch
 
 from shizuru import capture, overlay_backend
-from shizuru.engines.siglus.rewrite import diagnostics, english, rewrite
+from shizuru.engines.siglus.rewrite import diagnostics, english_provider, rewrite
 from shizuru.engines.siglus.rewrite.overlay import RewriteOverlay
 from shizuru.engines.siglus.rewrite.subtitles import RewriteSubtitles
 from shizuru.translation import ProviderUnavailable
@@ -44,7 +44,7 @@ def qualified(page=1, at=1020, **changes):
 
 
 def available(identity):
-    return dict(state="available", text="Literal #0T", method="unique-voice",
+    return dict(state="available", text="Literal #0T", method="unique-voice", backend="sqlite",
                 source={"storage_generation": identity["storageGeneration"]})
 
 
@@ -156,9 +156,11 @@ class OverlayTests(unittest.TestCase):
                 self.writer.close()
                 self.assertTrue(stop.wait(2))
 
-        with patch("shizuru.engines.siglus.rewrite.subtitles.RewriteSubtitles") as worker:
+        with (patch("shizuru.engines.siglus.rewrite.subtitles.RewriteSubtitles") as worker,
+              patch.object(english_provider, "open_provider") as opened):
             self.transport(capture_session)
         worker.assert_not_called()
+        opened.assert_not_called()
         events = list(map(json.loads, self.protocol.getvalue().splitlines()))
         self.assertEqual([e["message"] for e in events if e["type"] == "terminal-dialogue"], ["「字」\n\n", "𠮷\n語\n\n"])
         self.assertEqual([e["state"] for e in events if e["type"] == "active-page"],
@@ -235,7 +237,9 @@ class OverlayTests(unittest.TestCase):
                     self.assertFalse(thread.is_alive())
 
     def subtitles(self, reader=available, emit=None):
-        self.opened = self.enterContext(patch.object(english, "open_official_english", return_value=reader))
+        self.opened = self.enterContext(patch.object(
+            english_provider, "open_provider", return_value=Mock(side_effect=reader)
+        ))
         subtitles = RewriteSubtitles(emit or self.emit, "record-candidate")
         self.addCleanup(subtitles.close)
         return subtitles
@@ -270,6 +274,7 @@ class OverlayTests(unittest.TestCase):
         self.assertEqual((result["session_id"], result["page_id"], result["viewport_epoch"]), (session, 1, 2))
         self.assertEqual((result["provider"], result["output"], result["text"]),
                          ("rewrite-local", "official-en", "Literal #0T"))
+        self.assertEqual(result["backend"], "sqlite")
         self.assertEqual(result["timing"]["hash_ms"], 9)
         self.assertGreaterEqual(result["timing"]["lookup_ms"], 0)
         self.assertEqual(int.from_bytes(permit[:], "little"), 1)
@@ -471,10 +476,15 @@ class OverlayTests(unittest.TestCase):
             if event["type"] == "translation-page":
                 written.set()
 
-        with (patch.object(english, "open_official_english", return_value=available) as opened,
+        closed = Event()
+        reader = Mock(side_effect=available)
+        reader.close.side_effect = closed.set
+        with (patch.object(english_provider, "open_provider", return_value=reader) as opened,
               patch.object(RewriteSubtitles, "_publish", observe)):
             self.transport(capture_session, english="strict")
         opened.assert_called_once_with(Path(rewrite.IMAGE_NAME), policy="strict")
+        self.assertTrue(closed.wait(2))
+        reader.close.assert_called_once_with()
         events = list(map(json.loads, self.protocol.getvalue().splitlines()))
         self.assertFalse(any("lookup_text" in event for event in events))
         self.assertEqual([event["state"] for event in events if event["type"] in ("translation-page", "active-page")],

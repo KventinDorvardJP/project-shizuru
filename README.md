@@ -122,7 +122,7 @@ Unsupported pages can still print in the terminal. If lookup is unavailable, che
 
 ### Rewrite+ English subtitles
 
-Use the same 720p game, Python environment, Electron and rebuilt presenter as for [lookup](#rewrite-yomitan-lookup). For subtitles, check that the supported Japanese `Scene.pck` and the official English **`SceneEN.pck`** are already beside the Japanese executable. See [supported files and provider limits](docs/specifications/rewrite-official-english.md). The reader opens them read-only. No English game process, index preparation or preview session is needed.
+Use the same 720p game, Python environment, Electron and rebuilt presenter as for [lookup](#rewrite-yomitan-lookup). For subtitles, check that the supported Japanese `Scene.pck` and the official English **`SceneEN.pck`** are already beside the Japanese executable. See [supported files and provider limits](docs/specifications/rewrite-official-english.md). Shizuru reads both archives locally. The English game and the standalone preview can stay closed.
 
 Install the optional pinned reader once from the repository root. Launching Shizuru never installs it.
 
@@ -130,6 +130,14 @@ Install the optional pinned reader once from the repository root. Launching Shiz
 .\.venv\Scripts\python.exe -m pip install --only-binary=:all: --require-hashes -r requirements-rewrite.txt
 npm.cmd --prefix overlay run build:native
 ```
+
+**Prepare the private index once** for faster first lookup. Run this at the repository root with Shizuru stopped. Substitute the folder containing the supported Japanese executable. Repeat after an incompatible generator change or to replace a damaged index.
+
+```powershell
+.\.venv\Scripts\python.exe -m shizuru.engines.siglus.rewrite.english_index build 'C:\Games\Key\Rewrite_PLUS'
+```
+
+Shizuru uses `.local/rewrite/english.sqlite` automatically. Keep it private and build it yourself. It holds correspondence metadata. Both paths still read the original literals. If the index is absent, stale or unreadable, the [#52 reader](docs/specifications/rewrite-official-english.md#lookup-and-fallback) computes the match on demand. A rejected correspondence stays withheld. [Reviewed corrections](docs/specifications/rewrite-official-english.md#reviewed-corrections) live separately and survive regeneration. `-nosubs` skips the entire English path.
 
 Run `shizuru -rewrite` for the combined session. Wait for `rewrite: ready`, focus the game and advance to fresh dialogue. Let the Japanese finish appearing. The first English lookup in a scene can take a few seconds. The top-center subtitle stays independent of Shift and the popup. Advancing, hiding dialogue, opening Save or leaving the game retires the page. After returning, advance again.
 
@@ -416,7 +424,7 @@ shizuru -sen3 -debug -nosubs
 
 Choose one game first. The two optional switches can follow in either order, once each. Use the full names.
 
-- Both games enable English by default. **`-nosubs`** disables all Shizuru subtitles, including CS3 dialogue, Active Voice and in-battle English. It skips the CS3 English index or the Rewrite+ reader, archives and identity checks. Capture and dictionary controls stay enabled.
+- Both games enable English by default. **`-nosubs`** disables all Shizuru subtitles, including CS3 dialogue, Active Voice and in-battle English. It skips the CS3 English index or the Rewrite+ reader, index, corrections, archives and English identity checks. Capture and dictionary controls stay enabled.
 - **`-debug`** replaces `--gameplay` with `--indices` to show character borders, indices and the persistent status panel, independently of subtitles.
 
 All presets run from the repository root and save [full logs](#automatic-overlay-diagnostic-logs) in `.local/logs/`. Keep these logs private. Press **Ctrl+C** in the terminal to detach. When npm exits, the launcher restores your directory and environment.

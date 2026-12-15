@@ -19,7 +19,9 @@ The existence of a milestone in this document does not constitute authorization 
 
 ## 2. Current development priorities
 
-**Rewrite+ is the second capture target.** The owner accepted [independent Japanese console capture in #48](https://github.com/KventinDorvardJP/project-shizuru/issues/48#issuecomment-7697923298) and [native positioning and diagnostic borders in #49](https://github.com/KventinDorvardJP/project-shizuru/issues/49#issuecomment-7699262407). The owner also [accepted #50 at `1bbcfa0`](https://github.com/KventinDorvardJP/project-shizuru/issues/50#issuecomment-7700651756) for opt-in Yomitan on those native cells and the Rewrite+ launcher presets. Following [acceptance of the #51 study and preview](https://github.com/KventinDorvardJP/project-shizuru/issues/51#issuecomment-7702713798), [#52](https://github.com/KventinDorvardJP/project-shizuru/issues/52) authorizes [local English in the same session](docs/specifications/rewrite-official-english.md) and an independent `-nosubs` switch for both games. Maintain CS3 in response to issues observed during play.
+**Rewrite+ is the second capture target.** The owner accepted [independent Japanese console capture in #48](https://github.com/KventinDorvardJP/project-shizuru/issues/48#issuecomment-7697923298) and [native positioning and diagnostic borders in #49](https://github.com/KventinDorvardJP/project-shizuru/issues/49#issuecomment-7699262407). The owner also [accepted #50 at `1bbcfa0`](https://github.com/KventinDorvardJP/project-shizuru/issues/50#issuecomment-7700651756) for opt-in Yomitan on those native cells and the Rewrite+ launcher presets. Following [the #51 study and preview](https://github.com/KventinDorvardJP/project-shizuru/issues/51#issuecomment-7702713798), the owner [accepted #52](https://github.com/KventinDorvardJP/project-shizuru/issues/52#issuecomment-7703885795) for [integrated English](docs/specifications/rewrite-official-english.md) and an independent `-nosubs` switch for both games. Maintain CS3 in response to issues observed during play.
+
+The owner [accepted #53](https://github.com/KventinDorvardJP/project-shizuru/issues/53#issuecomment-7705007984) and authorized [#54](https://github.com/KventinDorvardJP/project-shizuru/issues/54) in two steps. First verify private metadata lookup against both #52 policies, with operational fallback and persistent reviewed corrections. Then qualify only the additional direct-voice, single-literal hypotheses for marked evaluation. Strict eligibility stays fixed. Wider alignment and English renderer pagination remain open.
 
 **Cold Steel III — Extended Text Capture.** The owner [accepted #43 at `2e7d147`](https://github.com/KventinDorvardJP/project-shizuru/issues/43#issuecomment-7689933673) for fixed top-center official English on Active Voice, without character mapping, dictionary lookup or Auto placement. The [scope amendment](https://github.com/KventinDorvardJP/project-shizuru/issues/43#issuecomment-7689557101) discontinued scene captions and title cards. Their [offline research](docs/investigations/cs3-extended-text/README.md#scene-captions-and-title-cards) remains available.
 
@@ -395,7 +397,7 @@ This phase is complete when:
 
 ### Outside the scope of this phase
 
-- Construction of a Rewrite+ localization database.
+- A persistent bilingual Rewrite+ text corpus. The private metadata index has separate authorization under #54.
 - Redistribution or mutation of game resources, or publication of a persistent extracted dialogue corpus.
 - Universal localization database formats.
 - Translation providers for every supported game.
@@ -548,7 +550,7 @@ After establishing the core application, potential development tasks include:
 - Additional suitable remote localization sources.
 - Game-specific matching improvements.
 
-A local Rewrite+ localization database is a potential future extension rather than an initial development requirement.
+The [Rewrite+ metadata index](docs/specifications/rewrite-official-english.md#lookup-and-fallback) is optional for subtitle use. Capture and dictionary lookup remain independent.
 
 ### Additional language-learning functionality
 
