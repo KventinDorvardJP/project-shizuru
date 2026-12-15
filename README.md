@@ -90,7 +90,7 @@ dotnet build overlay/native -c Release
 .\.venv\Scripts\python.exe -m shizuru --game rewrite --indices
 ```
 
-Use the Japanese build above with a **1280 × 720 game client** fully within one monitor. Wait for `rewrite: ready`, focus the game and advance to a fresh page. Let the text finish appearing. Check the first and last outlines and the start of each wrapped row. The numbers are zero-based Unicode code-point positions in the captured body. A visual wrap adds no character. The speaker label is separate.
+Use the Japanese build above with a **1280 × 720 game client** fully within one monitor. The same diagnostic works when [Windows scales that window to 1600 × 900](#rewrite-display-scaling). Wait for `rewrite: ready`, focus the game and advance to a fresh page. Let the text finish appearing. Check the first and last outlines and the start of each wrapped row. The numbers are zero-based Unicode code-point positions in the captured body. A visual wrap adds no character. The speaker label is separate.
 
 The diagnostic is click-through. Advancing, hiding dialogue, opening Save or leaving the game clears the outlines. After returning to the game or restoring the window, advance to a fresh page. Press Ctrl+C to detach. Unsupported or incomplete layouts can still print in the console. See [native mapping evidence and limits](docs/investigations/rewrite-positioning.md).
 
@@ -99,7 +99,7 @@ The diagnostic is click-through. Advancing, hiding dialogue, opening Save or lea
 Use the verified [Japanese game and Python environment](#rewrite-console-capture) with a **1280 × 720 client** fully inside one monitor. Keep the current font and make sure the picture fills the client. No calibration, OCR or separate reader process is needed.
 
 1. Install x64 Node.js 22.12 or later and the x64 .NET 10 SDK with Windows Desktop support. For a new overlay installation run `npm.cmd --prefix overlay ci` from the repository root.
-2. **Build the presenter** with `npm.cmd --prefix overlay run build:native`. Rebuild once when upgrading from #50 or earlier to enable Rewrite+ subtitles.
+2. **Build the presenter** with `npm.cmd --prefix overlay run build:native`. Rebuild once when upgrading from before [#57](https://github.com/KventinDorvardJP/project-shizuru/issues/57) for display scaling support.
 3. Use the [GSM Yomitan bundle and dictionary setup](#in-game-yomitan-lookup). An existing Shizuru dictionary works for both games. Close settings before playing.
 
 With the [PowerShell alias](#everyday-powershell-launcher), run `shizuru -rewrite -nosubs` for lookup alone or add `-debug` for borders, zero-based indices and page status. Both save a private log. To run lookup alone without logging, use one of these commands from the repository root.
@@ -118,7 +118,22 @@ Wait for `rewrite: ready`, focus the game and advance to a **fresh page**. Let t
 
 Lookup needs a [complete, eligible native map](docs/investigations/rewrite-positioning.md) for an ordinary horizontal body of 1–128 BMP characters. The speaker is separate. The [owner confirmed lookup on wrapped dialogue](https://github.com/KventinDorvardJP/project-shizuru/issues/50#issuecomment-7700257954). See [lookup qualification and limits](docs/investigations/rewrite-yomitan.md).
 
+If the game keeps the first part of a page and **adds more text after an advance**, the previous map clears. The diagnostic reports `existing text in layout`. Lookup and subtitles resume on a fresh eligible page. An ordinary line wrap within one submission still works.
+
 Unsupported pages can still print in the terminal. If lookup is unavailable, check the bundle location, Japanese scanning and enabled dictionaries in `--yomitan-settings`. The [Python diagnostic](#rewrite-character-borders) also works without Yomitan.
+
+### Rewrite+ display scaling
+
+Keep the game at **1280 × 720** with its picture filling the window. Use the same `shizuru -rewrite` command on the laptop at **125%** and on the usual external display. No Windows scaling, game compatibility, profile or launcher changes are needed. Shizuru checks the foreground window and uses its measured client size.
+
+| Game client | Physical client | Expected behavior |
+| --- | --- | --- |
+| 1280 × 720 | 1280 × 720 | Original one-to-one positioning. |
+| 1280 × 720 | 1600 × 900 | Windows scales the window from 96 to 120 DPI. Shizuru maps borders and lookup to the displayed pixels. |
+
+When switching displays, keep the entire client on one monitor. Refocus the game, then advance to a **fresh page** after the window settles. The old page, popup and subtitle clear when the monitor, DPI, client size or focus changes. Moving the window within one monitor keeps the current page eligible.
+
+If nothing appears, run `shizuru -rewrite -debug` and check the terminal after `rewrite: ready`. Look for `viewport windowed`, the physical and logical sizes, and the window and monitor DPI. On the 125% laptop expect `physical 1600x900, logical 1280x720, DPI window 96, monitor 120`. If measurements are missing, stop Shizuru and rebuild the presenter. For an unavailable or mismatched viewport, check that a single monitor contains the full game client and the game is showing ordinary dialogue. Native 1600 × 900, letterboxed and unconfirmed layouts are withheld. The existing 1920 × 1080 path has offline evidence only. [Measurements and limits](docs/investigations/rewrite-dpi.md)
 
 ### Rewrite+ English subtitles
 
@@ -159,7 +174,7 @@ npm.cmd --prefix overlay start -- --game rewrite --full-client --gameplay --offi
 
 If a file or the reader is missing or incompatible, check the terminal message, correct the setup and restart Shizuru. Japanese capture and configured dictionary lookup continue independently. A page without a complete native map or supported correspondence gets no English literal. The [standalone #51 preview](docs/investigations/rewrite-english/PREVIEW.md) remains a separate research tool.
 
-If neither borders nor English appear in `-debug`, check the terminal for `overlay viewport 1280x720`. Windows 125% scaling can turn a game-reported 1280 × 720 into a physical 1600 × 900 client. The presenter rejects that size. In the [#54 check](docs/investigations/rewrite-index/README.md#owner-assisted-check), mapping resumed once the presenter saw 1280 × 720. After changing displays, focus the game and advance to a fresh page.
+If neither borders nor English appear in `-debug`, check the [display measurements](#rewrite-display-scaling). English still requires an eligible new Japanese page and a qualifying English result.
 
 ### Cold Steel III console capture
 

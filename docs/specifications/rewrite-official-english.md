@@ -2,7 +2,7 @@
 
 [Run the overlay](../../README.md#rewrite-english-subtitles) · [PowerShell presets](../../README.md#everyday-powershell-launcher) · [#54 verification and measurements](../investigations/rewrite-index/README.md) · [Issue #52](https://github.com/KventinDorvardJP/project-shizuru/issues/52) · [Accepted research and preview](https://github.com/KventinDorvardJP/project-shizuru/issues/51#issuecomment-7702713798)
 
-Use one Japanese Rewrite+ process in the tested 1280 × 720 window, current font and full client. The normal overlay can show English with or without Yomitan. The console, Python border diagnostic and [standalone preview](../investigations/rewrite-english/PREVIEW.md) remain separate launch modes.
+Use one Japanese Rewrite+ process in the tested 1280 × 720 game window, current font and full client. [Display scaling](../../README.md#rewrite-display-scaling) can give that window a 1600 × 900 physical client. The subtitle layer uses the measured physical client and has its own top-center placement and uncertainty cue. The normal overlay can show English with or without Yomitan. The console, Python border diagnostic and [standalone preview](../investigations/rewrite-english/PREVIEW.md) remain separate launch modes.
 
 ## Supported files
 

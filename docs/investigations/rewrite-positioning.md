@@ -2,6 +2,8 @@
 
 [Issue #49](https://github.com/KventinDorvardJP/project-shizuru/issues/49) · [Feasibility decision](https://github.com/KventinDorvardJP/project-shizuru/issues/49#issuecomment-7698442974) · [Run the diagnostic](../../README.md#rewrite-character-borders) · [Adapter](../../shizuru/engines/siglus/rewrite/)
 
+For the later distinction between game coordinates and displayed pixels, see [DPI-aware positioning in #57](rewrite-dpi.md). The observations below describe the original 1:1 client.
+
 **Finding, 2026-12-14.** Native mapping is feasible for completed ordinary horizontal scenario bodies on the tested Japanese PC build. The engine stores one layout record per ordinary character. Those records survive while text is hidden and even while a menu covers it. Matching the record contents alone would expose both unseen and obsolete cells.
 
 ## Scope and method
