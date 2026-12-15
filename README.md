@@ -131,7 +131,7 @@ Install the optional pinned reader once from the repository root. Launching Shiz
 npm.cmd --prefix overlay run build:native
 ```
 
-**Prepare the private index once** for faster first lookup. Run this at the repository root with Shizuru stopped. Substitute the folder containing the supported Japanese executable. Repeat after an incompatible generator change or to replace a damaged index.
+**Prepare the private index once** for faster first lookup and the additional voiced candidates. Run this at the repository root with Shizuru stopped, under the Windows account you use to play. Substitute the folder containing the supported Japanese executable. Repeat after an incompatible generator change or to replace a damaged index.
 
 ```powershell
 .\.venv\Scripts\python.exe -m shizuru.engines.siglus.rewrite.english_index build 'C:\Games\Key\Rewrite_PLUS'
@@ -145,9 +145,10 @@ The presets explicitly select **record-candidate** evaluation. A small amber **?
 
 - **RECORD ONLY** links one English literal by a unique voice and matching speaker after an unresolved script call.
 - **NARRATION** links one unvoiced literal after one of two matching helper calls, with matching surrounding script structure and a single following wait.
+- **VOICED CANDIDATE** uses the private index for a unique matching voice between two strict results. Both scripts have the same intervening instructions and wait structure despite differences in source line spacing.
 - **INFERRED POSITION** relies on position within matching script structure and passes the script boundary checks.
 
-Strict mode withholds the first two cases. Even a matching script wait cannot establish English window pagination. A candidate can include more or less than the English game would show. No adjacent records are added.
+Strict mode withholds the first three cases. Even a matching script wait cannot establish English window pagination. A candidate can include more or less than the English game would show. No adjacent records are added.
 
 For strict mode with lookup, or strict subtitles alone without Yomitan, run either command below. Replace `--gameplay` with `--indices` for diagnostics. Add `--rewrite-policy record-candidate` to either command to include the limited evaluation cases.
 
@@ -157,6 +158,8 @@ npm.cmd --prefix overlay start -- --game rewrite --full-client --gameplay --offi
 ```
 
 If a file or the reader is missing or incompatible, check the terminal message, correct the setup and restart Shizuru. Japanese capture and configured dictionary lookup continue independently. A page without a complete native map or supported correspondence gets no English literal. The [standalone #51 preview](docs/investigations/rewrite-english/PREVIEW.md) remains a separate research tool.
+
+If neither borders nor English appear in `-debug`, check the terminal for `overlay viewport 1280x720`. Windows 125% scaling can turn a game-reported 1280 × 720 into a physical 1600 × 900 client. The presenter rejects that size. In the [#54 check](docs/investigations/rewrite-index/README.md#owner-assisted-check), mapping resumed once the presenter saw 1280 × 720. After changing displays, focus the game and advance to a fresh page.
 
 ### Cold Steel III console capture
 

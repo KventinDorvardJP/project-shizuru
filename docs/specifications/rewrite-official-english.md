@@ -1,6 +1,6 @@
 # Rewrite+ official English in the overlay
 
-[Run the overlay](../../README.md#rewrite-english-subtitles) · [PowerShell presets](../../README.md#everyday-powershell-launcher) · [Issue #52](https://github.com/KventinDorvardJP/project-shizuru/issues/52) · [Accepted research and preview](https://github.com/KventinDorvardJP/project-shizuru/issues/51#issuecomment-7702713798)
+[Run the overlay](../../README.md#rewrite-english-subtitles) · [PowerShell presets](../../README.md#everyday-powershell-launcher) · [#54 verification and measurements](../investigations/rewrite-index/README.md) · [Issue #52](https://github.com/KventinDorvardJP/project-shizuru/issues/52) · [Accepted research and preview](https://github.com/KventinDorvardJP/project-shizuru/issues/51#issuecomment-7702713798)
 
 Use one Japanese Rewrite+ process in the tested 1280 × 720 window, current font and full client. The normal overlay can show English with or without Yomitan. The console, Python border diagnostic and [standalone preview](../investigations/rewrite-english/PREVIEW.md) remain separate launch modes.
 
@@ -25,7 +25,7 @@ The [optional requirements file](../../requirements-rewrite.txt) pins the pure P
 
 ## Lookup and fallback
 
-Run the [one-time local build](../../README.md#rewrite-english-subtitles) with the pinned reader and Python's SQLite. The [generator](../../shizuru/engines/siglus/rewrite/english_index.py) disassembles each uniquely paired scene once, applies both #52 policies and records outcomes, including abstentions. Each locator includes the scene, instruction PC, string ID, read flag, line, pool offset and length in UTF-16 units. Only full literals are supported. The file contains no dialogue. Preparation checks the completed temporary database, installation and generator before replacing `.local/rewrite/english.sqlite`. A failed build leaves the previous file in place.
+Run the [one-time local build](../../README.md#rewrite-english-subtitles) with the pinned reader and Python's SQLite under the Windows account used for gameplay. The [generator](../../shizuru/engines/siglus/rewrite/english_index.py) disassembles each uniquely paired scene once, applies both #52 policies and records outcomes, including abstentions. It adds [qualified direct voices](../investigations/rewrite-index/README.md#voiced-qualification) only to evaluation results where both policies lacked a structural match. Each locator includes the scene, instruction PC, string ID, read flag, line, pool offset and length in UTF-16 units. Only full literals are supported. The file contains no dialogue. Preparation checks the completed temporary database, installation and generator before replacing `.local/rewrite/english.sqlite`. A failed build leaves the previous file in place.
 
 Only use your own local build. Schema and application IDs, normalized generator source digest, pinned reader and profile, executable and package fingerprints, database integrity, foreign keys and a checksum over ordered metadata detect incompatible builds and accidental changes. Anyone able to rewrite the database could also recompute its checksum. Original archive fingerprints cannot authenticate arbitrary correspondence decisions. Keep the index, reviews and inspection output private.
 
@@ -34,7 +34,7 @@ The [provider](../../shizuru/engines/siglus/rewrite/english_provider.py) verifie
 | `backend` | Behavior |
 | --- | --- |
 | `sqlite` | Read the policy outcome by JP scene and PC. Check the observed identity and full body, scene pairing, both decoded digests and original instruction and string spans before publishing. Empty, ambiguous or unsupported matches stay unavailable. |
-| `fallback` | A missing, incompatible, damaged or inaccessible index selects the [#52 reader](../../shizuru/engines/siglus/rewrite/english.py) for this attachment. See `fallback_reason`. Rebuild offline and restart Shizuru to use the index again. |
+| `fallback` | A missing, incompatible, damaged or inaccessible index selects the [#52 reader](../../shizuru/engines/siglus/rewrite/english.py) for this attachment. See `fallback_reason`. For `index-unreadable`, check file access under the launcher account. Rebuild offline and restart Shizuru to use the index again. |
 | `correction` | A reviewed key takes precedence, including during fallback. Recheck the bound source and target against the original packages. Withholding and conflicting evidence are final. |
 
 Changing an archive, losing native identity or disagreeing with a decoded source suppresses English. Restart after correcting setup. Capture and Yomitan remain independent. There is no network or automatic rebuild.
@@ -63,7 +63,9 @@ $review = @('--review-method', $method, '--reason', $reason, '--reviewer', $revi
 
 The [review tool](../../shizuru/engines/siglus/rewrite/english_corrections.py) writes `.local/rewrite/corrections.json` separately. It binds the decision to the original method, both archive fingerprints, exact locators, scene and literal digests and review details. A replacement requires an unclaimed original literal in the paired scene with the same supported page context. It preserves policy eligibility and uncertainty. Duplicate or conflicting reviews cannot be stacked. No text field can replace the official literal.
 
-Stop Shizuru before editing, keep a private backup and restart to load the new snapshot. To undo a review, remove just that entry from the `corrections` array or restore the backup. Rebuilding the index never removes reviews. A malformed or unreadable review file blocks English setup. A binding conflict withholds that key. Check the file and re-review the original evidence before retrying.
+For a `voiced-candidate`, only withholding is supported. Use `--policy record-candidate` with the working index and supply the exact active English locator. The voice is unique in the English scene, so there is no second target with the same voice. Strict mode and the #52 fallback already withhold these keys.
+
+Stop Shizuru before editing, keep a private backup and restart to load the new snapshot. To undo a review, remove just that entry from the `corrections` array or restore the backup. Rebuilding the index never removes reviews. A malformed or unreadable review file blocks English setup. A binding conflict withholds that key. Check the file and re-review the original evidence before retrying. If a writer was interrupted, confirm no other review command is running before removing an abandoned `corrections.lock`.
 
 ## Selection and meaning
 
@@ -76,6 +78,7 @@ The Electron option `--official-english` enables the output. On Rewrite+ the def
 | `anchored-structure` | Inferred position inside a matching interval with supported script boundary | Show with ? | Show with ? |
 | `record-only` | Unique matching voice and speaker with an unresolved matching prior helper | Withhold | Show with ? |
 | `narration-candidate` | Unvoiced, unnamed literal with one of the [two observed helper forms](https://github.com/KventinDorvardJP/project-shizuru/issues/52#issuecomment-7703295239), matching operands, surrounding structure and following wait | Withhold | Show with ? |
+| `voiced-candidate` | Indexed only. One matching unique voice, speaker and literal between waits, with [matching compiled intervals between strict results](../investigations/rewrite-index/README.md#voiced-qualification) | Withhold | Show with ? |
 | Unavailable | Missing, incompatible or contradictory evidence | Withhold | Withhold |
 
 The [owner requested a clean subtitle](https://github.com/KventinDorvardJP/project-shizuru/issues/52#issuecomment-7703089982). The amber question mark is outside the English text. Diagnostic status and private logs carry the page and method. A popup can temporarily hide the status method. The top-center layer wraps plain text, reduces type size on overflow and warns if the body still clips. It keeps the official literal, including omissions, rewrites or mistranslations. **No method proves English renderer pagination.** The candidate may be longer or shorter than an English runtime page. The explicit exceptions apply only to this provider and never authorize appending neighbouring records.
