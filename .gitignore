@@ -5,3 +5,7 @@ __pycache__/
 node_modules/
 overlay/native/bin/
 overlay/native/obj/
+
+.env
+.env.*
+!.env.example
