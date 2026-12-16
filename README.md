@@ -389,7 +389,7 @@ Use the qualified Japanese Steam build 16668702 in **1920 × 1080 borderless** m
 npm.cmd --prefix overlay start -- --full-client --indices --yomitan --mouse-lookup --hybrid-ocr --official-english --log
 ```
 
-Hold **Shift** and pause the cross over a Japanese character. Where dictionary OCR is available, keep holding Shift while it runs. Once the entry appears, keep Shift down and move onto the popup. **Roll the wheel over the entry** to scroll it in either direction without changing the selected word. The wheel stays with the popup at the top and bottom of the article. Anywhere else it goes to CS3. Clicks and mouse movement still reach the game, even over the popup.
+Hold **Shift** and pause the cross over a Japanese character. Where dictionary OCR is available, keep holding Shift while it runs. **As soon as the entry appears, roll the wheel anywhere in the CS3 window.** You can leave the pointer on the character or move onto the popup. Scrolling keeps the same word selected, even at the top and bottom of the article. With no visible entry the wheel goes to CS3. Clicks and mouse movement still reach the game, even over the popup.
 
 With the mouse still, use **Left/Right** for reading order and **Up/Down** to scroll a visible popup. Release **Shift** to dismiss and restore normal wheel input. After a focus or viewport change, open a fresh page or make a new selection. Camera-active dialogue and choices remain unqualified. Omit `--mouse-lookup` for keyboard-only lookup. If mouse setup fails, the terminal reports the cause and keyboard lookup and capture continue. [Mouse lookup contract](docs/specifications/cs3-positioning-contract.md#opt-in-mouse-lookup)
 

@@ -5,7 +5,7 @@ internal readonly record struct PopupFrame(int Request, Rectangle Popup);
 
 // Rewrite Reader native/Program.cs and native/PopupWheel.cs (owner-authorized).
 // All state belongs to the presenter thread, including the low-level mouse callback.
-internal sealed class PopupWheel(Func<Point?> wheelOrigin)
+internal sealed class PopupWheel(Func<Point?> wheelOrigin, bool clientWide)
 {
     private int lastRequest;
 
@@ -24,7 +24,7 @@ internal sealed class PopupWheel(Func<Point?> wheelOrigin)
                 box.X <= width - box.Width && box.Y <= height - box.Height));
     }
 
-    private Rectangle popup;
+    private Rectangle wheelArea;
     private byte[]? bitmap;
     private int stride;
     private int pending;
@@ -34,16 +34,16 @@ internal sealed class PopupWheel(Func<Point?> wheelOrigin)
     public int PopupRequest => bitmap is null ? 0 : lastRequest;
 
     // Only called after UpdateLayeredWindow and SetWindowPos succeeded.
-    public void Show(PopupFrame frame, byte[] pixels, int width)
+    public void Show(PopupFrame frame, byte[] pixels, int width, int height)
     {
         if (frame.Request != lastRequest) pending = 0;
         lastRequest = frame.Request;
-        if (frame.Popup.IsEmpty)
+        if (frame.Popup.IsEmpty || (clientWide && !HasPopupPixels(frame.Popup, pixels, width)))
         {
             HidePopup();
             return;
         }
-        popup = frame.Popup;
+        wheelArea = clientWide ? new Rectangle(0, 0, width, height) : frame.Popup;
         bitmap = pixels;
         stride = width * 4;
         if (hook != IntPtr.Zero || unavailable) return;
@@ -54,6 +54,16 @@ internal sealed class PopupWheel(Func<Point?> wheelOrigin)
             unavailable = true;
             Console.Error.WriteLine($"Popup wheel unavailable ({new Win32Exception().Message}).");
         }
+    }
+
+    // CS3 can scroll over transparent space. Confirm the entry itself has
+    // painted pixels before granting the full client, outside the hook.
+    private static bool HasPopupPixels(Rectangle box, byte[] pixels, int width)
+    {
+        for (int y = box.Top; y < box.Bottom; y++)
+        for (int x = box.Left; x < box.Right; x++)
+            if (pixels[(y * width + x) * 4 + 3] != 0) return true;
+        return false;
     }
 
     public void HidePopup()
@@ -75,7 +85,7 @@ internal sealed class PopupWheel(Func<Point?> wheelOrigin)
             var mouse = Marshal.PtrToStructure<MouseEvent>(data);
             int x = mouse.Position.X - origin.X, y = mouse.Position.Y - origin.Y;
             int delta = unchecked((short)(mouse.Data >> 16));
-            if (delta != 0 && popup.Contains(x, y) && bitmap[y * stride + x * 4 + 3] != 0)
+            if (delta != 0 && wheelArea.Contains(x, y) && (clientWide || bitmap[y * stride + x * 4 + 3] != 0))
             {
                 // Drain on the input timer. Never touch the pipe in the hook.
                 pending += delta;

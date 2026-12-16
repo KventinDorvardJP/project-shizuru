@@ -13,7 +13,7 @@ function lookupCells({ text, indices, cells }) {
   }).sort((left, right) => left.index - right.index);
 }
 
-// Only pixels wholly inside the popup and the physical client can own wheel input.
+// Clip the visible entry to whole pixels inside the physical client.
 function popupRect(bounds, view) {
   if (!bounds || !view) return null;
   const { x, y, width, height } = bounds;

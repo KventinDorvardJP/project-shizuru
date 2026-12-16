@@ -240,7 +240,8 @@ internal static class Fixture
                 sample.GetProperty("pointer").GetRawText() == "[10,20]", "CS3 mouse permit");
             Paint(1, 0, 1, default);
             Paint(1, 0, 1, new Rectangle(10, 20, 1920, 5));
-            Check(window.Shown && Win32.Mouse is null, "CS3 selection-only or out-of-client popup");
+            Paint(1, 0, 1, new Rectangle(100, 20, 5, 5));
+            Check(window.Shown && Win32.Mouse is null, "CS3 selection-only, out-of-client or unpainted popup");
             using var frame = new MemoryStream();
             using var writer = new BinaryWriter(frame);
             foreach (int value in new[] { 10, 1, 1920, 1080, 0, 1, 10, 20, 5, 5 }) writer.Write(value);
@@ -250,11 +251,14 @@ internal static class Fixture
             tracker.Present(1, 1920, 1080, pixels, 8, null, null);
             Check(tracker.ExitCode == 0 && window.Shown && subtitles.Shown && Win32.Mouse is not null,
                 "CS3 tagged popup and independent subtitle");
-            Check(!Win32.Wheel(15, 20) && !Win32.Wheel(11, 20) && !Win32.Wheel(10, 20, 0x0201) &&
-                !Win32.Wheel(10, 20, 0x020E), "CS3 outside, transparent, click and horizontal pass-through");
-            foreach (int delta in new[] { -120, -120, 120, 120, 60 })
+            Check(!Win32.Wheel(-1, 20) && !Win32.Wheel(1920, 20) && !Win32.Wheel(10, -1) &&
+                !Win32.Wheel(10, 1080) && !Win32.Wheel(10, 20, 0x0201) && !Win32.Wheel(900, 500, 0x020E),
+                "CS3 outside-client, click and horizontal pass-through");
+            // Selected cell, gap, transparent and opaque popup pixels, and both client corners.
+            foreach (var (x, y, delta) in new[] { (15, 20, -120), (120, 40, -120), (11, 20, 120),
+                (10, 20, 120), (0, 0, 60), (1919, 1079, -60) })
             {
-                Check(Win32.Wheel(10, 20, delta: delta), "CS3 vertical wheel");
+                Check(Win32.Wheel(x, y, delta: delta), "CS3 client-wide vertical wheel");
                 var scroll = poll();
                 Check(scroll.GetProperty("wheel").GetInt32() == delta && scroll.GetProperty("request").GetInt32() == 1 &&
                     scroll.GetProperty("lookupInput").GetInt32() == 1 && scroll.GetProperty("pointer").ValueKind == JsonValueKind.Null,

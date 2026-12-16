@@ -134,7 +134,7 @@ internal sealed class Tracker : IDisposable
         this.subtitles = subtitles;
         this.mouseSession = mouseSession;
         if (rewriteMode) rewrite = new RewriteInput();
-        popup = new PopupWheel(WheelOrigin);
+        popup = new PopupWheel(WheelOrigin, clientWide: !rewriteMode);
         inputTimer.Tick += (_, _) => PollLookupInput();
         eventCallback = OnWindowEvent;
         foregroundHook = Win32.SetWinEventHook(3, 3, IntPtr.Zero, eventCallback, 0, 0, 0);
@@ -579,7 +579,7 @@ internal sealed class Tracker : IDisposable
         {
             lookupShowing = lookup;
             if (lookup && frame is { } displayed && (Rewrite || mouse?.Active == true))
-                popup.Show(displayed, pixels, width);
+                popup.Show(displayed, pixels, width, height);
             else popup.HidePopup();
             ExpireRewriteMap();
         }

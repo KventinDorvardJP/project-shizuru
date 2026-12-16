@@ -124,6 +124,10 @@ test('CS3 mouse travel keeps the article across gaps and over other blocks, with
   assert.deepEqual(rect, [0, 13, 400, 50]);
   lookup.setPopup(selected.id, true);
   t.mock.timers.tick(100);
+  send({ pointer: [36, 104] }); // Wheel arrives before another cell settles.
+  assert.equal(send({ wheel: -120 }), 1);
+  t.mock.timers.tick(100);
+  assert.deepEqual(lookup.selection(), selected);
   for (const pointer of [[36, 104], [38, 92], [40, 66], [38, 35]]) {
     send({ pointer });
     t.mock.timers.tick(16);

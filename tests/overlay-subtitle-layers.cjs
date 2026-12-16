@@ -213,24 +213,27 @@ if (!process.versions.electron) {
       assert.equal(await lookupContents.executeJavaScript('lookupTarget.textContent'), expectedText);
       await showPopup(id);
       await waitFor(10, start, frame => frame.request === id && frame.popupWidth === 120);
-      input(gate, true, [], [750, 175]); // Gap.
-      input(gate, true, [], [800, 140]); // Another character underneath the popup.
-      await delay(90);
-      assert.equal(await lookupContents.executeJavaScript('request'), id);
-      const moved = records.length;
-      await lookupContents.executeJavaScript("popupFrame().style.left = '770px'");
-      await waitFor(10, moved, frame => frame.request === id && frame.popupX === 770);
       const scroll = async (steps, before, after, key) => {
         const result = new Promise(resolve => events.once('scrolled', resolve));
         if (key) input(gate, true, [key]);
         else send(gate, id, -120 * steps);
         assert.deepEqual(await result, { id, steps, before, after, max: 96 });
       };
+      // Scroll in place on the selected character, then throughout the client.
       await scroll(-1, 0, 0);
       await scroll(1, 0, 48);
+      input(gate, true, [], [pointer[0] + 1, pointer[1]]);
       await scroll(1, 48, 96);
+      input(gate, true, [], [750, 175]); // Gap.
       await scroll(1, 96, 96);
+      input(gate, true, [], [1919, 1079]); // Clear pixel far from either target.
       await scroll(-1, 96, 48);
+      input(gate, true, [], [800, 140]); // Another character underneath the popup.
+      await delay(90);
+      assert.equal(await lookupContents.executeJavaScript('request'), id);
+      const moved = records.length;
+      await lookupContents.executeJavaScript("popupFrame().style.left = '770px'");
+      await waitFor(10, moved, frame => frame.request === id && frame.popupX === 770);
       await scroll(-1, 48, 0);
       await scroll(1, 0, 48, 'down');
       await scroll(-1, 48, 0, 'up');
