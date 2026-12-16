@@ -11,8 +11,8 @@ const { DiagnosticLog, forwardStream } = require('./diagnostic-log.cjs');
 const { parseOptions } = require('./options.cjs');
 const { OverlayState } = require('./state.cjs');
 const { configureSurface, createSurface } = require('./surface.cjs');
-const { LookupState } = require('./lookup-state.cjs');
-const { RewriteState, RewriteLookup, popupRect } = require('./rewrite.cjs');
+const { LookupState, popupRect } = require('./lookup-state.cjs');
+const { RewriteState, RewriteLookup } = require('./rewrite.cjs');
 const { sameVisibleSubtitle } = require('./subtitle-placement.js');
 
 const root = resolve(__dirname, '..');
@@ -67,6 +67,7 @@ let ocrGesture = 0;
 let pendingShift;
 let mouseId;
 let mouseCapability = false;
+let mouseWheel = false;
 let mouseReady = false;
 const frameTiming = { scenes_painted: 0, bitmaps_sent: 0, bytes_sent: 0,
   first_bitmap_total_ms: 0, first_bitmap_max_ms: 0, pipe_total_ms: 0, pipe_max_ms: 0,
@@ -263,7 +264,12 @@ function update() {
         viewport_epoch: state.view.epoch, position_revision: state.positionRevision });
     }
     if (selection) overlayMessage(`Lookup ${readingLabel()} cell ${selection.box.index}, request ${selection.id}.`);
-    renderLayer(overlayLayer, next && { ...next, targetKey, subtitle: null, lookupGate: lookup.gate, lookupHold }, key);
+    const wheel = selection && (rewrite || (mouseWheel && mouseReady && state.view.State === 'fullscreen-window'));
+    // A notice or status repaint can keep the same dictionary request. The
+    // renderer won't repeat an unchanged popup's bounds for that selection.
+    const rect = wheel && overlayLayer.scene?.selection?.id === selection.id ? overlayLayer.scene.popupRect : null;
+    renderLayer(overlayLayer, next && { ...next, targetKey, subtitle: null, lookupGate: lookup.gate, lookupHold,
+      wheel: Boolean(wheel), popupRect: rect }, key);
   }
   updateSubtitle(next);
   clearTimeout(noticeTimeout);
@@ -329,7 +335,8 @@ function paint(layer, image) {
   clearTimeout(layer.timeout);
   if (!scene.selection) layer.surface.webContents.stopPainting();
   const guardedLookup = scene.selection && scene.lookupHold !== undefined;
-  const kind = rewriteSubtitle ? 12 : scene.mapped ? 10 : layer === subtitleLayer ? 8 : guardedLookup ? 9 : scene.selection ? 4 : 2;
+  const popupFrame = scene.mapped || (guardedLookup && scene.wheel);
+  const kind = rewriteSubtitle ? 12 : popupFrame ? 10 : layer === subtitleLayer ? 8 : guardedLookup ? 9 : scene.selection ? 4 : 2;
   command(kind, rewriteSubtitle || scene.mapped || scene.selection ? scene.lookupGate : epoch, width, height);
   if (rewriteSubtitle) {
     // A clear can be queued behind this bitmap. The presenter also checks
@@ -338,7 +345,7 @@ function paint(layer, image) {
     guard.writeUInt32LE(scene.pageId);
     guard.write(scene.sessionId, 4, 16, 'hex');
     tracker.stdin.write(guard);
-  } else if (scene.mapped) {
+  } else if (popupFrame) {
     const guard = Buffer.alloc(24);
     guard.writeInt32LE(scene.selection ? scene.lookupHold : -1);
     guard.writeInt32LE(scene.selection?.id ?? 0, 4);
@@ -375,7 +382,7 @@ async function stop(code) {
   log?.record('overlay-stopping', { exit_code: code });
   const { surface } = overlayLayer;
   clearTimeout(mapTimeout);
-  if (rewrite && state.map && tracker?.stdin.writable) command(3);
+  if ((rewrite ? state.map : lookup.page) && tracker?.stdin.writable) command(3);
   if (lookup.setPage(null) && surface && !surface.isDestroyed() && !surface.webContents.isDestroyed()) {
     surface.webContents.send('dismiss-lookup');
   }
@@ -468,7 +475,7 @@ async function start() {
     contents.ipc.on('lookup-popup', (event, popup) => {
       if (stopping || event.senderFrame !== contents.mainFrame || mapExpired() ||
           !lookup.setPopup(popup.id, popup.visible)) return;
-      if (rewrite) {
+      if (overlayLayer.scene?.wheel) {
         const { scene } = overlayLayer;
         const rect = popup.visible ? popupRect(popup.bounds, state.view) : null;
         if (scene?.selection?.id !== popup.id) return;
@@ -477,7 +484,7 @@ async function start() {
           // earlier selection-only paint racing this asynchronous reply.
           renderLayer(overlayLayer, { ...scene, popupRect: rect }, scene.key);
         }
-        if (logMode === 'full') log.record('rewrite-popup', { ...readingIdentity(), request: popup.id,
+        if (rewrite && logMode === 'full') log.record('rewrite-popup', { ...readingIdentity(), request: popup.id,
           captured_index: scene.selection.box.index, visible: popup.visible, query: popup.query, bounds: rect });
       }
       const form = state.testTarget();
@@ -524,6 +531,8 @@ async function start() {
     if (stopping) return;
     if (snapshot.mouseCapability !== undefined) {
       mouseCapability = snapshot.mouseCapability === true;
+      mouseWheel = mouseCapability && snapshot.popupWheel === true;
+      if (mouseCapability && !mouseWheel) overlayMessage('Rebuild the native presenter for CS3 popup wheel scrolling.');
       enableMouseIfReady();
       return;
     }
@@ -536,11 +545,12 @@ async function start() {
       return;
     }
     if (snapshot.lookupInput !== undefined) {
-      if (rewrite) {
+      if (rewrite || (mouseWheel && mouseReady && snapshot.pointerActive)) {
         if (snapshot.epoch === state.view?.epoch && !mapExpired()) {
+          if (snapshot.wheel !== undefined && snapshot.lookupHold !== lookupHold) return;
           lookup.route(snapshot, () => overlayLayer.scene?.popupRect, onInput);
         }
-      } else onInput(snapshot);
+      } else if (snapshot.wheel === undefined) onInput(snapshot);
       return;
     }
     function onInput(snapshot) {
@@ -587,8 +597,10 @@ async function start() {
         const { id } = lookup.selection();
         void scrollPopup(id, steps).then(result => {
           if (!stopping && lookup.request === id && result && log && !mapExpired()) {
-            if (rewrite && logMode === 'full') log.record('rewrite-scroll', { ...readingIdentity(), request: id,
-              input: 'wheel', steps, ...result });
+            if (snapshot.wheel !== undefined && logMode === 'full') {
+              log.record(rewrite ? 'rewrite-scroll' : 'mouse-lookup-scroll', { ...readingIdentity(),
+                request: id, input: 'wheel', steps, ...result });
+            }
             overlayMessage(`Lookup scroll ${id}: ${result.before} to ${result.after}, max ${result.max}.`);
           }
         }).catch(error => { if (!stopping && lookup.request === id) overlayMessage(`Lookup scroll: ${error.message}`); });
@@ -669,13 +681,14 @@ async function start() {
     if (['notebook', 'notebook-hook', 'notebook-ocr', 'notebook-native',
       'book', 'book-hook', 'book-ocr', 'book-native',
       'profile', 'profile-hook', 'profile-ocr', 'profile-native',
+      'quest', 'quest-hook', 'quest-native',
       'battle', 'battle-hook', 'battle-ocr', 'battle-native'].includes(event.type)) {
       if (stopping || event.session_id !== state.session?.session_id) return;
       const { type, cells, text, identity, lookup_text, lookup_indices, ...detail } = event;
       if (cells) detail.cell_count = cells.length;
       log?.record(type, detail);
       console.error(JSON.stringify({ type, ...detail }));
-      if (['notebook', 'battle', 'book', 'profile'].includes(type)) {
+      if (['notebook', 'battle', 'book', 'profile', 'quest'].includes(type)) {
         state.backend(event);
         update();
       }
@@ -683,7 +696,8 @@ async function start() {
     }
     if (event.type === 'active-voice-hook' || event.type === 'active-voice' ||
         event.type === 'translation-active-voice' || event.type === 'translation-provider' ||
-        event.type === 'translation-page' || event.type === 'translation-battle') {
+        event.type === 'translation-page' || event.type === 'translation-battle' ||
+        event.type === 'translation-quest') {
       if (stopping || event.session_id !== state.session?.session_id) return;
       const { type, text, ...metadata } = event;
       log?.record(type, metadata);
@@ -691,6 +705,7 @@ async function start() {
         if (event.state !== 'ready') overlayMessage('Active Voice display observer unavailable.');
       } else if (type === 'translation-provider') {
         const label = event.provider === 'cs3-active-voice' ? 'Active Voice English'
+          : event.provider === 'cs3-quest' ? 'Quest English'
           : event.provider === 'cs3-battle' ? 'Battle panel English' : 'Local official English';
         overlayMessage(event.state === 'ready' ? `${label} is ready.`
           : `${label} unavailable (${event.reason}).`, event.state === 'ready');

@@ -1,7 +1,8 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { parseOptions } = require('../overlay/options.cjs');
-const { RewriteState, RewriteLookup, popupRect } = require('../overlay/rewrite.cjs');
+const { RewriteState, RewriteLookup } = require('../overlay/rewrite.cjs');
+const { popupRect } = require('../overlay/lookup-state.cjs');
 const { viewportStatus } = require('../overlay/state.cjs');
 
 const session = { type: 'session-start', game: 'rewrite', session_id: 'a'.repeat(32), pid: 17 };

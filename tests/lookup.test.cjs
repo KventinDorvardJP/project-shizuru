@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { LookupState } = require('../overlay/lookup-state.cjs');
+const { LookupState, popupRect } = require('../overlay/lookup-state.cjs');
 const { parseOptions } = require('../overlay/options.cjs');
 const { OverlayState } = require('../overlay/state.cjs');
 
@@ -98,6 +98,73 @@ test('only the current visible result can scroll and repeat leaves selection unc
   input(lookup, ['right']);
   assert.equal(lookup.setPopup(selection.id, true), false);
   assert.equal(input(lookup, ['down']), 0);
+});
+
+test('CS3 mouse travel keeps the article across gaps and over other blocks, without delaying keys', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const lookup = new LookupState();
+  const block = (text, y) => ({ text, cells: [0, 1].map(index =>
+    ({ index, x: 10 + index * 20, y, width: 20, height: 20 })) });
+  const blocks = [block('本日', 20), block('東京', 100)];
+  lookup.setPage({ key: 'group', blocks });
+  const view = { Width: 1920, Height: 1080 };
+  let rect;
+  const send = fields => {
+    let steps = 0;
+    lookup.route({ lookupInput: lookup.gate, lookupHold: 0, request: lookup.request,
+      shift: true, pointerActive: true, pointer: null, keys: [], ...fields },
+    () => rect, event => { steps = lookup.input(event); });
+    return steps;
+  };
+  send({ pointer: [16, 104] });
+  const selected = lookup.selection();
+  assert.equal(selected.box.blockIndex, 1);
+  send({ pointer: [16, 28] }); // A result arrives over another block during hover.
+  rect = popupRect({ x: -10, y: 12.5, width: 410, height: 50.5 }, view);
+  assert.deepEqual(rect, [0, 13, 400, 50]);
+  lookup.setPopup(selected.id, true);
+  t.mock.timers.tick(100);
+  for (const pointer of [[36, 104], [38, 92], [40, 66], [38, 35]]) {
+    send({ pointer });
+    t.mock.timers.tick(16);
+  }
+  t.mock.timers.tick(100);
+  assert.equal(send({ wheel: 120 }), -1);
+  assert.equal(send({ wheel: -120 }), 1);
+  assert.equal(send({ wheel: -60 }), 0.5);
+  assert.equal(send({ wheel: 120, request: selected.id - 1 }), 0);
+  assert.equal(send({ wheel: 120, shift: false }), 0);
+  assert.equal(send({ wheel: 120, pointerActive: false }), 0);
+  assert.equal(send({ wheel: 120, lookupInput: lookup.gate - 1 }), 0);
+  assert.equal(send({ wheel: NaN }), 0);
+  assert.equal(send({ keys: ['down'], pointer: [38, 35] }), 1);
+  assert.deepEqual(lookup.selection(), selected);
+  send({ pointer: [36, 104] });
+  send({ keys: ['left'] });
+  t.mock.timers.tick(100);
+  assert.equal(lookup.selection().text, '本日');
+  assert.equal(lookup.selection().box.index, 1);
+  assert.equal(send({ wheel: -120, request: selected.id }), 0);
+  assert.equal(lookup.setPopup(selected.id, true), false);
+  rect = null;
+  send({ pointer: [70, 80] });
+  t.mock.timers.tick(100);
+  assert.equal(lookup.selection(), null);
+  send({ pointer: [10, 104] });
+  send({ pointer: [36, 104] });
+  input(lookup, [], false); // The presenter revokes the mouse before sending release.
+  t.mock.timers.tick(100);
+  assert.equal(lookup.selection(), null);
+  send({ pointer: [10, 104] });
+  send({ pointer: [36, 104] });
+  lookup.clearPointer();
+  t.mock.timers.tick(100);
+  assert.equal(lookup.selection(), null);
+  send({ pointer: [10, 104] });
+  send({ pointer: [36, 104] });
+  lookup.setPage({ key: 'next', blocks });
+  t.mock.timers.tick(100);
+  assert.equal(lookup.selection(), null);
 });
 
 test('replacement with identical text rejects old input and popup results', () => {

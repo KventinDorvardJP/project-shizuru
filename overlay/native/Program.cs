@@ -18,7 +18,7 @@ internal static class Program
         Guid? mouseSession = args.Length == 1 && Guid.TryParseExact(args[0], "D", out var session) ? session : null;
         using var tracker = new Tracker(window, subtitles, mouseSession, args is ["--rewrite"]);
         _ = window.Handle;
-        if (mouseSession.HasValue) Console.WriteLine("{\"mouseCapability\":true}");
+        if (mouseSession.HasValue) Console.WriteLine("{\"mouseCapability\":true,\"popupWheel\":true}");
         var input = new Thread(() => ReadCommands(Console.OpenStandardInput(), window, tracker)) { IsBackground = true };
         input.Start();
         Application.Run();
@@ -45,9 +45,9 @@ internal static class Program
                         window.Invoke(() => tracker.SetTarget(checked((uint)argument), width));
                         break;
                     case 2 or 4 or 8 or 9 or 10 or 12 when tracker.IsSupportedSize(width, height) &&
-                        (command == 2 || (command is 10 or 12) == tracker.Rewrite):
+                        (command is 2 or 10 || (command == 12) == tracker.Rewrite):
                         int? hold = command is 9 or 10 ? reader.ReadInt32() : null;
-                        RewriteFrame? frame = command == 10 ? new(reader.ReadInt32(),
+                        PopupFrame? frame = command == 10 ? new(reader.ReadInt32(),
                             new Rectangle(reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32())) : null;
                         uint page = command == 12 ? reader.ReadUInt32() : 0;
                         string? attachment = command == 12 ? Convert.ToHexStringLower(reader.ReadBytes(16)) : null;
@@ -101,6 +101,7 @@ internal sealed class Tracker : IDisposable
     private readonly Guid? mouseSession;
     private MouseLookup? mouse;
     private readonly RewriteInput? rewrite;
+    private readonly PopupWheel popup;
     private MemoryMappedViewAccessor? subtitlePermit;
     private uint subtitlePage;
     public bool Rewrite => rewrite is not null;
@@ -132,7 +133,8 @@ internal sealed class Tracker : IDisposable
         this.window = window;
         this.subtitles = subtitles;
         this.mouseSession = mouseSession;
-        if (rewriteMode) rewrite = new RewriteInput(WheelOrigin);
+        if (rewriteMode) rewrite = new RewriteInput();
+        popup = new PopupWheel(WheelOrigin);
         inputTimer.Tick += (_, _) => PollLookupInput();
         eventCallback = OnWindowEvent;
         foregroundHook = Win32.SetWinEventHook(3, 3, IntPtr.Zero, eventCallback, 0, 0, 0);
@@ -337,7 +339,8 @@ internal sealed class Tracker : IDisposable
             RevokeMouse();
             if (lookupShowing || (Rewrite && lookupGate != 0)) ConcealOverlay();
             if (Rewrite) ConcealSubtitles();
-            rewrite?.ResetSelection();
+            rewrite?.ResetPointer();
+            popup.ResetSelection();
         }
         if (nextGate == 0) rewrite?.Retire();
         lookupGate = nextGate;
@@ -374,7 +377,9 @@ internal sealed class Tracker : IDisposable
         // The hook runs on this window thread. Reject moves/resizes even before
         // the corresponding WinEvent has arrived and the overlay has followed.
         if (!lookupShowing || !shift || lookupGate == 0 || last is not { } view ||
+            (rewrite is null ? mouse?.Active != true : !rewrite.Fresh) ||
             target != Win32.GetForegroundWindow() || !KeyDown(0x10) ||
+            !Win32.IsWindowVisible(target) || Win32.IsIconic(target) ||
             !Win32.IsWindowVisible(window.Handle) || MeasureClient(target, allowProbeCreation: false) != view) return null;
         return new Point(view.X, view.Y);
     }
@@ -407,6 +412,7 @@ internal sealed class Tracker : IDisposable
         var previous = mouse;
         mouse = null;
         if (previous is null) return;
+        popup.HidePopup();
         try { previous.Dispose(); }
         finally
         {
@@ -438,13 +444,12 @@ internal sealed class Tracker : IDisposable
         if (Rewrite && (lookupGate == 0 || !rewrite!.Enabled)) return;
         var held = target != IntPtr.Zero && target == Win32.GetForegroundWindow() && KeyDown(0x10);
         Point? pointer = null;
-        int wheel = 0;
+        int wheel = popup.TakeWheel();
         if (rewrite is not null)
         {
             if (held && last is { } view && Win32.GetCursorPos(out var screen))
             {
                 pointer = rewrite.Sample(new Point(screen.X - view.X, screen.Y - view.Y));
-                wheel = rewrite.TakeWheel();
                 // Input can precede the location event or tracking timer. Only
                 // remeasure on a pending sample, including a queued wheel.
                 if (pointer.HasValue || wheel != 0 || syncInput)
@@ -496,18 +501,18 @@ internal sealed class Tracker : IDisposable
         }
         if (shift != held || (lookupGate != 0 && (syncInput || keys.Count > 0 || pointer.HasValue)))
             Console.WriteLine(JsonSerializer.Serialize(new { lookupInput = lookupGate, epoch, lookupHold, shift = held, keys,
-                pointerActive = Rewrite ? held : mouse?.Active == true, request = rewrite?.PopupRequest,
+                pointerActive = Rewrite ? held : mouse?.Active == true, request = popup.PopupRequest,
                 pointer = pointer is Point point ? new[] { point.X, point.Y } : null }));
-        if (rewrite is not null && wheel != 0)
+        if (wheel != 0 && held && popup.PopupRequest != 0 && WheelOrigin() is not null)
             Console.WriteLine(JsonSerializer.Serialize(new { lookupInput = lookupGate, epoch, lookupHold, shift = true,
-                keys = Array.Empty<string>(), pointerActive = true, pointer = (int[]?)null, request = rewrite.PopupRequest, wheel }));
+                keys = Array.Empty<string>(), pointerActive = true, pointer = (int[]?)null, request = popup.PopupRequest, wheel }));
         shift = held;
         syncInput = false;
     }
 
     public void ConcealOverlay()
     {
-        rewrite?.HidePopup();
+        popup.HidePopup();
         lookupShowing = false;
         window.Conceal();
     }
@@ -547,28 +552,35 @@ internal sealed class Tracker : IDisposable
         ExpireRewriteMap();
     }
 
-    public void Present(int identity, int width, int height, byte[] pixels, int command, int? hold, RewriteFrame? frame)
+    public void Present(int identity, int width, int height, byte[] pixels, int command, int? hold, PopupFrame? frame)
     {
         var snapshot = Refresh();
         if (snapshot.State is not ("windowed" or "fullscreen-window") ||
             width != snapshot.Width || height != snapshot.Height)
             return;
         bool lookup = command is 4 or 9 || (command == 10 && hold != -1);
-        if (frame is { } map && (rewrite is null || !rewrite.Accepts(map, lookup, width, height))) return;
+        if (frame is { } tagged)
+        {
+            // Rewrite+ can also tag its diagnostic map. A CS3 popup frame
+            // always represents a held selection in a mouse-enabled session.
+            if (rewrite is null ? !lookup || !mouseSession.HasValue : !rewrite.Fresh || (lookup && !rewrite.Enabled)) return;
+            if (!popup.Accepts(tagged, lookup, width, height)) return;
+        }
         if (lookup || frame.HasValue)
         {
             if (lookupGate == 0 || identity != lookupGate) return;
-            if (lookup && ((hold.HasValue && hold != lookupHold) || (Rewrite && !shift) || !KeyDown(0x10))) return;
+            if (lookup && ((hold.HasValue && hold != lookupHold) || (frame.HasValue && !shift) || !KeyDown(0x10))) return;
         }
         else if (identity != epoch) return;
         var layer = command == 8 ? subtitles : window;
         if (!Paint(layer, snapshot, pixels, frame.HasValue ? identity : 0, lookup)) return;
         if (command == 8) window.Raise();
-        else lookupShowing = lookup;
-        if (rewrite is not null)
+        else
         {
-            if (lookup && frame is { } displayed) rewrite.Show(displayed, pixels, width);
-            else rewrite.HidePopup();
+            lookupShowing = lookup;
+            if (lookup && frame is { } displayed && (Rewrite || mouse?.Active == true))
+                popup.Show(displayed, pixels, width);
+            else popup.HidePopup();
             ExpireRewriteMap();
         }
         try { mouse?.Raise(); }
@@ -586,7 +598,8 @@ internal sealed class Tracker : IDisposable
                 (!lookup || KeyDown(0x10)) && (layer != subtitles || RewriteSubtitleCurrent());
         }
 
-        if (!layer.Present(new Point(view.X, view.Y), new Point(view.Width, view.Height), pixels, Rewrite ? Current : null))
+        if (!layer.Present(new Point(view.X, view.Y), new Point(view.Width, view.Height), pixels,
+            Rewrite || gate != 0 ? Current : null))
         {
             if (layer == subtitles) ConcealSubtitles();
             else ConcealOverlay();
@@ -602,7 +615,7 @@ internal sealed class Tracker : IDisposable
         timer.Dispose();
         inputTimer.Dispose();
         subtitlePermit?.Dispose();
-        rewrite?.HidePopup();
+        popup.HidePopup();
         try { CloseMouse(); }
         catch (Exception error) { Console.Error.WriteLine($"Mouse lookup cleanup: {error.GetBaseException().Message}"); }
         if (foregroundHook != IntPtr.Zero) Win32.UnhookWinEvent(foregroundHook);

@@ -39,6 +39,10 @@ function nativeFlushSites(image, sites) {
 }
 
 function nativeFlush(c, base, entry, sites) {
+    return boundedNativeFlush(c, base, entry, sites, NATIVE_MAX_RUN_BYTES);
+}
+
+function boundedNativeFlush(c, base, entry, sites, maxBytes) {
     const stack = c.r11;
     const range = Process.findRangeByAddress(stack);
     if (!range?.protection.startsWith("r") || stack.add(0x880).compare(range.base.add(range.size)) > 0 ||
@@ -56,7 +60,7 @@ function nativeFlush(c, base, entry, sites) {
     }
     const end = saved.sub(entry.cursor).toInt32() - 1;
     const length = c.rbx.toInt32();
-    if (!c.rdi.equals(base.add(0x190)) || length < 1 || length > NATIVE_MAX_RUN_BYTES ||
+    if (!c.rdi.equals(base.add(0x190)) || length < 1 || !(length <= maxBytes) ||
         c.rdi.add(length).readU8() !== 0) throw new Error("unqualified-body-buffer");
     return { end, terminal, bytes: new Uint8Array(c.rdi.readByteArray(length)), wrapperStack: stack.add(0x720) };
 }

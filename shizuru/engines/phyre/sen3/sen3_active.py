@@ -21,6 +21,11 @@ BATTLE_HEIGHT = 36
 BATTLE_PITCH = 40
 BATTLE_MAX_ADVANCE = 29.25
 BOOK_CONTROL = re.compile(r"#(?:00[03]c|[1-9][0-9]?R[^#\n]+#|-(?:656|706|810)y)")
+QUEST_FIELDS = {
+    "notebook": ("title", "description", "progress"),
+    "envelope": ("row",),
+    "sheet": ("row", "title", "request"),
+}
 
 
 def native_cells_in_bounds(cells):
@@ -28,7 +33,8 @@ def native_cells_in_bounds(cells):
 
 
 def positioning_source(*, shadow=False, specimens=False, ocr=False, mouse_lookup=None,
-                       active_voice=False, notebook=False, battle=False, battle_lookup=False, book=False, profile=False):
+                       active_voice=False, notebook=False, battle=False, battle_lookup=False, book=False, profile=False,
+                       quest=False, quest_lookup=False):
     names = ("sen3_sample.js", "sen3_active.js")
     if shadow:
         names += ("sen3_shadow.js",)
@@ -40,11 +46,14 @@ def positioning_source(*, shadow=False, specimens=False, ocr=False, mouse_lookup
         flags += f'const SHIZURU_MOUSE_EVENT = {json.dumps(f"Local\\ShizuruMouse-{mouse_lookup}")};\n'
     if battle_lookup:
         flags += "const SHIZURU_BATTLE_LOOKUP = true;\n"
+    if quest_lookup:
+        flags += "const SHIZURU_QUEST_LOOKUP = true;\n"
     for enabled, label, filename in ((active_voice, "Active Voice", "sen3_active_voice.js"),
                                      (notebook, "Battle Notebook", "sen3_notebook.js"),
                                      (battle or battle_lookup, "Battle panel", "sen3_battle.js"),
                                      (book, "Book", "sen3_book.js"),
-                                     (profile, "Character profile", "sen3_profile.js")):
+                                     (profile, "Character profile", "sen3_profile.js"),
+                                     (quest or quest_lookup, "Quest", "sen3_quest.js")):
         if enabled:
             try:
                 flags += sen3.SCRIPT.with_name(filename).read_text(encoding="utf-8") + "\n"
@@ -236,7 +245,7 @@ class MonsterDescription:
 
 
 class ReadingBlock:
-    """An independently positioned dictionary source within a book or profile."""
+    """An independently positioned dictionary source within a grouped display."""
 
     specimens = None
 
@@ -252,11 +261,15 @@ class ReadingBlock:
                 or any(c != "\n" and category(c) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for c in text)):
             raise ValueError("invalid reading text")
         hidden = block.get("hidden", [])
+        self.role = None
         if display.surface == "book":
             expected = [list(m.span()) for m in BOOK_CONTROL.finditer(text)]
-        else:
+        elif display.surface == "profile":
             # The profile name precedes the separately drawn colored title.
             expected = [[0, 5]] if index == 1 and text.startswith("#147c") else []
+        else:
+            self.role = block["role"]
+            expected = []
         if hidden != expected:
             raise ValueError("unexpected reading controls")
         self.projection = projected, indices = lookup_projection(text, hidden)
@@ -266,7 +279,7 @@ class ReadingBlock:
         if "rows" in block:
             self.rows, bounds = bind_reading_rows(text, indices, block["rows"])
         self.ocr = None
-        if display.active.ocr is not None:
+        if display.active.ocr is not None and display.surface != "quest":
             self.ocr = display.active.ocr.lookup_surface(self)
             self.ocr.reset(stamp, row_bounds=bounds)
             if bounds:
@@ -279,6 +292,8 @@ class ReadingBlock:
                                   "occurrence_id": self.page_id, "block_index": self.index})
 
     def publish(self, state, cells, **detail):
+        if self.role is not None:
+            detail["role"] = self.role
         self.display.publish(state, block_index=self.index, cells=[asdict(cell) for cell in cells], **detail)
 
     def measure(self, runs):
@@ -305,9 +320,11 @@ class ReadingBlock:
 class ReadingDisplay:
     """One currently displayed set. Replacement retires every block together."""
 
-    def __init__(self, active, surface):
+    def __init__(self, active, surface, *, lookup=True, english=False):
         self.active = active
         self.surface = surface
+        self.lookup = lookup
+        self.english = english
         self.last_id = 0
         self.occurrence = None
         self.blocks = ()
@@ -334,21 +351,42 @@ class ReadingDisplay:
         if state == "pending" and occurrence > self.last_id:
             self.retire("replaced")
             self.last_id = occurrence
-            stamp, blocks = payload.get("capturedNs"), payload.get("blocks")
-            if not capture_clock(stamp) or not isinstance(blocks, list) or not blocks:
+            stamp = payload.get("capturedNs")
+            if not capture_clock(stamp):
+                return
+            blocks = payload.get("blocks") if self.lookup else []
+            detail = {}
+            quest = self.surface == "quest"
+            if quest:
+                surface = payload.get("surface")
+                if not isinstance(surface, str) or surface not in QUEST_FIELDS:
+                    return
+                detail["surface"] = surface
+                key, title = payload.get("key"), payload.get("title")
+                if self.english and type(key) is int and isinstance(title, str) and title:
+                    detail["identity"] = {"key": key, "japanese_text": title}
+            elif not blocks:
                 return
             try:
                 # Apply the overlay's existing bound to the whole visible set.
+                if not isinstance(blocks, list) or len(blocks) > 4096:
+                    raise ValueError("invalid reading blocks")
                 count = sum(len(block["text"]) for block in blocks)
                 if count > 4096:
-                    return
+                    raise ValueError("reading set too large")
+                if quest and any(block["role"] not in QUEST_FIELDS[surface] or "rows" not in block for block in blocks):
+                    raise ValueError("invalid quest field")
                 self.blocks = tuple(ReadingBlock(self, occurrence, i, stamp, block) for i, block in enumerate(blocks))
             except (KeyError, TypeError, ValueError, OverflowError):
-                return
+                if not quest:
+                    return
+                # A verified quest selection owns the view even without usable geometry.
+                self.blocks, count = (), 0
             self.occurrence = occurrence
             if self.active.ocr is not None:
                 self.active.ocr.interrupt_obsolete(int(stamp))
-            self.publish("pending", captured_ns=stamp, dismissal_bound=True, block_count=len(blocks), scalar_count=count)
+            self.publish("pending", captured_ns=stamp, dismissal_bound=True, block_count=len(self.blocks),
+                         scalar_count=count, **detail)
         elif occurrence == self.occurrence and state == "invalidated":
             reason = payload.get("reason")
             self.retire(reason if isinstance(reason, str) and re.fullmatch("[a-z0-9-]+", reason) else "retired")
@@ -360,7 +398,7 @@ class ReadingDisplay:
 
 class ActivePageDiagnostics:
     def __init__(self, emit=None, *, shadow=False, active_voice=False, notebook=False,
-                 battle=False, battle_lookup=False, book=False, profile=False):
+                 battle=False, battle_lookup=False, book=False, profile=False, quest=False, quest_lookup=False):
         self.session_id = uuid4().hex
         self.emit = emit if emit is not None else self.log
         self.last_id = 0
@@ -371,6 +409,9 @@ class ActivePageDiagnostics:
         self.notebook = self.battle = None
         self.book = ReadingDisplay(self, "book") if book and emit is not None else None
         self.profile = ReadingDisplay(self, "profile") if profile and emit is not None else None
+        self.quest = None
+        if (quest or quest_lookup) and emit is not None:
+            self.quest = ReadingDisplay(self, "quest", lookup=quest_lookup, english=quest)
         if notebook and emit is not None:
             layout = NOTEBOOK_HEIGHT, NOTEBOOK_PITCH, NOTEBOOK_MAX_ADVANCE
             self.notebook = MonsterDescription(self, "notebook", layout)
@@ -395,6 +436,7 @@ class ActivePageDiagnostics:
         diagnostics.ocr = None
         diagnostics.active_voice = False
         diagnostics.notebook = diagnostics.battle = diagnostics.book = diagnostics.profile = None
+        diagnostics.quest = None
         return diagnostics
 
     @staticmethod
@@ -459,7 +501,7 @@ class ActivePageDiagnostics:
         # The capture host clears the attachment before draining the OCR worker.
         if reason is None:
             self.retire_voice("session-end")
-            for description in (self.notebook, self.battle, self.book, self.profile):
+            for description in (self.notebook, self.battle, self.book, self.profile, self.quest):
                 if description is not None:
                     description.retire("session-end")
         self.clear_page(reason, retired_ns)
@@ -501,7 +543,8 @@ class ActivePageDiagnostics:
 
     def handle(self, payload):
         kind = payload.get("type")
-        if kind in ("notebook", "notebook-hook", "battle", "battle-hook", "book", "book-hook", "profile", "profile-hook"):
+        if kind in ("notebook", "notebook-hook", "battle", "battle-hook", "book", "book-hook",
+                    "profile", "profile-hook", "quest", "quest-hook"):
             description = getattr(self, kind.removesuffix("-hook"))
             if description is not None and payload.get("game") == sen3.GAME_ID:
                 if kind == description.surface:

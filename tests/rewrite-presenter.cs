@@ -4,6 +4,7 @@
 #:property StartupObject=Fixture
 #:include ../overlay/native/Program.cs
 #:include ../overlay/native/RewriteInput.cs
+#:include ../overlay/native/PopupWheel.cs
 #:include ../overlay/native/MouseLookup.cs
 // dotnet run --file tests/rewrite-presenter.cs
 // Run the real tracker against a fake foreground client, timers and mouse hook.
@@ -39,7 +40,7 @@ internal static class Fixture
         pixels[(20 * 1280 + 10) * 4 + 3] = 255;
         var box = new Rectangle(10, 20, 5, 5);
         void Paint(int gate, int hold, int request, Rectangle popup = default) =>
-            tracker.Present(gate, 1280, 720, pixels, 10, hold, new RewriteFrame(request, popup));
+            tracker.Present(gate, 1280, 720, pixels, 10, hold, new PopupFrame(request, popup));
         var session = Guid.NewGuid().ToString("N");
         using var mapping = MemoryMappedFile.CreateNew($@"Local\ShizuruRewrite-{session}", 4);
         using var permit = mapping.CreateViewAccessor();
@@ -190,19 +191,123 @@ internal static class Fixture
 
         DisplayChanges(window, subtitles, events, session, permit);
         Check(Win32.ProbeMonitor == 0, "replacement probe leaked");
-        using var cs3 = new Tracker(window, subtitles, null, false);
-        Check(!cs3.IsSupportedSize(1600, 900), "Rewrite+ size leaked into CS3");
-        int measurements = Win32.MonitorReads;
-        cs3.SetTarget(42, 1);
-        Check(Win32.MonitorReads == measurements, "CS3 entered Rewrite+ measurement path");
-        cs3.SetLookupGate(1, 1);
-        Poll();
-        Win32.Arrow = 0x27;
-        Check(Poll().GetProperty("keys")[0].GetString() == "right", "CS3 reading order");
-        Win32.Arrow = 0x28;
-        Check(Poll().GetProperty("keys")[0].GetString() == "down", "CS3 keyboard scrolling");
+        using (var cs3 = new Tracker(window, subtitles, null, false))
+        {
+            Check(!cs3.IsSupportedSize(1600, 900), "Rewrite+ size leaked into CS3");
+            int measurements = Win32.MonitorReads;
+            cs3.SetTarget(42, 1);
+            Check(Win32.MonitorReads == measurements, "CS3 entered Rewrite+ measurement path");
+            cs3.SetLookupGate(1, 1);
+            Poll();
+            Win32.Arrow = 0x27;
+            Check(Poll().GetProperty("keys")[0].GetString() == "right", "CS3 reading order");
+            Win32.Arrow = 0x28;
+            Check(Poll().GetProperty("keys")[0].GetString() == "down", "CS3 keyboard scrolling");
+            cs3.Present(1, 1280, 720, pixels, 10, 0, new PopupFrame(1, box));
+            Check(Win32.Mouse is null, "no mouse opt-in");
+        }
+        Cs3Wheel(window, subtitles, Poll);
         Console.SetOut(output);
-        Console.WriteLine("Rewrite presenter checks passed.");
+        Console.WriteLine("Rewrite and CS3 presenter checks passed.");
+    }
+
+    private static void Cs3Wheel(LayeredOverlay window, LayeredOverlay subtitles, Func<JsonElement> poll)
+    {
+        Win32.Origin = new(-1920, 0);
+        Win32.Physical = new(1920, 1080);
+        Win32.MonitorBounds = new(-1920, 0, 0, 1080);
+        Win32.Caption = false;
+        Win32.Cursor = new(-1910, 20);
+        Win32.Arrow = 0;
+        Win32.Shift = false;
+        var pixels = new byte[1920 * 1080 * 4];
+        pixels[(20 * 1920 + 10) * 4 + 3] = 255;
+        pixels[(20 * 1920 + 15) * 4 + 3] = 255; // Opaque cell immediately outside the popup.
+        var box = new Rectangle(10, 20, 5, 5);
+        using (var tracker = new Tracker(window, subtitles, Guid.NewGuid(), false))
+        {
+            void Paint(int gate, int hold, int request, Rectangle bounds) =>
+                tracker.Present(gate, 1920, 1080, pixels, 10, hold, new PopupFrame(request, bounds));
+            tracker.SetTarget(42, 1);
+            tracker.SetMouseLookup(true, 1);
+            tracker.SetLookupGate(1, 1);
+            poll();
+            Paint(1, 0, 1, box);
+            Check(!window.Shown && Win32.Mouse is null, "CS3 unheld input");
+            Win32.Shift = true;
+            var sample = poll();
+            Check(sample.GetProperty("pointerActive").GetBoolean() &&
+                sample.GetProperty("pointer").GetRawText() == "[10,20]", "CS3 mouse permit");
+            Paint(1, 0, 1, default);
+            Paint(1, 0, 1, new Rectangle(10, 20, 1920, 5));
+            Check(window.Shown && Win32.Mouse is null, "CS3 selection-only or out-of-client popup");
+            using var frame = new MemoryStream();
+            using var writer = new BinaryWriter(frame);
+            foreach (int value in new[] { 10, 1, 1920, 1080, 0, 1, 10, 20, 5, 5 }) writer.Write(value);
+            writer.Write(pixels);
+            frame.Position = 0;
+            Program.ReadCommands(frame, window, tracker);
+            tracker.Present(1, 1920, 1080, pixels, 8, null, null);
+            Check(tracker.ExitCode == 0 && window.Shown && subtitles.Shown && Win32.Mouse is not null,
+                "CS3 tagged popup and independent subtitle");
+            Check(!Win32.Wheel(15, 20) && !Win32.Wheel(11, 20) && !Win32.Wheel(10, 20, 0x0201) &&
+                !Win32.Wheel(10, 20, 0x020E), "CS3 outside, transparent, click and horizontal pass-through");
+            foreach (int delta in new[] { -120, -120, 120, 120, 60 })
+            {
+                Check(Win32.Wheel(10, 20, delta: delta), "CS3 vertical wheel");
+                var scroll = poll();
+                Check(scroll.GetProperty("wheel").GetInt32() == delta && scroll.GetProperty("request").GetInt32() == 1 &&
+                    scroll.GetProperty("lookupInput").GetInt32() == 1 && scroll.GetProperty("pointer").ValueKind == JsonValueKind.Null,
+                    "CS3 wheel request identity or direction");
+            }
+            Check(Win32.Wheel(10, 20), "CS3 queued wheel");
+            Paint(1, 0, 2, default);
+            Paint(1, 0, 1, box);
+            Check(Win32.Mouse is null && poll().ValueKind == JsonValueKind.Undefined, "CS3 late request or queued wheel");
+            Paint(1, 0, 2, box);
+            Check(Win32.Wheel(10, 20), "CS3 wheel before dismissal");
+            tracker.ConcealOverlay();
+            Check(Win32.Mouse is null && poll().ValueKind == JsonValueKind.Undefined && subtitles.Shown,
+                "CS3 dismissal, queue or subtitle");
+            Paint(1, 0, 3, box);
+            Win32.Shift = false;
+            Check(!Win32.Wheel(10, 20) && !poll().GetProperty("shift").GetBoolean() &&
+                Win32.Mouse is null && !window.Shown, "CS3 Shift release");
+            Win32.Shift = true;
+            poll();
+            Paint(1, 0, 3, box);
+            Check(!window.Shown && Win32.Mouse is null, "CS3 stale Shift hold");
+            Paint(1, 1, 4, box);
+            Check(Win32.Wheel(10, 20), "CS3 wheel after repress");
+            Win32.Foreground = 0;
+            Check(!Win32.Wheel(10, 20), "CS3 background before tracking tick");
+            Timer.Fire(25);
+            Win32.Foreground = 1;
+            Timer.Fire(25);
+            Paint(1, 1, 4, box);
+            Check(!window.Shown && !subtitles.Shown && Win32.Mouse is null && !Timer.Running(10),
+                "CS3 foreground loss");
+            tracker.SetLookupGate(2, 3);
+            poll();
+            Paint(1, 1, 4, box);
+            Check(!window.Shown && Win32.Mouse is null, "CS3 stale gate");
+            Paint(2, 1, 5, box);
+            Check(Win32.Wheel(10, 20), "CS3 fresh gate");
+            tracker.SetMouseLookup(false, 1);
+            Check(Win32.Mouse is null && poll().ValueKind == JsonValueKind.Undefined, "CS3 mouse disabled");
+            tracker.SetMouseLookup(true, 1);
+            poll();
+            window.BeforeShow = () => Win32.Shift = false;
+            Paint(2, 1, 6, box);
+            window.BeforeShow = null;
+            Check(!window.Shown && Win32.Mouse is null, "CS3 release during frame copy");
+            poll();
+            Win32.Shift = true;
+            poll();
+            Paint(2, 2, 7, box);
+            Check(Win32.Wheel(10, 20), "CS3 active before teardown");
+        }
+        Check(Win32.Mouse is null && !Timer.Running(10) && !Timer.Running(25), "CS3 hook teardown");
     }
 
     private static void DisplayChanges(LayeredOverlay window, LayeredOverlay subtitles, StringWriter events,
@@ -443,12 +548,12 @@ internal static class Win32
     public static nint HookMouse(MouseCallback callback) { Mouse = callback; return 1; }
     public static bool UnhookWindowsHookEx(nint hook) { Mouse = null; return true; }
     public static nint CallNextHookEx(nint hook, int code, nuint message, nint data) => 0;
-    public static bool Wheel(int x, int y, nuint message = 0x020A)
+    public static bool Wheel(int x, int y, nuint message = 0x020A, int delta = -120)
     {
         var data = Marshal.AllocHGlobal(32);
         try
         {
-            Marshal.Copy(new[] { x + Origin.X, y + Origin.Y, -120 << 16, 0, 0, 0, 0, 0 }, 0, data, 8);
+            Marshal.Copy(new[] { x + Origin.X, y + Origin.Y, delta << 16, 0, 0, 0, 0, 0 }, 0, data, 8);
             return Mouse?.Invoke(0, message, data) == 1;
         }
         finally { Marshal.FreeHGlobal(data); }

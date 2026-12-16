@@ -921,21 +921,23 @@ function installHooks() {
     // Each optional observer rolls back its own listeners. Keep independent
     // readiness reports behind the ordinary capture acknowledgement.
     const observers = [];
-    function optional(type, install) {
+    function optional(type, install, ...args) {
         if (!install) return;
-        let state = "ready";
+        let result, state = "ready";
         try {
-            install(image, positioning.captureTime);
+            result = install(image, positioning.captureTime, ...args);
         } catch (_) {
             state = "unavailable";
         }
         observers.push({ type, game: "sen3", state });
+        return result;
     }
     optional("active-voice-hook", typeof installActiveVoice === "function" && installActiveVoice);
-    optional("notebook-hook", typeof installNotebook === "function" && installNotebook);
+    const onPass = optional("notebook-hook", typeof installNotebook === "function" && installNotebook);
     optional("battle-hook", typeof installBattle === "function" && installBattle);
     optional("book-hook", typeof installBook === "function" && installBook);
     optional("profile-hook", typeof installProfile === "function" && installProfile);
+    optional("quest-hook", typeof installQuest === "function" && installQuest, onPass);
     send({ type: "ready" });
     for (const report of observers) send(report);
     if (typeof SHIZURU_MOUSE_EVENT !== "undefined") {

@@ -83,6 +83,14 @@ The click-through presenter applies foreground, full-client and fresh-page gates
 
 The [#42 display audit](../investigations/cs3-system-reading/README.md) extends the projection to verified single-letter and decimal commands, expression, motion, balloon and related bracket or underscore forms, and supported adjacent groups. In particular, a `T` control ends before an authored initial and hyphen. Numeric `P` can directly precede prose. The renderer scans the original text once, preserves the ruby base, punctuation and authored line breaks, and leaves unknown bracket families, ambiguous identifiers and possible icons literal. It never edits the installed files, index, returned text or source metadata.
 
+### Quest names
+
+On Japanese Steam build 16668702, `--official-english` enables a [separate quest reader](../../shizuru/engines/phyre/sen3/sen3_quest.py). It checks the executable and the sizes and SHA-256 hashes of both installed `data/text/{dat,dat_en}/t_quest.tbl` files at attachment. The dialogue index stays unchanged. Validate the directory, type counts, unique key sets, flags, matching trailers and end of file. For `QSTitle`, read the little-endian 16-bit key, flags byte, two NUL-terminated UTF-8 strings and 13 trailing bytes. Only English keys 200–241 with flags 1 declare four bytes less than the typed length. Reject any other difference.
+
+The current [quest display](cs3-positioning-contract.md#quests) supplies one native key and its exact Japanese name without the badge. Require equality with the keyed Japanese field, including whitespace. Duplicate strings are valid under different keys. Return only the first English string from the same key, with the record index and half-open byte span. A missing or changed resource, unknown key or mismatched title suppresses this result independently of Japanese lookup.
+
+The `cs3-quest` worker sends `translation-quest` for the current session and occurrence. One fixed top-center name follows the selected notebook entry, envelope highlight or open sheet. Hover, keyboard lookup and Shift release leave the name alone. Back restores the current envelope selection. The foreground quest owns the subtitle layer even if its name is unavailable. Retirement rejects late results. No quest prose or metadata goes to a translation provider and no quest placement OCR runs. [Record evidence](../investigations/cs3-quests/README.md#official-source-and-presentation) · [Presentation decision](https://github.com/KventinDorvardJP/project-shizuru/issues/59)
+
 ### In-battle monster descriptions
 
 On Japanese Steam build 16668702, `--official-english` enables [a read-only battle reader](../../shizuru/engines/phyre/sen3/sen3_battle.py). Only a qualifying [current panel draw](cs3-positioning-contract.md#in-battle-monster-descriptions) can request this output. The Battle Notebook remains dictionary-only. No dialogue index change, script PC, dictionary match or placement request is needed for the panel.

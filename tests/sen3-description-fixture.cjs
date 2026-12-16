@@ -29,7 +29,7 @@ function descriptionFixture({ observer, guards, parser, stack, scratch, frame, x
     const float = (a, v) => memory.writeFloatLE(v, a);
     const decode = new TextDecoder("utf-8", { fatal: true });
     const ptr = a => ({
-        a, add: n => ptr(a + n), sub: b => ptr(a - (b.a ?? b)), equals: b => a === b.a,
+        a, toString: () => String(a), add: n => ptr(a + n), sub: b => ptr(a - (b.a ?? b)), equals: b => a === b.a,
         compare: b => Math.sign(a - b.a), isNull: () => !a, toInt32: () => a | 0,
         readPointer: () => ptr(a === image + 0xc3d290 ? app : Number(memory.readBigUInt64LE(a))),
         readU8: () => a < image ? memory.readUInt8(a) : calls.has(a - image + 5) ? 0xe8 : 0,

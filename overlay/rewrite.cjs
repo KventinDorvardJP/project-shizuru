@@ -182,59 +182,13 @@ class RewriteState extends OverlayState {
   }
 }
 
-// Only pixels wholly inside the popup and the physical client can own wheel input.
-function popupRect(bounds, view) {
-  if (!bounds || !view) return null;
-  const { x, y, width, height } = bounds;
-  if (![x, y, width, height].every(Number.isFinite)) return null;
-  const left = Math.max(0, Math.ceil(x)), right = Math.min(view.Width, Math.floor(x + width));
-  const top = Math.max(0, Math.ceil(y)), bottom = Math.min(view.Height, Math.floor(y + height));
-  return right > left && bottom > top ? [left, top, right - left, bottom - top] : null;
-}
-
 class RewriteLookup extends LookupState {
-  setPage(page, key) {
-    const changed = super.setPage(page, key);
-    if (changed) clearTimeout(this.hover);
-    return changed;
-  }
-
-  // As in Rewrite Reader, retain the word across the gap to the popup and
-  // let motion settle before switching cells.
   route(input, getRect, submit) {
-    if (!this.page || input.lookupInput !== this.gate || !Number.isSafeInteger(input.lookupHold) ||
-        input.lookupHold < 0) return;
-    const { pointer, shift, wheel } = input;
-    if (shift && !pointer && wheel === undefined) return;
-    const scrollable = shift && this.popup && getRect() && input.request === this.request;
-    if (wheel !== undefined && (!scrollable || !Number.isInteger(wheel))) return;
-    clearTimeout(this.hover);
-    const event = { ...input, pointer: null };
-    if (shift && pointer && wheel === undefined) {
-      const [x, y] = pointer;
-      const overPopup = () => {
-        const rect = getRect();
-        return rect && x >= rect[0] && x < rect[0] + rect[2] && y >= rect[1] && y < rect[1] + rect[3];
-      };
-      if (!overPopup() && this.page.cells.some(box => x >= box.x && x < box.x + box.width &&
-          y >= box.y && y < box.y + box.height)) {
-        event.pointer = pointer;
-        if (this.position >= 0) {
-          this.hover = setTimeout(() => { if (!overPopup()) submit(event); }, 45);
-          return;
-        }
-      }
-    }
-    submit(event);
-  }
-
-  input(event) {
     // Siglus moves the cursor with the arrows. Only its resulting position
     // should target text, including when an older presenter also sends keys.
-    super.input({ ...event, pointerActive: true, keys: [] });
-    return this.popup && event.lookupInput === this.gate && event.request === this.request && event.wheel
-      ? -event.wheel / 120 : 0;
+    if (input.shift && !input.pointer && input.wheel === undefined) return;
+    super.route({ ...input, pointerActive: true, keys: [] }, getRect, submit, true);
   }
 }
 
-module.exports = { RewriteState, RewriteLookup, popupRect };
+module.exports = { RewriteState, RewriteLookup };

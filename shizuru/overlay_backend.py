@@ -13,6 +13,7 @@ from .capture import run_capture, status
 from .engines.phyre.sen3.sen3_active import ActivePageDiagnostics, positioning_source
 from .engines.phyre.sen3.sen3_active_voice import open_active_voice
 from .engines.phyre.sen3.sen3_battle import open_battle
+from .engines.phyre.sen3.sen3_quest import open_quest
 from .engines.phyre.sen3.sen3_translation import open_official_english
 from .translation import PageTranslations
 
@@ -114,11 +115,12 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
                                   "notebook", "notebook-hook", "notebook-native", "notebook-ocr",
                                   "book", "book-hook", "book-native", "book-ocr",
                                   "profile", "profile-hook", "profile-native", "profile-ocr",
+                                  "quest-hook", "quest-native",
                                   "battle-hook", "battle-native", "battle-ocr"):
                 emit(event)
                 return
-            if event["type"] in ("active-voice", "battle"):
-                provider = voices if event["type"] == "active-voice" else battles
+            if event["type"] in readers:
+                provider = providers.get(event["type"])
                 occurrence = event["occurrence_id"]
                 # The provider alone needs the raw Japanese record.
                 identity = event.pop("identity", None)
@@ -166,9 +168,7 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
             if not logging:
                 status(terminal)
 
-        diagnostic = ActivePageDiagnostics(emit=publish, shadow=shadow, active_voice=voices is not None,
-                                           notebook=lookup, battle=battles is not None, battle_lookup=lookup,
-                                           book=lookup, profile=lookup)
+        diagnostic = ActivePageDiagnostics(emit=publish, shadow=shadow, **surfaces)
         if ocr or auto_subtitles:
             from .engines.phyre.sen3.sen3_ocr import OcrFallback
             diagnostic.ocr = OcrFallback(diagnostic, pid, viewport, lookup, specimens.controls if specimens else 0,
@@ -179,8 +179,8 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
         emit({"type": "session-start", **identity})
         if translations is not None:
             translations.attach(diagnostic.session_id, lambda: open_official_english(image, official_index))
-            voices.attach(diagnostic.session_id, lambda: open_active_voice(image))
-            battles.attach(diagnostic.session_id, lambda: open_battle(image))
+            for surface, provider in providers.items():
+                provider.attach(diagnostic.session_id, partial(readers[surface], image))
         try:
             if mouse_source_error is not None:
                 emit({"type": "mouse-lookup", **identity, "state": "unavailable", "reason": mouse_source_error})
@@ -188,13 +188,14 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
         finally:
             if translations is not None:
                 translations.retire(diagnostic.session_id)
-                voices.retire(diagnostic.session_id)
-                battles.retire(diagnostic.session_id)
+                for provider in providers.values():
+                    provider.retire(diagnostic.session_id)
             emit({"type": "session-end", **identity})
 
     official = official_index is not None
-    flags = dict(shadow=shadow, specimens=specimens is not None, ocr=ocr or auto_subtitles,
-                 active_voice=official, notebook=lookup, battle=official, battle_lookup=lookup, book=lookup, profile=lookup)
+    surfaces = dict(active_voice=official, notebook=lookup, battle=official, battle_lookup=lookup,
+                    book=lookup, profile=lookup, quest=official, quest_lookup=lookup)
+    flags = dict(shadow=shadow, specimens=specimens is not None, ocr=ocr or auto_subtitles, **surfaces)
     mouse_source_error = None
     try:
         source = positioning_source(**flags, mouse_lookup=mouse_lookup)
@@ -206,16 +207,18 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
 
     with _transport(logging, viewport.add if viewport else None, acknowledge=lookup or official) as (emit, stop):
         # Each surface has its own installation checks, latest request and lifetime.
-        translations = voices = battles = None
+        translations = None
+        readers = {"active-voice": open_active_voice, "battle": open_battle, "quest": open_quest}
+        providers = {}
         if official:
             translations = PageTranslations(emit, output="official-en", provider="cs3-local")
-            voices = PageTranslations(emit_occurrence, output="official-en", provider="cs3-active-voice")
-            battles = PageTranslations(emit_occurrence, output="official-en", provider="cs3-battle")
+            for surface in readers:
+                providers[surface] = PageTranslations(emit_occurrence, output="official-en", provider=f"cs3-{surface}")
         try:
             run_capture(frida, sen3, source=source,
                         overlay=session, stop=stop, **collector_options)
         finally:
             if translations is not None:
                 translations.close()
-                voices.close()
-                battles.close()
+                for provider in providers.values():
+                    provider.close()

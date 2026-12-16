@@ -1,7 +1,7 @@
 const MAX_WIDTH = 1920;
 const MAX_HEIGHT = 1080;
 const NATIVE_FAILURE_NOTICE_MS = 2500;
-const DESCRIPTION_LABELS = { notebook: 'Notebook', battle: 'Battle', book: 'Book', profile: 'Profile' };
+const DESCRIPTION_LABELS = { notebook: 'Notebook', battle: 'Battle', book: 'Book', profile: 'Profile', quest: 'Quest' };
 const prefixCompositions = require('../shizuru/engines/phyre/sen3/sen3_prefix_compositions.json');
 
 function viewportStatus(view, fullClient) {
@@ -117,17 +117,20 @@ class OverlayState {
       this.nativeFailure(event, now);
       return;
     }
-    if (event.type === 'translation-battle') {
-      if (this.options.subtitlePosition && event.output === 'official-en' && event.provider === 'cs3-battle' &&
-          this.battle && event.occurrence_id === this.battle.occurrence_id) this.battle.official = event;
+    if (event.type === 'translation-battle' || event.type === 'translation-quest') {
+      const surface = event.type === 'translation-quest' ? 'quest' : 'battle';
+      const current = this[surface];
+      if (this.options.subtitlePosition && event.output === 'official-en' && event.provider === `cs3-${surface}` &&
+          current && event.occurrence_id === current.occurrence_id) current.official = event;
       return;
     }
     if (Object.hasOwn(DESCRIPTION_LABELS, event.type)) {
       const surface = event.type;
-      const grouped = surface === 'book' || surface === 'profile';
+      const quest = surface === 'quest';
+      const grouped = surface === 'book' || surface === 'profile' || quest;
       const current = this[surface];
       const id = event.occurrence_id;
-      if ((!this.options.lookup && !(surface === 'battle' && this.options.subtitlePosition)) ||
+      if ((!this.options.lookup && !((surface === 'battle' || quest) && this.options.subtitlePosition)) ||
           !Number.isSafeInteger(id) || id <= 0) return;
       if (event.state === 'pending' && id > this.lastDescriptionId[surface]) {
         this.lastDescriptionId[surface] = id;
@@ -135,7 +138,8 @@ class OverlayState {
         const openedNs = typeof stamp === 'string' && /^\d{1,20}$/.test(stamp) ? BigInt(stamp) : null;
         const count = event.block_count;
         this[surface] = event.dismissal_bound === true && openedNs !== null &&
-          (!grouped || (Number.isSafeInteger(count) && count > 0 && count <= 4096)) &&
+          (!quest || ['notebook', 'envelope', 'sheet'].includes(event.surface)) &&
+          (!grouped || (Number.isSafeInteger(count) && count >= (quest ? 0 : 1) && count <= 4096)) &&
           (!this.view || openedNs > BigInt(this.view.epoch_ns))
           ? { ...event, openedNs, position_revision: 0, official: null,
             ...(grouped ? { blocks: Array(count).fill(null), cells: [] } : {}) } : null;
@@ -151,7 +155,7 @@ class OverlayState {
             typeof event.lookup_text !== 'string' ||
             !validCells(event.cells) || !Number.isSafeInteger(event.position_revision) ||
             event.position_revision <= (previous?.position_revision ?? 0) ||
-            !['ocr', 'native-qualified'].includes(event.position_source) ||
+            !['ocr', 'native-qualified'].includes(event.position_source) || (quest && event.position_source === 'ocr') ||
             (event.position_source === 'ocr' && previous?.position_source === 'native-qualified') ||
             ((event.position_source === 'ocr' || event.viewport_epoch !== undefined) &&
               (!this.view || this.view.epoch !== event.viewport_epoch))) return;
@@ -271,7 +275,7 @@ class OverlayState {
   // A displayed description owns lookup even while OCR is pending. Dialogue
   // keeps its own positioning, translation and retirement state underneath.
   get description() {
-    return this.notebook ?? this.battle ?? this.book ?? this.profile;
+    return this.quest ?? this.notebook ?? this.battle ?? this.book ?? this.profile;
   }
 
   get reading() {
@@ -389,17 +393,18 @@ class OverlayState {
     if (suppression) selection = null;
     const notice = !this.description && !suppression && this.notice?.epoch === view.epoch && now < this.notice.expires
       ? this.notice : null;
-    // Preserve existing subtitle priority. Only a still-current line can
-    // use the shared layer after another source retires.
-    const ordinary = this.subtitle();
-    const voice = this.fixedSubtitle(this.activeVoice);
-    const subtitle = ordinary ?? voice ?? this.fixedSubtitle(this.battle);
+    // The foreground quest owns the layer even while its name is unavailable.
+    // Hover, block arrivals and dialogue placement cannot change the selection.
+    const ordinary = this.quest ? null : this.subtitle();
+    const voice = this.quest ? null : this.fixedSubtitle(this.activeVoice);
+    const subtitle = this.quest ? this.fixedSubtitle(this.quest) : ordinary ?? voice ?? this.fixedSubtitle(this.battle);
     const target = lookupBlocked ? null : this.testTarget();
     const targetBanner = target && !lookupHeld && !selection ? `${target} · Page ${page.page_id}` : null;
     if (!options.status && !cells.length && !selection && !notice && !subtitle) return null;
     const overlayIdentity = [this.revision, view.epoch, selection?.id, notice?.expires];
     const subtitleKey = subtitle && JSON.stringify([this.revision, view.epoch,
-      ordinary ? this.page.page_id : voice ? `active-voice:${this.activeVoice.id}` : `battle:${this.battle.occurrence_id}`,
+      this.quest ? this.readingId : ordinary ? this.page.page_id :
+        voice ? `active-voice:${this.activeVoice.id}` : `battle:${this.battle.occurrence_id}`,
       subtitle.position, subtitle.text, options.status]);
     if (!options.gameplay) overlayIdentity.push(this.readingId, this.readingRevision, outcome, binding, detail,
       page?.visits, suppression);

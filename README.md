@@ -335,6 +335,26 @@ The status panel shows the session and Book or Profile occurrence. When reportin
 
 Both surfaces are dictionary-only. No English index is required for them. The usual official English options still apply to other supported surfaces. [Evidence and limits](docs/investigations/cs3-reading/README.md) · [Positioning contract](docs/specifications/cs3-positioning-contract.md#books-and-character-profiles)
 
+### Quest lookup and official names
+
+On Japanese Steam build 16668702, start Shizuru before opening a quest. For **1920 × 1080 borderless** with [Yomitan](#in-game-yomitan-lookup), the current native presenter and [official English](#official-english-subtitles), run the following from the repository root. Use the path to your own prepared dialogue index.
+
+```powershell
+npm.cmd --prefix overlay start -- --full-client --indices --yomitan --mouse-lookup --hybrid-ocr --official-english --official-index .local/i42/reading.json.gz --log
+```
+
+Wait for `sen3: ready` and the `quest-hook` ready report. With **Shift** held, point at a character or use **Left/Right** to move through the visible text. Each dictionary query stays within its own block.
+
+| View | Japanese lookup with `--yomitan` | One top-center name with `--official-english` |
+| --- | --- | --- |
+| Teacher’s Notebook → クエスト | On the right page, the 件名 value, visible 内容 and unlocked progress bullets. Let scrolling finish first. | Selected quest |
+| Envelope | Every visible name, including unhighlighted rows | Highlighted quest, even when looking up a different row |
+| Open request | The 件名 value and request text, including lines after gaps. The envelope names remain separate targets. | Open quest. Back restores the highlighted name. |
+
+The two options work independently. Releasing Shift closes the popup and leaves the quest name visible. Official names come from the installed quest tables and need no index rebuild. The dialogue placement setting does not move them. An uncertain match suppresses English while Japanese lookup remains available. Prose, progress, labels, badges, rewards and the left navigation list receive no English.
+
+Quest lookup uses native positions only. Blank lines keep their character offsets without adding targets. Hidden, locked or unverified text stays unavailable. After switching away or changing the display, make a fresh selection. For a miss, report the session and Quest number from the status panel, the field and the character index. [Lookup details](docs/specifications/cs3-positioning-contract.md#quests) · [Official names](docs/specifications/cs3-local-official-english.md#quest-names)
+
 ### In-battle monster descriptions
 
 Open a monster's **full-screen information panel during battle**. Shizuru reads the Japanese description in the bottom-left box. With `--yomitan` it maps the characters for dictionary lookup. With `--official-english` the corresponding installed English appears at **top center**, even with Auto or Bottom selected for dialogue. Either option works independently. No new index is needed.
@@ -369,9 +389,9 @@ Use the qualified Japanese Steam build 16668702 in **1920 × 1080 borderless** m
 npm.cmd --prefix overlay start -- --full-client --indices --yomitan --mouse-lookup --hybrid-ocr --official-english --log
 ```
 
-Hold **Shift** on a fresh eligible dialogue page, move the cross over a Japanese character cell, and pause for the dictionary result. Moving off the cells dismisses the selection. Leave the mouse still to use **Left/Right** for reading order and **Up/Down** to scroll a visible popup. If eligible cells are still pending, keep holding **Shift** while dictionary OCR runs. Release **Shift** to return cursor control to CS3. A focus or viewport change requires a fresh page. The presenter checks the physical window geometry, so select borderless in CS3 before starting.
+Hold **Shift** and pause the cross over a Japanese character. Where dictionary OCR is available, keep holding Shift while it runs. Once the entry appears, keep Shift down and move onto the popup. **Roll the wheel over the entry** to scroll it in either direction without changing the selected word. The wheel stays with the popup at the top and bottom of the article. Anywhere else it goes to CS3. Clicks and mouse movement still reach the game, even over the popup.
 
-CS3 still receives mouse motion, buttons and wheel input. Clicking can affect the game, and camera-active dialogue and choices are unqualified. Leave off `--mouse-lookup` for the default keyboard workflow. If the optional mouse feature fails to initialize, the terminal reports the cause and healthy keyboard lookup and capture continue. [Mouse lookup contract](docs/specifications/cs3-positioning-contract.md#opt-in-mouse-lookup)
+With the mouse still, use **Left/Right** for reading order and **Up/Down** to scroll a visible popup. Release **Shift** to dismiss and restore normal wheel input. After a focus or viewport change, open a fresh page or make a new selection. Camera-active dialogue and choices remain unqualified. Omit `--mouse-lookup` for keyboard-only lookup. If mouse setup fails, the terminal reports the cause and keyboard lookup and capture continue. [Mouse lookup contract](docs/specifications/cs3-positioning-contract.md#opt-in-mouse-lookup)
 
 ### Optional CS3 OCR fallback
 
@@ -489,7 +509,7 @@ npm.cmd --prefix overlay start -- --full-client --gameplay --yomitan --ocr --off
 
 With `--official-english`, a new [Active Voice](docs/specifications/cs3-local-official-english.md#active-voice) line also gets a **top-center** English subtitle while it is displayed. This uses the installed Japanese and English Active Voice tables directly and needs no new index or extra flag. It ignores the dialogue placement setting and provides no character outlines or dictionary lookup for that line. After a focus or display change, wait for a new line.
 
-[In-battle monster descriptions](#in-battle-monster-descriptions) also use fixed top-center English from verified installed tables. They support independent Yomitan lookup. The Battle Notebook remains dictionary-only.
+[In-battle monster descriptions](#in-battle-monster-descriptions) and [quest names](#quest-lookup-and-official-names) also use fixed top-center English from verified installed tables. They support independent Yomitan lookup. The Battle Notebook remains dictionary-only.
 
 For ordinary and system dialogue, open a fresh page in framed 1280 × 720 or borderless 1920 × 1080. Auto placement is the default. It tries top center first, then bottom center if the wrapped English block would overlap the protected Japanese area. It waits for current placement evidence and hides English when neither position is safe. Use `--subtitle-position top` or `--subtitle-position bottom` to force a position, which can cover Japanese text.
 

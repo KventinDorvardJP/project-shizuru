@@ -404,6 +404,9 @@ class OcrFallback(_OcrSurface):
                            self.dictionary_ocr, subtitle_placement=False)
 
     def current_surfaces(self):
+        # Quests use native rows exclusively and cover any older dialogue or menu.
+        if self.active.quest is not None and self.active.quest.occurrence is not None:
+            return ()
         for description in (self.active.notebook, self.active.battle):
             if description is not None and description.page_id is not None and description.ocr.current_view():
                 return (description.ocr,)

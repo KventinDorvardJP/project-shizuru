@@ -66,12 +66,16 @@ function installNotebook(image, captureTime) {
         type: "notebook", binding, lookup: true, parserDistance: 0x590, height: 32, pitch: 36,
         pointers: ["app", "menu", "panel", "list", "item", "row", "state", "cursor"],
     });
+    let afterPass;
     install([
         [0x455689, "e8 f2 c1 ea ff", draw],
         [0x45568e, "0f 10 45 b0 48 8d 45 90", afterDraw],
         // Both FieldMap exits pass here, after Active Voice's five-byte
         // LEA at 2e31cc. Observe two complete register restore instructions.
-        [0x2e31d5, "49 8b 6b 38 49 8b 73 40", finishPass],
+        [0x2e31d5, "49 8b 6b 38 49 8b 73 40", () => {
+            finishPass();
+            afterPass?.();
+        }],
         [0x475ae3, "48 89 91 b8 02 00 00", c => {
             if (selected()?.panel.equals(c.rcx)) retire("selection-changed");
         }],
@@ -85,4 +89,6 @@ function installNotebook(image, captureTime) {
             if (selected()?.menu.equals(c.rcx)) retire("menu-close");
         }],
     ]);
+    // Share the guarded FieldMap exit with the optional quest observer.
+    return callback => { afterPass = callback; };
 }

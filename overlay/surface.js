@@ -163,7 +163,7 @@ function drawSubtitle(subtitle, status) {
 
 function drawScene() {
   if (!pendingScene || innerWidth !== pendingScene.width || innerHeight !== pendingScene.height) return;
-  const { token, width, height, boundaries, indices, cells = [], status, statusTop, mapped, selection, notice, targetBanner,
+  const { token, width, height, boundaries, indices, cells = [], status, statusTop, wheel, selection, notice, targetBanner,
     subtitle, subtitleStatus = status } = pendingScene;
   pendingScene = null;
   if (canvas.width !== width) canvas.width = width;
@@ -233,7 +233,7 @@ function drawScene() {
   }
   const bounds = drawSubtitle(subtitle, subtitleStatus);
   if (bounds) window.shizuru.subtitleBounds(token, bounds);
-  setLookupSelection(selection, mapped);
+  setLookupSelection(selection, wheel);
   // Tag this bitmap so paint events from older scenes cannot present stale cells.
   const marker = context.createImageData(1, 1);
   marker.data.set([token >> 16, (token >> 8) & 0xff, token & 0xff, 255]);

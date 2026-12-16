@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { EventEmitter } = require('node:events');
-const { mkdtempSync, readFileSync, rmSync } = require('node:fs');
+const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { createServer } = require('node:net');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
@@ -26,6 +26,7 @@ if (!process.versions.electron) {
   const pipe = `\\\\.\\pipe\\shizuru-subtitle-test-${randomUUID()}`;
   const profile = process.argv[2];
   const selector = process.argv[3] ?? 'p-prefix';
+  const wheel = selector === 'wheel';
   const composition = selector === 'prefix-composition';
   const subtitleOnly = selector === 'rewrite-only';
   const noSubs = selector === 'rewrite-no-subs';
@@ -69,6 +70,7 @@ if (!process.versions.electron) {
       assert.equal(bytes.length, 24);
       frame.hold = bytes.readInt32LE(0);
       frame.request = bytes.readInt32LE(4);
+      frame.popupX = bytes.readInt32LE(8);
       frame.popupWidth = bytes.readInt32LE(16);
       return;
     } else if (frame.kind === 12 && frame.page_id === undefined) {
@@ -152,12 +154,137 @@ if (!process.versions.electron) {
   let lookupContents;
   const scrolls = [];
   const yomitan = require('../overlay/yomitan.cjs');
-  yomitan.loadYomitan = async () => ({});
+  const attachPopup = yomitan.attachPopup;
+  let popupUrl;
+  yomitan.loadYomitan = async () => {
+    if (!wheel) return {};
+    // Exercise the production popup observer and scroller with a local
+    // extension. No dictionary, game, OS input or network access is involved.
+    const directory = mkdtempSync(join(profile, 'fixture-'));
+    writeFileSync(join(directory, 'manifest.json'), JSON.stringify({
+      manifest_version: 3, name: 'Test popup', version: '1',
+      web_accessible_resources: [{ resources: ['popup.html'], matches: ['file:///*'] }],
+    }));
+    writeFileSync(join(directory, 'popup.html'), `<!doctype html><body style="margin:0">
+      <div id="content-scroll" style="height:80px;overflow:auto">
+        <div id="dictionary-entries"><div style="height:176px;background:tan">Article</div></div>
+      </div>
+      <script src="entry.js"></script>`);
+    writeFileSync(join(directory, 'entry.js'),
+      "history.replaceState({state:{documentTitle:'Shizuru lookup '+location.search.slice(1)}}, '')");
+    const session = require('electron/main').session.fromPartition('persist:fixture');
+    const { url } = await session.extensions.loadExtension(directory, { allowFileAccess: true });
+    popupUrl = new URL('popup.html', url).href;
+    return { url, session };
+  };
   yomitan.openSettings = async () => [{ title: 'Fixture dictionary' }];
-  yomitan.attachPopup = contents => {
+  yomitan.attachPopup = (contents, runtime) => {
     lookupContents = contents;
+    if (wheel) {
+      const scroll = attachPopup(contents, runtime, console.error);
+      return async (id, steps) => {
+        const result = await scroll(id, steps);
+        scrolls.push({ id, steps, ...result });
+        events.emit('scrolled', scrolls.at(-1));
+        return result;
+      };
+    }
     return async (id, steps) => { scrolls.push({ id, steps }); };
   };
+
+  async function checkWheel() {
+    const showPopup = id => lookupContents.executeJavaScript(`
+      new Promise(resolve => {
+        const popup = document.createElement('iframe');
+        popup.className = 'yomitan-popup';
+        Object.assign(popup.style, { position: 'fixed', left: '780px', top: '120px',
+          width: '120px', height: '80px', border: 'none' });
+        popup.onload = () => resolve();
+        popup.src = ${JSON.stringify(popupUrl)} + '?${id}';
+        document.querySelector('iframe')?.remove();
+        document.body.append(popup);
+      })`);
+    const send = (gate, id, delta, fields) => tracker.send({ lookupInput: gate, epoch, lookupHold: hold,
+      shift: true, keys: [], pointerActive: true, pointer: null, request: id, wheel: delta, ...fields });
+    async function exercise(gate, pointer, expectedText) {
+      const start = records.length;
+      input(gate, true, [], pointer);
+      const { request: id } = await waitFor(10, start, frame => frame.id === gate && !frame.popupWidth);
+      assert.equal(await lookupContents.executeJavaScript('lookupTarget.textContent'), expectedText);
+      await showPopup(id);
+      await waitFor(10, start, frame => frame.request === id && frame.popupWidth === 120);
+      input(gate, true, [], [750, 175]); // Gap.
+      input(gate, true, [], [800, 140]); // Another character underneath the popup.
+      await delay(90);
+      assert.equal(await lookupContents.executeJavaScript('request'), id);
+      const moved = records.length;
+      await lookupContents.executeJavaScript("popupFrame().style.left = '770px'");
+      await waitFor(10, moved, frame => frame.request === id && frame.popupX === 770);
+      const scroll = async (steps, before, after, key) => {
+        const result = new Promise(resolve => events.once('scrolled', resolve));
+        if (key) input(gate, true, [key]);
+        else send(gate, id, -120 * steps);
+        assert.deepEqual(await result, { id, steps, before, after, max: 96 });
+      };
+      await scroll(-1, 0, 0);
+      await scroll(1, 0, 48);
+      await scroll(1, 48, 96);
+      await scroll(1, 96, 96);
+      await scroll(-1, 96, 48);
+      await scroll(-1, 48, 0);
+      await scroll(1, 0, 48, 'down');
+      await scroll(-1, 48, 0, 'up');
+      assert.equal(await lookupContents.executeJavaScript('request'), id);
+      const count = scrolls.length;
+      send(gate, id - 1, -120);
+      send(gate, id, -120, { lookupHold: hold + 1 });
+      send(gate, id, -120, { pointerActive: false });
+      send(gate - 1, id, -120);
+      const hide = records.length;
+      await lookupContents.executeJavaScript("popupFrame().style.visibility = 'hidden'");
+      await waitFor(0, hide);
+      await waitFor(10, hide, frame => frame.request === id && !frame.popupWidth);
+      send(gate, id, -120);
+      await delay(80);
+      assert.equal(scrolls.length, count);
+      return id;
+    }
+    const start = records.length;
+    open('101');
+    position(1, 120);
+    const gate = await waitFor(3, start, frame => frame.id > 0);
+    const old = await exercise(gate.id, [750, 140], '日本');
+    const released = records.length;
+    hold++;
+    input(gate.id, false, []);
+    await waitFor(0, released);
+    send(gate.id, old, -120, { lookupHold: hold - 1 });
+    const grouped = records.length;
+    const quest = fields => backend.send({ type: 'quest', session_id, occurrence_id: 1, surface: 'sheet',
+      dismissal_bound: true, ...fields });
+    quest({ state: 'pending', captured_ns: '102', block_count: 2 });
+    for (const block_index of [0, 1]) {
+      quest({ state: 'sampled', block_index, position_source: 'native-qualified', position_revision: 1,
+        lookup_text: block_index ? '依頼' : '件名', cells: [740, 780].map((left, char_index) =>
+          ({ char_index, ...bounds(left, block_index ? 200 : 120) })) });
+    }
+    const first = await waitFor(3, grouped, frame => frame.id > gate.id);
+    const complete = await waitFor(3, grouped, frame => frame.id > first.id);
+    const last = await exercise(complete.id, [750, 220], '依頼');
+    const end = records.length;
+    quest({ state: 'invalidated' });
+    await waitFor(0, end);
+    send(complete.id, last, -120);
+    await showPopup(last);
+    await delay(80);
+    assert.equal(await lookupContents.executeJavaScript('request'), undefined);
+    assert.equal(scrolls.length, 16);
+    assert.ok(!records.slice(end).some(frame => frame.kind === 10));
+    const logs = readFileSync(logPath, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    const wheelLogs = logs.filter(row => row.type === 'mouse-lookup-scroll');
+    assert.equal(wheelLogs.filter(row => row.request === old && row.page_id === 1).length, 6);
+    assert.equal(wheelLogs.filter(row => row.request === last && row.surface === 'quest' && row.block_index === 1).length, 6);
+  }
 
   async function checkRewrite() {
     const active = (state, fields) => backend.send({ type: 'active-page', session_id, page_id, state,
@@ -609,7 +736,7 @@ if (!process.versions.electron) {
     require('node:child_process').spawn = (program, args) => {
       if (program.endsWith('Presenter.exe')) {
         if (rewrite) assert.deepEqual(args, ['--rewrite']);
-        else setImmediate(() => tracker.send({ mouseCapability: true }));
+        else setImmediate(() => tracker.send({ mouseCapability: true, popupWheel: wheel }));
         return tracker;
       }
       setImmediate(() => {
@@ -621,7 +748,7 @@ if (!process.versions.electron) {
         backend.send({ type: 'session-start', session_id, pid: view.pid, game: rewrite ? 'rewrite' : 'sen3' });
         tracker.send({ ...view, epoch, epoch_ns: '100' });
         if (!rewrite) backend.send({ type: 'mouse-lookup', session_id, state: 'ready' });
-        void (rewrite ? checkRewrite() : check()).then(() => {
+        void (rewrite ? checkRewrite() : wheel ? checkWheel() : check()).then(() => {
           clearTimeout(timeout);
           console.log(`Overlay frames and logs verified for ${selector}.`);
           socket.end();
@@ -640,7 +767,7 @@ if (!process.versions.electron) {
     }
     const flags = rewrite ? ['--game', 'rewrite', ...(noSubs ? ['--gameplay', '--yomitan'] : subtitleOnly ? ['--gameplay']
       : ['--indices', '--yomitan', '--rewrite-policy', 'record-candidate'])]
-      : ['--indices', '--yomitan', '--mouse-lookup', '--test-target', selector];
+      : ['--indices', '--yomitan', '--mouse-lookup', ...(wheel ? [] : ['--test-target', selector])];
     process.argv.splice(2, Infinity, `--control-pipe=${pipe}`, '--full-client', ...(noSubs ? [] : ['--official-english']), '--log', ...flags);
     require('../overlay/main.cjs');
   });
