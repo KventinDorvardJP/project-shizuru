@@ -2923,6 +2923,11 @@ test('#62 a held page rejects incomplete or mismatched entry proof but can enter
         ['wrong input pointer', f => ({ alter: frame => f.h.int(frame + 0x510, f.popup + 0x7c0) })],
         ['wrong update output', f => ({ alter: frame => f.h.int(frame + 0x518, f.popup + 0x7c8) })],
         ['missing update caller', f => ({ alter: frame => f.h.int(frame + 0x848, 0) })],
+        ['caller changed before dispatch', f => ({ afterEnter: frame => f.h.int(frame + 0x848, 0) })],
+        ['caller missing at entry only', f => ({
+            alter: frame => f.h.int(frame + 0x848, 0),
+            afterEnter: frame => f.h.int(frame + 0x848, at(0x49428f)),
+        })],
     ]) {
         const f = lifecycle62();
         f.visit(1);

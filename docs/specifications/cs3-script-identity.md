@@ -17,7 +17,7 @@ Python's CS3 active-page diagnostics key each occurrence by `session_id` and `pa
 
 A continuation gets a fresh page ID and span. A fresh preparation can reuse the PC, textbox, bytes or printed text. None of those fields serves as the occurrence key. Replacement, the matching textbox's observed native close/reset and detachment retire the old identity. As with positioning results, the host rejects updates for an older or retired page ID. For a future indexed lookup, recheck the current page key before using a result and require the expected resource digests and exact PC and span from the index.
 
-A [first-page ChrTalk walk](cs3-positioning-contract.md#ordinary-continuation-timing) can reach the first ordinary E/M/B continuation before display. While the adapter defers those cursor visits, the first occurrence remains current for binding retries, English and lookup. The continuation acquires its own ID on subsequent admission and must independently qualify its page span. Timing detection works without a script identity. The resource, PC, digest and page checks below still apply to both pages.
+A [ChrTalk layout walk](cs3-positioning-contract.md#ordinary-continuation-timing) can inspect several later pages. The current occurrence retains its English and lookup work while the popup input stays on it. Proven inspection visits to its own entry do not spend the 16 identity retries. An entered successor gets a fresh occurrence and must independently qualify its own byte span using the original preparation. A skipped page gets no occurrence. Timing detection works without a script identity. The resource, PC, digest and page checks below still apply to each page.
 
 ## Qualification
 

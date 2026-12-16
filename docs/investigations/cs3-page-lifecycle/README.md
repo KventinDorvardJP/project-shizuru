@@ -1,5 +1,7 @@
 # Sen3 premature page replacement during layout
 
+The owner [accepted this investigation](https://github.com/KventinDorvardJP/project-shizuru/issues/61#issuecomment-7775574826). See [#62 implementation and verification](production.md) for the subsequent production change.
+
 [Issue #61](https://github.com/KventinDorvardJP/project-shizuru/issues/61) · [Accepted #60 evidence](https://github.com/KventinDorvardJP/project-shizuru/issues/60#issuecomment-7774324518) · [#41 timing guard](../cs3-native-recovery/README.md#why-the-ordinary-continuation-missed) · [Recording checks](https://github.com/KventinDorvardJP/project-shizuru/issues/61#issuecomment-7774893603)
 
 **P2. Shizuru treated inspection of future dialogue as a page change.** It retired p165 before the first visible glyph. The estimated p166 native timeout and both recorded OCR frames fall within p165's display. In a second sequence Shizuru captured all three pages in 3.145 ms. The middle page alone was visible for 3.650 s.

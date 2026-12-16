@@ -262,7 +262,7 @@ The appropriate event identity, aggregation and duplicate-handling mechanisms mu
 
 No universal deduplication algorithm is established at this stage.
 
-Cold Steel III numbers decoded page occurrences within each attachment. The display hook emits each prepared page once on the first eligible source cursor. A proven first-page layout walk can cross a separator before the second page opens. For the first ordinary ChrTalk E/M/B continuation the hook skips those visits under the [positioning contract](docs/specifications/cs3-positioning-contract.md). A later preparation can emit the same text again with a new ID. The contract ties revisions to the attachment, occurrence and viewport. Close, reset, new preparation, replacement and session termination retire the applicable geometry. Screen visibility remains unverified.
+Cold Steel III numbers decoded page occurrences within each attachment. The display hook emits each prepared page once on the first eligible source cursor. On the verified ChrTalk path, the game can inspect several future pages while laying out the current popup. The adapter keeps the current occurrence during proven inspection and waits for the popup to enter a held page through an update or guarded draw. This [timing decision](docs/specifications/cs3-positioning-contract.md#ordinary-continuation-timing) is independent of native geometry admission and script identity. A later preparation can emit the same text again with a new ID. The contract ties revisions to the attachment, occurrence and viewport. Close, reset, new preparation, replacement and session termination retire the applicable geometry. Screen visibility remains unverified.
 
 ## 7. Screen-position mapping and overlay
 
