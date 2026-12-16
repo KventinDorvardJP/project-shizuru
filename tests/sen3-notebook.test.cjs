@@ -202,16 +202,17 @@ test("site, attach, flush and clock failures clean up only notebook listeners", 
 test("notebook startup is optional and reports its state after the ordinary ready event", () => {
     for (const state of [undefined, "ready", "unavailable"]) {
         const events = [], installed = [], listeners = [];
+        const pointer = offset => ({ offset, equals: other => other?.offset === offset,
+            readByteArray: () => Uint8Array.from([0x89, offset === 0x489239 ? 0x83 : 0xbb, 0xb0, 0, 0, 0]).buffer });
         const mainModule = {
             name: "ed8_3_PC_JP.exe",
             enumerateRanges: () => [{ base: 0, size: 1 }],
-            base: { add: offset => ({ offset, readByteArray: () =>
-                Uint8Array.from([0x89, offset === 0x489239 ? 0x83 : 0xbb, 0xb0, 0, 0, 0]).buffer }) },
+            base: { add: pointer },
         };
         const captureTime = () => "123456789";
         vm.runInNewContext(script("sen3"), {
             Process: { arch: "x64", mainModule },
-            Memory: { scanSync: (_, __, signature) => [{ address: signature }] },
+            Memory: { scanSync: (_, __, signature) => [{ address: pointer(signature) }] },
             Interceptor: { attach: address => listeners.push(address), flush() {} },
             createActiveSampler: () => ({ captureTime }),
             installActiveVoice() {},

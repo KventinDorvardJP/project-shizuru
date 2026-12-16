@@ -263,15 +263,16 @@ test("guard or install failure detaches only battle hooks", () => {
 test("optional observers report independent installation results after ordinary readiness", () => {
     for (const status of [undefined, "ready", "unavailable"]) {
         const events = [];
+        const pointer = offset => ({ offset, equals: other => other?.offset === offset,
+            readByteArray: () => Uint8Array.from([0x89, offset === 0x489239 ? 0x83 : 0xbb, 0xb0, 0, 0, 0]).buffer });
         const mainModule = {
             name: "ed8_3_PC_JP.exe", enumerateRanges: () => [{ base: 0, size: 1 }],
-            base: { add: n => ({ readByteArray: () =>
-                Uint8Array.from([0x89, n === 0x489239 ? 0x83 : 0xbb, 0xb0, 0, 0, 0]).buffer }) },
+            base: { add: pointer },
         };
         const clock = () => "123456789";
         vm.runInNewContext(script("sen3"), {
             Process: { arch: "x64", mainModule },
-            Memory: { scanSync: (_, __, signature) => [{ address: signature }] },
+            Memory: { scanSync: (_, __, signature) => [{ address: pointer(signature) }] },
             Interceptor: { attach() {}, flush() {} },
             createActiveSampler: () => ({ captureTime: clock }),
             installNotebook() { throw new Error("mock notebook failure"); },

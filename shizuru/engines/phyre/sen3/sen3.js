@@ -498,10 +498,261 @@ function deferContinuation(next, frame) {
     return true;
 }
 
-function takeDisplayedPage(pages, address, continuation, frame) {
+// The display cursor alone cannot distinguish layout from page entry. Record
+// RSI just after the parser applied its input, before any nested walk. The
+// generation tag belongs to one preparation, even if all pointers repeat.
+function watchPopupParsers(image, current, listeners) {
+    const frames = new Map();
+    // Keep only nested invocations on each live stack. Prune unwound frames
+    // on entry as well as exit, including after a skipped epilogue. A frame
+    // never retains the old preparation, operand, sampler or identity.
+    function unwind(thread, frame) {
+        let top = frames.get(thread);
+        while (top && top.frame.compare(frame) <= 0) top = top.outer;
+        if (top) frames.set(thread, top);
+        else frames.delete(thread);
+        return top;
+    }
+    const hooks = [
+        [0x301d94, [0x44, 0x8b, 0x85, 0x58, 5, 0, 0], function () {
+            const popup = current();
+            if (!popup && !frames.size) return;
+            const { rbp, rsi } = this.context;
+            const outer = unwind(this.threadId, rbp);
+            if (!popup || rsi.compare(popup.source) < 0 || rsi.compare(popup.end) >= 0) return;
+            const invocation = { generation: popup.generation, frame: rbp, input: rsi, outer };
+            frames.set(this.threadId, invocation);
+            popup.observe(invocation);
+        }],
+        [0x304e0c, [0x48, 0x8b, 0x8d, 0x90, 3, 0, 0], function () {
+            if (frames.size) unwind(this.threadId, this.context.rbp);
+        }],
+        // The advance at 3e7556 can be followed by a synchronous relayout.
+        // 48dbc0 clears activity and 48e580 restores it before 3e75f8.
+        [0x3e758c, [0x48, 0x81, 0xc2, 0x68, 0x9b, 0x20, 0], function () {
+            current()?.relayout(this.context, this.threadId, true);
+        }],
+        [0x3e75f8, [0x83, 0x8f, 0xe8, 0xf8, 0xff, 0xff, 0x10], function () {
+            current()?.relayout(this.context, this.threadId, false);
+        }],
+    ];
+    const installed = [];
+    try {
+        for (const [rva, bytes] of hooks) {
+            const code = new Uint8Array(image.base.add(rva).readByteArray(bytes.length));
+            if (!bytes.every((byte, i) => byte === code[i])) return null;
+        }
+        for (const [rva, , hook] of hooks) installed.push(Interceptor.attach(image.base.add(rva), hook));
+    } catch (_) {
+        for (const listener of installed) listener.detach();
+        return null; // Keep ordinary capture and the original #41 guard.
+    }
+    listeners.push(...installed);
+    return (thread, frame) => {
+        const top = frames.get(thread);
+        return top?.frame.equals(frame) ? top : null;
+    };
+}
+
+function popupPages(pages, { r8: source, rdi: owner }, dismissal, retire) {
+    if (!pages[0].start.equals(source)) return null;
+    const entries = new Map();
+    const inputs = new Map([[0, 0]]);
+    let bytes;
+    try {
+        if (!dismissal.retainsType(owner) || !owner.add(0x7b8).readPointer().equals(source)) return null;
+        let previous = pages[0];
+        for (const page of pages.slice(1)) {
+            if (!previous.end.add(2).equals(page.start) || previous.end.readU8() !== 2 ||
+                page.start.sub(1).readU8() !== 3 || page.end.readU8() !== 2) break;
+            const separator = page.start.sub(source).toInt32() - 1;
+            entries.set(page, separator);
+            inputs.set(separator, separator);
+            inputs.set(separator + 1, separator);
+            previous = page;
+        }
+        if (!entries.size) return null;
+        bytes = new Uint8Array(source.readByteArray(previous.end.sub(source).toInt32() + 1));
+    } catch (_) {
+        return null;
+    }
+
+    let active = false;
+    let layout = null;
+    let displayed = 0;
+    let advanced = 0;
+    let heldThrough = 0;
+    let timer;
+    const popup = { owner, source, end: source.add(bytes.length), generation: {}, id: null,
+        defer, observe, current, published, invalidated, relayout, close, stop };
+
+    function state(verifyBytes = true) {
+        try {
+            if (!dismissal.retainsType(owner) || !owner.add(0x7b8).readPointer().equals(source)) return null;
+            const flags = owner.add(0xb0).readU32() & 5;
+            const offset = owner.add(0x7c8).readU64().toNumber();
+            const entry = inputs.get(offset);
+            if (entry === undefined || entry < advanced || (flags & 4) ||
+                (active && !flags && !layout) || (layout && layout.offset !== offset)) return null;
+            if (verifyBytes) {
+                const current = new Uint8Array(source.readByteArray(bytes.length));
+                if (!bytes.every((byte, i) => byte === current[i])) return null;
+            }
+            active ||= flags === 1;
+            advanced = entry;
+            return { entry, offset, active: flags === 1 };
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function parser(frame, input) {
+        let saved;
+        try { saved = dismissal.textboxObject(frame, true); } catch (_) { /* No guarded draw. */ }
+        if (saved && !saved.equals(owner)) return { conflict: true };
+        try {
+            if (frame.add(0x558).readS32() !== 3) return null;
+            if (!frame.add(0x4b0).readPointer().equals(source) || !frame.add(0x528).readPointer().equals(owner)) {
+                return { conflict: true };
+            }
+            if (!input || !frame.add(0x510).readPointer().equals(owner.add(0x7c8))) return null;
+            // The mutable offset can advance before this walk reaches the
+            // separator. Require agreement with it only on genuine release.
+            const offset = input.sub(source).toInt32();
+            if (!inputs.has(offset)) return null;
+            const traversal = frame.add(0x4f8).readU8();
+            const update = frame.add(0x500).readU8();
+            if (traversal === 1 && update === 0) return { route: "layout", offset };
+            if (traversal !== 0) return null;
+            if (update === 1) {
+                const base = Process.mainModule.base;
+                if (!frame.add(0x518).readPointer().equals(owner.add(0x7c0)) ||
+                    !frame.add(0x6a8).readPointer().equals(base.add(0x30128a)) ||
+                    !frame.add(0x848).readPointer().equals(base.add(0x49428f))) return null;
+                return { route: "update", offset };
+            }
+            // Frida's sampling listener can rewrite the immediate return.
+            // Use both body/draw returns and the saved owner, as for identity.
+            return update === 0 && saved ? { route: "draw", offset } : null;
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function observe(invocation) {
+        const path = parser(invocation.frame, invocation.input);
+        if (heldThrough) {
+            if (path?.conflict || !state(false)) return close("textbox-binding-lost");
+        } else if (path?.route === "layout" && !state(false)) return;
+        invocation.path = path;
+    }
+
+    // Check the first cursor of a current parser even on an already-sent
+    // predecessor. Restoring the same pointers cannot undo an observed loss.
+    function current({ rbp, rsi }, invocation) {
+        if (!heldThrough || invocation?.checked) return true;
+        if (invocation) invocation.checked = true;
+        else if (rsi.compare(source) < 0 || rsi.compare(popup.end) >= 0 ||
+            !inputs.has(rsi.sub(source).toInt32())) return true;
+        if (!parser(rbp)?.conflict && state()) return true;
+        close("textbox-binding-lost");
+        return false;
+    }
+
+    function defer(page, cursor, invocation) {
+        const separator = entries.get(page);
+        if (!separator) return false;
+        // A contiguous walk to page three also crossed page two. Bypassing
+        // any outstanding page requires the same proof as entering it.
+        const pending = heldThrough > displayed;
+        if (pending && !cursor.equals(page.start)) return true;
+        const start = invocation?.path;
+        const walking = start?.route === "layout" && start.offset < separator;
+        if (!pending && !walking) return false;
+        const path = invocation && parser(invocation.frame, invocation.input);
+        const now = state();
+        if (!now || path?.conflict) {
+            if (!heldThrough) return false;
+            close("textbox-binding-lost");
+            return true;
+        }
+        if (walking) {
+            heldThrough = Math.max(heldThrough, separator);
+            return true;
+        }
+        return !now.active || layout !== null || !path || path.route === "layout" ||
+            path.route !== start?.route || now.offset !== path.offset || now.entry !== separator;
+    }
+
+    function published(page, id) {
+        const entry = entries.get(page);
+        if (page !== pages[0] && !entry) return heldThrough ? close("page-replaced") : stop();
+        stop();
+        popup.id = id;
+        displayed = entry ?? 0;
+        if (heldThrough) {
+            // An actual forward skip does not enter the skipped pages.
+            for (const [prior, candidate] of entries) {
+                if (candidate >= displayed) break;
+                prior.sent = true;
+            }
+        }
+    }
+
+    function stop() {
+        if (timer !== undefined) clearInterval(timer);
+        timer = undefined;
+        popup.id = null;
+    }
+
+    function close(reason) {
+        const id = popup.id;
+        stop();
+        for (const page of entries.keys()) page.sent = true;
+        popup.generation = null;
+        heldThrough = 0;
+        if (id !== null) retire(id, reason);
+    }
+
+    function invalidated(id, reason) {
+        if (popup.id !== id) return reason;
+        popup.id = null;
+        if (!heldThrough || reason === "page-replaced") return reason;
+        // A 75 ms binding poll can run after the input write but before the
+        // first new display cursor. Retire the old work immediately. Only the
+        // verified forward handoff remains eligible, with no sampling running.
+        if (reason === "textbox-binding-lost" && state()?.entry > displayed) {
+            const watch = setInterval(() => {
+                if (timer === watch && !state()) close("textbox-binding-lost");
+            }, 75);
+            timer = watch;
+            return "page-replaced";
+        }
+        close(reason);
+        return reason;
+    }
+
+    function relayout({ rbp, rdi, rsp }, thread, start) {
+        if (!heldThrough || !owner.equals(rbp) || !owner.add(0x7c8).equals(rdi)) return;
+        if (start) {
+            const now = state();
+            if (!now) return close("textbox-binding-lost");
+            if (!layout && now.active && now.entry > displayed) layout = { thread, rsp, offset: now.offset };
+        } else if (layout?.thread === thread && layout.rsp.equals(rsp)) {
+            const now = state();
+            layout = null;
+            if (!now?.active) close("textbox-binding-lost");
+        }
+    }
+
+    return popup;
+}
+
+function takeDisplayedPage(pages, address, continuation, frame, popup, invocation) {
     for (const page of pages) {
         if (!page.sent && address.compare(page.start) >= 0 && address.compare(page.end) < 0) {
             if (page.system?.reading && layoutWalk(frame, page.system.source, false)) return null;
+            if (pages[0].sent && popup?.defer(page, address, invocation)) return null;
             if (page === continuation?.page && pages[0].sent && deferContinuation(continuation, frame)) return null;
             page.sent = true;
             return page;
@@ -786,6 +1037,8 @@ function installHooks() {
 
     let pages = [];
     let continuation = null;
+    let popup = null;
+    let popupFrame = null;
     let pageId = 0;
     let preparedIdentity = null;
     let pendingIdentity = null;
@@ -794,6 +1047,7 @@ function installHooks() {
     let dismissalError;
     let positioning;
     function invalidatePage(id, reason, retiredNs) {
+        if (popup) reason = popup.invalidated(id, reason);
         // A displayed continuation can still use its original command. A
         // retired system window cannot lend that command to a later display.
         if (id === pageId && preparedIdentity?.system && reason !== "page-replaced") preparedIdentity = null;
@@ -802,9 +1056,15 @@ function installHooks() {
         send({ type: "page-invalidated", pageId: id, reason,
             ...(retiredNs === undefined ? {} : { retiredNs }) });
     }
+    function retirePopup(id, reason) {
+        if (pageId !== id) return;
+        if (positioning) positioning.clear(reason);
+        else invalidatePage(id, reason);
+    }
     try {
         dismissal = installTextboxDismissal(image, (object, reason, retainsType, nextFlags) => {
             if (continuation?.deferred && continuation.owner.equals(object)) continuation.page.sent = true;
+            if (popup?.owner.equals(object) && pages[0].sent) popup.close(reason);
             positioning?.dismiss(object, reason, retainsType, nextFlags);
             if (!preparedIdentity?.system && preparedIdentity?.textbox?.equals(object)) {
                 preparedIdentity = null;
@@ -822,6 +1082,8 @@ function installHooks() {
     const specimens = positioning?.specimens;
     function collectPages() {
         continuation = null;
+        popup?.stop();
+        popup = null;
         positioning?.clear();
         if (displayedIdentity) invalidatePage(displayedIdentity.id, "preparation-replaced");
         preparedIdentity = null;
@@ -843,6 +1105,7 @@ function installHooks() {
             } else if (pages.length > 1 && this.context.rip?.equals(prepare) &&
                 prepare.equals(image.base.add(0x3e0408)) && display.equals(image.base.add(0x301e76))) {
                 continuation = popupContinuation(pages, this.context, dismissal);
+                if (popupFrame) popup = popupPages(pages, this.context, dismissal, retirePopup);
             }
         } catch (error) {
             failure = error.message;
@@ -861,13 +1124,14 @@ function installHooks() {
         send({ type: "script-identity", game: "sen3", pageId: id, scriptEvidence: evidence });
     }
 
-    function verifyPendingIdentity(context) {
+    function verifyPendingIdentity(context, invocation) {
         if (!pendingIdentity) return;
         const { id, page } = pendingIdentity;
         const cursor = context.rsi;
         // Retry on page entry only. Most cursor visits are individual glyphs.
         if (!cursor.equals(page.start) &&
             (page.sourceSpan.separator === null || !cursor.equals(page.start.sub(1)))) return;
+        if (invocation?.path?.route === "layout") return;
         let evidence = identity.displayed(preparedIdentity, page, context);
         if (evidence.status === "awaiting-textbox") {
             if (++pendingIdentity.attempts < 16) return;
@@ -880,15 +1144,22 @@ function installHooks() {
 
     const listeners = [];
     try {
+        if (dismissal && image.base.add(0x3e0408).equals(prepare) && image.base.add(0x301e76).equals(display)) {
+            popupFrame = watchPopupParsers(image, () => popup?.generation ? popup : null, listeners);
+        }
         listeners.push(Interceptor.attach(prepare, collectPages));
         listeners.push(Interceptor.attach(systemPrepare, collectPages));
         listeners.push(Interceptor.attach(display, function () {
             const cursor = this.context.rsi;
+            const invocation = popupFrame?.(this.threadId, this.context.rbp);
+            if (invocation && invocation.generation !== popup?.generation) return;
+            if (popup && !popup.current(this.context, invocation)) return;
             positioning?.observeCursor(this.threadId, this.context);
-            const page = takeDisplayedPage(pages, cursor, continuation, this.context.rbp);
+            const page = takeDisplayedPage(pages, cursor, continuation, this.context.rbp, popup, invocation);
             if (page !== null) {
                 positioning?.replaceShadow();
                 const id = ++pageId;
+                popup?.published(page, id);
                 const capturedNs = positioning?.captureTime();
                 if (page.system) page.system.displayError = systemDisplayError(page, this.context, dismissal);
                 const scriptEvidence = identity?.displayed(preparedIdentity, page, this.context);
@@ -908,7 +1179,7 @@ function installHooks() {
                     ...(scriptEvidence === undefined ? {} : { scriptEvidence }) });
                 specimens?.display(id, page, this.context, capturedNs, this.threadId);
                 positioning?.showPage(id, page, this.context, pending && page.system ? verifySystemIdentity : null);
-            } else verifyPendingIdentity(this.context);
+            } else verifyPendingIdentity(this.context, invocation);
             specimens?.cursor(this.threadId, this.context);
         }));
         Interceptor.flush();

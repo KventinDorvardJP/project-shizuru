@@ -74,6 +74,10 @@ function harness(ocr = false, capturedNs = null, captureOnly = false) {
     }
     write(at(0x489239), [0x89, 0x83, 0xb0, 0, 0, 0]);
     write(at(0x48a2a0), [0x89, 0xbb, 0xb0, 0, 0, 0]);
+    write(at(0x3e758c), [0x48, 0x81, 0xc2, 0x68, 0x9b, 0x20, 0]);
+    write(at(0x3e75f8), [0x83, 0x8f, 0xe8, 0xf8, 0xff, 0xff, 0x10]);
+    write(at(0x301d94), [0x44, 0x8b, 0x85, 0x58, 0x05, 0, 0]);
+    write(at(0x304e0c), [0x48, 0x8b, 0x8d, 0x90, 0x03, 0, 0]);
     write(at(systemClose), [0x89, 0x81, 0xb0, 0, 0, 0]);
     write(at(systemReset), [0x48, 0x89, 0xbb, 0xb0, 0, 0, 0]);
     const callbacks = new Map(), timers = new Map(), intervals = new Map(), events = [];
@@ -293,7 +297,19 @@ function harness(ocr = false, capturedNs = null, captureOnly = false) {
         int(command + 0x2452, invocation.exit_command_flag ?? 0xff, 1);
         handler?.onLeave.call(state);
     }
+    function lifecycleEnter(frame, source, input, threadId = 1) {
+        callbacks.get(at(0x301d94))?.call({ threadId, context: { rbp: ptr(frame), rsi: ptr(source + input) } });
+    }
+    function lifecycleLeave(frame, threadId = 1) {
+        callbacks.get(at(0x304e0c))?.call({ threadId, context: { rbp: ptr(frame) } });
+    }
+    function relayout(frameOwner, start, threadId = 1) {
+        callbacks.get(at(start ? 0x3e758c : 0x3e75f8))?.call({ threadId, context: {
+            rbp: ptr(frameOwner), rdi: ptr(frameOwner + 0x7c8), rsp: ptr(0x382000),
+        } });
+    }
     return { events, timers, intervals, callbacks, int, write, textbox, begin, display, invoke, tick,
+        lifecycleEnter, lifecycleLeave, relayout,
         noise(count) {
             for (let i = 0; i < count; i++) callbacks.get(at(draw))?.call({ threadId: 99, context: {} });
         },
@@ -2727,3 +2743,281 @@ test("#36 archived system exclusions and ordinary popup control through producti
         t.diagnostic(`p${page} ${page === 22 ? "retained popup binding and close" : "withheld system geometry"}`);
     }
 });
+
+// Compact synthetic ChrTalk: #K prevents native geometry on all three pages.
+// The parser frames model the route fields described in the #61 investigation.
+function lifecycle62({ ocr = false, identity = false, bindInitial = false } = {}) {
+    const { record, pass } = example();
+    const h = harness(ocr);
+    const source = pass.source, popup = pass.binding.object;
+    const parts = [Buffer.from('#K一\x02'), Buffer.from('\x03#K二\x02'), Buffer.from('\x03#K三\x02')];
+    const offsets = [0, parts[0].length, parts[0].length + parts[1].length];
+    const operand = Buffer.concat([...parts, Buffer.of(0)]);
+    record.prepared.hex = operand.subarray(0, -1).toString('hex');
+    const model = identity ? modelScript(h, source, operand, 0x24) : null;
+    record.preparation = { site_rva: popupPrepare, source, execution: { rdi: popup,
+        ...(model ? { r14: model.scriptVM, r13: source, rbp: source + operand.length } : {}) } };
+    h.textbox(pass.binding);
+    h.begin(record, bindInitial ? pass : null);
+    function frame(input, { traversal = 1, update = false, draw = false, owner = popup, frameSource = source } = {}) {
+        const f = 0x280000;
+        h.int(f + 0x478, owner);
+        h.int(f + 0x488, at(draw ? 0x3019c5 : 0x30182a));
+        h.int(f + 0x4b0, frameSource);
+        h.int(f + 0x4f8, traversal, 1);
+        h.int(f + 0x500, Number(update), 1);
+        h.int(f + 0x510, popup + 0x7c8);
+        h.int(popup + 0x7c8, input);
+        h.int(f + 0x518, update ? popup + 0x7c0 : 0);
+        h.int(f + 0x528, owner);
+        h.int(f + 0x558, 3, 4);
+        h.int(f + 0x588, draw ? at(0x48ca09) : 0);
+        h.int(f + 0x6b8, draw ? at(0x48a7ac) : 0);
+        h.int(f + 0x6a8, update ? at(0x30128a) : 0);
+        h.int(f + 0x848, update ? at(0x49428f) : 0);
+        return f;
+    }
+    function visit(index, options = {}) {
+        const f = frame(options.input ?? 0, options);
+        options.alter?.(f);
+        if (!options.noEnter) h.lifecycleEnter(f, source, options.enterInput ?? options.input ?? 0);
+        options.afterEnter?.(f);
+        const deltas = options.traversal === 0 ? [0, 1, 2] : [-1, 0, 1, 2];
+        for (const delta of deltas) h.display(pass, source + offsets[index] + delta, f);
+        if (!options.noEnter) h.lifecycleLeave(f);
+    }
+    const dialogues = () => h.events.filter(e => e.type === 'dialogue');
+    return { h, record, pass, source, popup, offsets, frame, visit, dialogues, model };
+}
+
+test('#62 repeated layout through a third ineligible page waits for each genuine entry', () => {
+    for (const route of ['update', 'draw']) {
+        const f = lifecycle62();
+        for (let n = 0; n < 4; n++) { f.visit(1); f.visit(2); }
+        assert.deepEqual(f.dialogues().map(e => e.text), ['一'], route);
+        for (const index of [1, 2]) {
+            const options = { input: f.offsets[index], traversal: 0, [route]: true };
+            f.visit(index, options);
+            f.visit(index, options);
+            if (index === 1) f.visit(2, { input: f.offsets[1] });
+        }
+        assert.deepEqual(f.dialogues().map(e => e.text), ['一', '二', '三'], route);
+        assert.deepEqual(f.dialogues().map(e => e.pageId), [1, 2, 3], route);
+        assert.ok(f.dialogues().every(e => e.nativePlan === undefined), route);
+    }
+});
+
+test('#62 a genuine forward skip publishes only the entered target', () => {
+    const f = lifecycle62();
+    f.visit(1);
+    f.visit(2);
+    f.visit(2, { input: f.offsets[2], traversal: 0, update: true });
+    f.visit(2, { input: f.offsets[2], traversal: 0, update: true });
+    assert.deepEqual(f.dialogues().map(e => e.text), ['一', '三']);
+});
+
+test('#62 absent positive inspection evidence preserves ordinary capture', () => {
+    const f = lifecycle62();
+    f.visit(1, { input: f.offsets[1], traversal: 0, draw: true });
+    assert.deepEqual(f.dialogues().map(e => e.text), ['一', '二']);
+});
+
+test('#62 close, reset, conflicting owner and changed bytes discard held pages', () => {
+    for (const kind of ['close', 'reset', 'owner', 'bytes']) {
+        const f = lifecycle62();
+        f.visit(1);
+        if (kind === 'close' || kind === 'reset') f.h.dismiss(f.pass, kind === 'reset');
+        if (kind === 'owner') f.visit(1, { owner: f.popup + 8 });
+        if (kind === 'bytes') f.h.int(f.source + f.offsets[1] + 2, 0x41, 1);
+        f.visit(1, { input: f.offsets[1], traversal: 0, update: true });
+        assert.deepEqual(f.dialogues().map(e => e.text), ['一'], kind);
+    }
+});
+
+test('#62 repeated proven inspection does not exhaust current identity retries', () => {
+    const f = lifecycle62({ identity: true });
+    for (let i = 0; i < 20; i++) {
+        const frame = f.frame(0);
+        f.h.lifecycleEnter(frame, f.source, 0);
+        f.h.display(f.pass, f.source, frame);
+        f.h.lifecycleLeave(frame);
+        f.visit(1);
+    }
+    assert.deepEqual(identityUpdates(f.h), []);
+    const frame = f.frame(0, { traversal: 0, draw: true });
+    f.h.lifecycleEnter(frame, f.source, 0);
+    f.h.display(f.pass, f.source, frame);
+    f.h.lifecycleLeave(frame);
+    assert.deepEqual(identityUpdates(f.h), [[1, { ...f.model.evidence, end: f.offsets[1] }]]);
+});
+
+test('#62 old genuine entry cannot publish after identical preparation and address reuse', () => {
+    for (const route of ['update', 'draw']) {
+        const f = lifecycle62();
+        f.visit(1);
+        const stale = f.frame(f.offsets[1], { traversal: 0, [route]: true });
+        f.h.lifecycleEnter(stale, f.source, f.offsets[1]);
+        f.h.begin(f.record, null);
+        f.h.display(f.pass, f.source + f.offsets[1] + 1, stale);
+        f.h.lifecycleLeave(stale);
+        assert.deepEqual(f.dialogues().map(e => e.text), ['一', '一'], route);
+        f.visit(1, { input: f.offsets[1], traversal: 0, [route]: true });
+        assert.deepEqual(f.dialogues().map(e => e.text), ['一', '一', '二'], route);
+    }
+});
+
+test('#62 input advance across a 75 ms poll and bracketed relayout still releases successor', () => {
+    for (const relayout of [false, true]) {
+        const f = lifecycle62({ ocr: true, bindInitial: true });
+        assert.deepEqual(f.h.events.filter(e => e.type === 'page-lookup-bound').map(e => e.pageId), [1]);
+        f.visit(1);
+        assert.deepEqual(f.dialogues().map(e => e.text), ['一']);
+        assert.equal(f.h.events.filter(e => e.type === 'page-invalidated').length, 0);
+        assert.equal(f.h.intervals.size, 1);
+        f.h.int(f.popup + 0x7c8, f.offsets[1]);
+        if (relayout) {
+            f.h.relayout(f.popup, true);
+            f.h.int(f.popup + 0xb0, 0, 4);
+        }
+        for (const poll of Array.from(f.h.intervals.values())) poll();
+        assert.deepEqual(f.h.events.filter(e => e.type === 'page-invalidated').map(e => e.pageId), [1]);
+        if (relayout) {
+            f.h.int(f.popup + 0xb0, 1, 4);
+            f.h.relayout(f.popup, false);
+        }
+        f.visit(1, { input: f.offsets[1], traversal: 0, update: true });
+        assert.deepEqual(f.dialogues().map(e => e.text), ['一', '二'], `relayout=${relayout}`);
+        assert.deepEqual(f.h.events.filter(e => e.type === 'page-invalidated').map(e => e.pageId), [1]);
+    }
+});
+
+test('#62 close prevents an in-flight layout callback and late return from reviving a held page', () => {
+    for (const reset of [false, true]) {
+        const f = lifecycle62();
+        const frame = f.frame(0);
+        f.h.lifecycleEnter(frame, f.source, 0);
+        f.h.display(f.pass, f.source + f.offsets[1] + 1, frame);
+        f.h.dismiss(f.pass, reset);
+        f.h.display(f.pass, f.source + f.offsets[1] + 1, frame);
+        f.h.lifecycleLeave(frame);
+        f.visit(1, { input: f.offsets[1], traversal: 0, update: true });
+        assert.deepEqual(f.dialogues().map(e => e.text), ['一'], `reset=${reset}`);
+    }
+});
+
+test('#62 held page needs a genuine entry after input advances', () => {
+    const f = lifecycle62();
+    f.visit(1);
+    f.visit(1, { input: f.offsets[1], traversal: 0 }); // Neither update nor draw provenance.
+    f.visit(1, { input: f.offsets[1], traversal: 1 }); // Still a layout traversal.
+    assert.deepEqual(f.dialogues().map(e => e.text), ['一']);
+    f.visit(1, { input: f.offsets[1], traversal: 0, update: true });
+    assert.deepEqual(f.dialogues().map(e => e.text), ['一', '二']);
+});
+
+test('#62 a held page rejects incomplete or mismatched entry proof but can enter later', () => {
+    for (const [label, change] of [
+        ['missing invocation', f => ({ noEnter: true })],
+        ['wrong mode', f => ({ alter: frame => f.h.int(frame + 0x558, 2, 4) })],
+        ['wrong input at invocation', f => ({ enterInput: 0 })],
+        ['wrong input pointer', f => ({ alter: frame => f.h.int(frame + 0x510, f.popup + 0x7c0) })],
+        ['wrong update output', f => ({ alter: frame => f.h.int(frame + 0x518, f.popup + 0x7c8) })],
+        ['missing update caller', f => ({ alter: frame => f.h.int(frame + 0x848, 0) })],
+    ]) {
+        const f = lifecycle62();
+        f.visit(1);
+        f.visit(1, { input: f.offsets[1], traversal: 0, update: true, ...change(f) });
+        assert.deepEqual(f.dialogues().map(e => e.text), ['一'], label);
+        f.visit(1, { input: f.offsets[1], traversal: 0, update: true });
+        assert.deepEqual(f.dialogues().map(e => e.text), ['一', '二'], label);
+    }
+});
+
+test('#62 conflict on a later held page cannot revive after ownership or bytes are restored', () => {
+    for (const kind of ['owner', 'source', 'bytes']) {
+        const f = lifecycle62();
+        f.visit(1);
+        f.visit(2);
+        f.visit(1, { input: f.offsets[1], traversal: 0, update: true });
+        f.visit(2, { input: f.offsets[1] });
+        if (kind === 'owner') f.visit(2, { input: f.offsets[1], owner: f.popup + 8 });
+        if (kind === 'source') f.h.int(f.popup + 0x7b8, f.source + 8);
+        if (kind === 'bytes') f.h.int(f.source + f.offsets[2] + 2, 0x41, 1);
+        f.visit(2, { input: f.offsets[2], traversal: 0, update: true });
+        f.h.textbox({ ...f.pass.binding, input_offset: f.offsets[2] });
+        f.h.write(f.source, Buffer.from(f.record.prepared.hex, 'hex'));
+        f.visit(2, { input: f.offsets[2], traversal: 0, update: true });
+        assert.deepEqual(f.dialogues().map(e => e.text), ['一', '二'], kind);
+    }
+});
+
+test('#62 genuine entries independently bind lookup and script spans without native geometry', () => {
+    const f = lifecycle62({ ocr: true, identity: true, bindInitial: true });
+    f.visit(1);
+    f.visit(2);
+    for (const index of [1, 2]) {
+        const options = { input: f.offsets[index], traversal: 0 };
+        f.visit(index, { ...options, update: true });
+        if (f.h.timers.size) f.h.tick();
+        const owner = { ...f.pass.binding, input_offset: f.offsets[index] };
+        const pass = { ...f.pass, input_offset: f.offsets[index], input_pointer: f.popup + 0x7c8,
+            effective_source: f.source + f.offsets[index], binding: owner, exit_owner: owner,
+            dispatch: [{ seq: 0, cursor: f.source + f.offsets[index], command_flag: 0 }],
+            wrappers: [], draws: [] };
+        f.h.invoke(f.record, pass);
+    }
+    assert.deepEqual(f.h.events.filter(e => e.type === 'page-lookup-bound').map(e => e.pageId), [1, 2, 3]);
+    const evidence = f.h.events.filter(e => ['dialogue', 'script-identity'].includes(e.type) &&
+        e.scriptEvidence && !e.scriptEvidence.status).map(e => [e.pageId, e.scriptEvidence.start, e.scriptEvidence.end]);
+    assert.deepEqual(evidence, [[1, 0, f.offsets[1]], [2, f.offsets[1] + 1, f.offsets[2]],
+        [3, f.offsets[2] + 1, Buffer.from(f.record.prepared.hex, 'hex').length]]);
+    assert.ok(f.dialogues().every(e => e.nativePlan === undefined));
+});
+
+test('#62 a changing input slot cannot turn an ongoing layout walk into entry', () => {
+    const f = lifecycle62({ ocr: true, bindInitial: true });
+    const frame = f.frame(0);
+    f.h.lifecycleEnter(frame, f.source, 0);
+    f.h.display(f.pass, f.source + f.offsets[1] - 1, frame);
+    f.h.display(f.pass, f.source + f.offsets[1], frame);
+    f.h.int(f.popup + 0x7c8, f.offsets[1]);
+    f.h.display(f.pass, f.source + f.offsets[1] + 1, frame);
+    f.h.lifecycleLeave(frame);
+    assert.deepEqual(f.dialogues().map(e => e.text), ['一']);
+    f.visit(1, { input: f.offsets[1], traversal: 0, update: true });
+    assert.deepEqual(f.dialogues().map(e => e.text), ['一', '二']);
+});
+
+for (const kind of ['saved owner', 'external source']) {
+    test(`#62 ${kind} conflict at current entry cannot be repaired by restoration`, () => {
+        const f = lifecycle62({ ocr: true, bindInitial: true });
+        f.visit(1);
+        const frame = f.frame(0, { traversal: 0, draw: true });
+        if (kind === 'saved owner') f.h.int(frame + 0x478, f.popup + 8);
+        else f.h.int(f.popup + 0x7b8, f.source + 8);
+        f.h.lifecycleEnter(frame, f.source, 0);
+        f.h.display(f.pass, f.source, frame);
+        f.h.lifecycleLeave(frame);
+        f.h.int(f.popup + 0x7b8, f.source);
+        f.visit(1, { input: f.offsets[1], traversal: 0, update: true });
+        assert.deepEqual(f.dialogues().map(e => e.text), ['一'], kind);
+    });
+}
+
+for (const direct of [false, true]) {
+    test(`#62 an unproven skip after ${direct ? 'direct third' : 'middle'} inspection cannot publish`, () => {
+        const f = lifecycle62();
+        f.visit(direct ? 2 : 1);
+        if (direct) {
+            // Traversal reached the third page from the first without a middle display callback.
+            f.visit(1, { noEnter: true });
+        } else {
+            // The middle is held, but the third-page update lacks its outer caller.
+            f.visit(2, { input: f.offsets[2], traversal: 0, update: true,
+                alter: frame => f.h.int(frame + 0x848, 0) });
+        }
+        assert.deepEqual(f.dialogues().map(e => e.text), ['一'], `direct=${direct}`);
+        f.visit(2, { input: f.offsets[2], traversal: 0, update: true });
+        assert.deepEqual(f.dialogues().map(e => e.text), ['一', '三'], `direct=${direct}`);
+    });
+}
