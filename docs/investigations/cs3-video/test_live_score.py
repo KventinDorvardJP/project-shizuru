@@ -1,6 +1,6 @@
 import unittest
 
-from live_score import score, summarize
+from live_score import continuity, score, summarize
 from score import counterpart
 
 
@@ -133,6 +133,12 @@ class LiveScoreTest(unittest.TestCase):
         self.assertEqual(counts["final_clear_early_pages"], 0)
         self.assertEqual(times["final_clear_minus_observed_end"], [10])
         self.assertEqual(times["retirement_minus_observed_end"], [-105, 10])
+        first["generation"], second["generation"] = 1, 2
+        row, = continuity(run(arrivals, jobs=[first, second]), labels)
+        self.assertEqual(row["observed_ms"], 200)
+        self.assertEqual(row["available_ms"], 114)
+        self.assertEqual(row["longest_ms"], 72)
+        self.assertEqual(row["generations"], [1, 2])
 
     def test_counterpart_mismatch_is_independent_of_japanese(self):
         arrivals = [0, 21, 83, 106, 156, 204]

@@ -134,7 +134,9 @@ def capture(source, epoch, folder, stop, latest, log, seconds):
             times.append(arrival-epoch)
             if missed:
                 log["missed"].append([n, missed])
-            if not n % 2 and not (latest and latest[-1] is None):
+            # The consumer may pop the single element at any time. Never
+            # replace a pending loss notification with a new frame.
+            if n % 2 == 0 and None not in latest:
                 latest.append((n, times[n], frame))
             small = cv2.resize(frame, (960, 540), interpolation=cv2.INTER_AREA)
             ink = cv2.inRange(small, (151, 151, 151), (255, 255, 255))
@@ -169,6 +171,7 @@ def measure(engine, source, panel, stop, meter, folder, seconds):
                     current = previous = None
                     log["gaps"].append(now)
                     panel.set("Signal gap", None)
+                    log["display"].append([last, None, ms()-epoch])
                 if not latest:
                     panel.root.update()
                     sleep(.001)
@@ -192,6 +195,8 @@ def measure(engine, source, panel, stop, meter, folder, seconds):
                     submitted = frame
                 if engine.run["samples"] and engine.run["samples"][-1][0] == n:
                     previous = arrival
+                if None in latest or stop.is_set():
+                    continue
                 if not ready:
                     panel.set("Ready    /    Main projector    /    Local OCR", None)
                     print(f"READY {folder.name}  1920x1080  projector verified  local cascade warm",
@@ -221,6 +226,7 @@ def measure(engine, source, panel, stop, meter, folder, seconds):
             stop.set()
             engine.expire()
             panel.set("Stopped", None)
+            log["display"].append([last, None, ms()-epoch])
         log["reason"] = worker.result()
     log["end"] = ms()-epoch
     log.update(engine.finish(len(log["arrivals"])))

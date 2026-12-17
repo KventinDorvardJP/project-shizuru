@@ -10,6 +10,8 @@ These are research probes on baseline `a8918feb3f613248496a4ab3a44d8a576d5c6ee8`
 
 The owner subsequently authorized a separate [cloud OCR comparison](cloud.md) on the 19 first-submission crops. It measures request latency, raw transcription, database resolution and cost. It leaves the offline results below unchanged.
 
+The [live PS5 trial in #65](live.md) measures the main-display path alongside OBS, including repeated results, targeting gaps and time to clear.
+
 ## Sample and reference
 
 - **Input.** FFprobe reported a 183.402 s AV1 container, 1920 × 1080, square pixels, 60/1 fps, limited-range BT.709 YUV 4:2:0. Sequential decoding confirmed 11,003 frames, matching the packet count. PTS ran from 0 to 183,367 ms in 16 or 17 ms increments, within 0.34 ms of the nominal clock. The owner identified the source as PS5. File metadata does not independently establish the console build, input hardware or OBS settings.

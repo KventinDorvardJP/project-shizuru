@@ -159,7 +159,11 @@ def score(data, truth, refs):
     run, = data["runs"]
     counts = Counter(captured_frames=len(arrivals), sampled_frames=len(run["samples"]),
                      lag_dropped_frames=len(run["drops"]), busy_ticks=run["busy_ticks"],
-                     jobs=len(run["jobs"]))
+                     jobs=len(run["jobs"]), missed_poll_slots=sum(n for _, n in data.get("missed", ())),
+                     repeated_subsamples=len(data.get("repeated", ())),
+                     skipped_detector_inputs=len(data.get("skipped", ())),
+                     visibility_pauses=len(data.get("pauses", ())),
+                     observation_gaps=len(data.get("gaps", ())))
     counts.update({f"{field}_{outcome}_pages": 0 for field in ("jp", "en") for outcome in OUTCOMES})
     counts.update({f"positions_{outcome}_pages": 0 for outcome in
                    ("mapped", "wrong", "withheld", "unverifiable")})
@@ -176,6 +180,7 @@ def score(data, truth, refs):
     eligible = defaultdict(dict)
     page_jobs = defaultdict(list)
     page_releases = defaultdict(list)
+    panel = {i: t for _, i, t in data.get("display", ()) if i is not None}
     previous_frame = -1
     for frame, _, wait, detector, generation, ready in run["samples"]:
         if not previous_frame < frame < len(arrivals):
@@ -226,6 +231,8 @@ def score(data, truth, refs):
                     counts[f"{status}_{field}_releases"] += 1
         if "jp" in job and page is not None:
             page_releases[page["full"]].append(job)
+            if job.get("generation") in panel:
+                times["check_to_panel_update"].append(panel[job["generation"]] - job["jp"])
 
     counts["initial_complete_pages_excluded"] = sum(p["full"] == 0 for p in truth)
     for page in sorted(truth, key=lambda p: p["full"]):
@@ -237,6 +244,23 @@ def score(data, truth, refs):
         if page_releases[full]:
             record_retirements(page_releases[full], page, arrivals, counts, times)
     return counts, times
+
+
+def continuity(data, truth):
+    """Separate first availability from how long checked results remained current."""
+    arrivals = data["arrivals"]
+    run, = data["runs"]
+    for page in truth:
+        full, end = page["full"], page["end"]
+        left = arrivals[full]
+        right = arrivals[end] if end < len(arrivals) else arrivals[-1]
+        outputs = [j for j in run["jobs"] if full <= j["frame"] < end and "jp" in j]
+        durations = [max(0, min(j["retired"], right) - j["jp"]) for j in outputs if "retired" in j]
+        yield dict(full=full, initial=full == 0, truncated=end == len(arrivals),
+                   observed_ms=round(right-left, 3), checked_releases=len(outputs),
+                   generations=[j["generation"] for j in outputs],
+                   available_ms=round(sum(durations), 3) if len(durations) == len(outputs) else None,
+                   longest_ms=round(max(durations, default=0), 3))
 
 
 def summarize(counts, times):
@@ -260,8 +284,9 @@ def main():
     args = parser.parse_args()
     truth = json.loads(args.truth.read_text(encoding="utf-8"))
     data = json.loads(args.run.read_text(encoding="utf-8"))
-    print(json.dumps(summarize(*score(data, truth, references(args.game, args.baseline, truth))),
-                     indent=2))
+    result = summarize(*score(data, truth, references(args.game, args.baseline, truth)))
+    result["availability"] = list(continuity(data, truth))
+    print(json.dumps(result, indent=2))
 
 
 if __name__ == "__main__":
