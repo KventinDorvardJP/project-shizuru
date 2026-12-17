@@ -6,7 +6,9 @@ A short live experiment is justified. From the owner's recorded PS5 pixels, the 
 
 The primary uncertainty is correspondence. Seven returns have single-page evidence and nine depend on matching page order. One common reply has no unique source. The experiment supports reading at this recorded pace. Live capture delay, physical lookup and general console compatibility remain open.
 
-These are research probes on baseline `a8918feb3f613248496a4ab3a44d8a576d5c6ee8`. The [issue thread](https://github.com/KventinDorvardJP/project-shizuru/issues/64) records assignments, verification and the published revision. No production path, hooks, launcher, fallback or priority changed. Only installed resources and local OCR supplied content. No game process, remote queries, machine translation or live capture participated.
+These are research probes on baseline `a8918feb3f613248496a4ab3a44d8a576d5c6ee8`. The [issue thread](https://github.com/KventinDorvardJP/project-shizuru/issues/64) records assignments, verification and the published revision. No production path, hooks, launcher, fallback or priority changed. Only installed resources and local OCR supplied content in this replay. No game process, remote queries, machine translation or live capture participated.
+
+The owner subsequently authorized a separate [cloud OCR comparison](cloud.md) on the 19 first-submission crops. It measures request latency, raw transcription, database resolution and cost. It leaves the offline results below unchanged.
 
 ## Sample and reference
 
