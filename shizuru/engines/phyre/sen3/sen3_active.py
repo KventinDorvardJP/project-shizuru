@@ -97,12 +97,12 @@ def composition_capture_prefix(presentation, voice_entry):
     if entry not in ("exact-start", "separator") or voice_entry not in (None, entry):
         return None
     key = f"{entry}:{'voiced' if voice_entry else 'unvoiced'}"
-    if prefix not in sen3.PREFIX_COMPOSITIONS[key]:
+    if prefix not in sen3.PREFIX_COMPOSITIONS[key] and prefix not in sen3.PREFIX_COMPOSITIONS["popup:" + key]:
         return None
     # Capture removes a leading size before numeric cleanup, so #4K#4S
     # retains #4S. An exposed leading motion command disappears afterwards.
     prefix = prefix.removeprefix("#4S")
-    return re.sub(r"#(?:E\[[0-9]+\]|[EMB]_[0-9]+|[0-9]*[KU])", "", prefix).removeprefix("#M_A")
+    return re.sub(r"#(?:E\[[0-9]+\]|[EMB]_[0-9]+|[0-9]*[KU]|k)", "", prefix).removeprefix("#M_A")
 
 
 def map_measured_projection(capture, runs, retained, spans):

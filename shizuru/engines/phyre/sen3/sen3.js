@@ -107,12 +107,15 @@ function separatorPresentationPolicy(text, tokens, boundary, voiced) {
         measuredAdvances: true, measuredBody: { start, dispatchOffsets, displayOffset: 1 } };
 }
 
-function prefixCompositionPolicy(text, capture, boundary, entry, voiced) {
+function prefixCompositionPolicy(text, capture, boundary, entry, voiced, popup) {
     if (boundary !== 0x02 || !text.startsWith("#")) return null;
-    const forms = PREFIX_COMPOSITIONS[entry + (voiced ? ":voiced" : ":unvoiced")];
+    const key = entry + (voiced ? ":voiced" : ":unvoiced");
     const lastToken = text.lastIndexOf("#");
-    const prefix = forms?.find(form => text.startsWith(form) &&
-        form.lastIndexOf("#") === lastToken && !/[A-Za-z0-9_]/.test(text.charAt(form.length)));
+    const matches = form => text.startsWith(form) &&
+        form.lastIndexOf("#") === lastToken && !/[A-Za-z0-9_]/.test(text.charAt(form.length));
+    const existing = PREFIX_COMPOSITIONS[key]?.find(matches);
+    const prefix = existing || (popup && PREFIX_COMPOSITIONS["popup:" + key]?.find(form =>
+        matches(form) && !/[\[\]]/.test(text.charAt(form.length))));
     if (!prefix) return null;
     const body = text.slice(prefix.length);
     const rows = body.split("\n");
@@ -130,7 +133,7 @@ function prefixCompositionPolicy(text, capture, boundary, entry, voiced) {
     if (!tokenStart) dispatchOffsets.shift();
     if (displayOffset && voiced) dispatchOffsets.unshift(displayOffset);
     dispatchOffsets.push(start);
-    return { family: "prefix-composition", entry, prefix, measuredAdvances: true,
+    return { family: "prefix-composition", entry, prefix, popupOnly: !existing, measuredAdvances: true,
         measuredBody: { start, capturePrefix: Array.from(retained).length, dispatchOffsets, displayOffset,
             emptyPrefixScratch: true } };
 }
@@ -249,7 +252,7 @@ function cleanDialogue(text) {
         .replace(/\\n/g, "\n");
 }
 
-function decodePages(address, shadow = false, trace = null) {
+function decodePages(address, shadow = false, trace = null, popup = true) {
     const pages = [];
     let start = 0;
     let offset = 0;
@@ -325,7 +328,7 @@ function decodePages(address, shadow = false, trace = null) {
             const leadingSize = captureOnly && separator === null && (sourceControl === null || voiceControl) &&
                 text === "#4S" + projected;
             if (!presentation && !ruby && (ordinary || voiced || leadingSize)) {
-                presentation = prefixCompositionPolicy(text, body, boundary, entry, voiceControl);
+                presentation = prefixCompositionPolicy(text, body, boundary, entry, voiceControl, popup);
                 if (presentation) {
                     // A failed snapshot must not fall back to drawing literal T commands.
                     page.ordinary = false;
@@ -337,7 +340,12 @@ function decodePages(address, shadow = false, trace = null) {
             const trailingEmptyLine = page.ordinary && tokens.length === 1 && tokens[0].family === "k" &&
                 entry === "exact-start" && boundary === 0x02 && sourceBody === body && !body.includes("#") &&
                 body.endsWith("\n") && body.indexOf("\n") === body.length - 1;
-            if (ruby || presentation || leadingVoice || trailingEmptyLine) {
+            // Both ordinary popup entries (03 and the first body byte) use
+            // the same snapshot, body offsets and measured draw evidence.
+            const plainSeparator = popup && separator !== null && boundary === 2 && page.ordinary &&
+                text === body && !/[#\\]/.test(body);
+            if (plainSeparator) page.geometryDetail = "could not verify the prepared page entry";
+            if (ruby || presentation || leadingVoice || trailingEmptyLine || plainSeparator) {
                 // Copy the bytes proven by this preparation, including the delimiter
                 // when the parser starts there. Never search backward from the body.
                 const fromSeparator = entry === "separator" && !ruby?.exactStart;
@@ -350,7 +358,13 @@ function decodePages(address, shadow = false, trace = null) {
                         (voiceEntry ? matchesLeadingVoice(bytes, Number(fromSeparator), text)
                             : preparedTextMatches(bytes, Number(fromSeparator), text))) {
                         page.preparedEntry = { cursor, bytes, measuredAdvances: leadingVoice || trailingEmptyLine ||
-                            presentation?.measuredAdvances === true };
+                            presentation?.measuredAdvances === true || plainSeparator };
+                        if (plainSeparator || presentation?.popupOnly) page.preparedEntry.popupSource = address;
+                        if (plainSeparator) {
+                            page.preparedEntry.plainSeparator = true;
+                            page.preparedEntry.measuredBody = { start: 1, dispatchOffsets: [1],
+                                displayOffset: 1, emptyPrefixScratch: true };
+                        }
                         if (trailingEmptyLine) page.preparedEntry.trailingEmptyLine = true;
                         if (voiceEntry) page.preparedEntry.voiceEntry = entry;
                         if (presentation) page.preparedEntry.presentation = { family: presentation.family, entry };
@@ -806,13 +820,17 @@ function installTextboxDismissal(image, invalidate) {
         const flags = object.add(0xb0).readU32();
         if ((flags & 5) !== 1) return false;
         let source = object.add(0x7b8).readPointer();
+        // A different external source and offset can sum to the same cursor.
+        const entry = page.preparedEntry;
+        if (entry?.popupSource && (!source.equals(entry.popupSource) ||
+            (entry.popupOwner && !entry.popupOwner.equals(object)))) return false;
         if (source.isNull()) source = object.add(0x178);
         const offset = object.add(0x7c8).readU64().toNumber();
         if (!Number.isInteger(offset) || offset < 0 || offset >= 4096) return false;
         const start = source.add(offset);
         if (cursor !== null) return start.equals(cursor);
         return page.preparedEntry
-            ? start.equals(page.preparedEntry.cursor)
+            ? start.equals(page.boundCursor ?? page.preparedEntry.cursor)
             : start.compare(page.start) >= 0 && start.compare(page.end) < 0;
     }
 
@@ -830,9 +848,9 @@ function installTextboxDismissal(image, invalidate) {
         matchesTextbox,
         textboxObject,
         retainsType,
-        textbox(context, page, parserQualified) {
+        textbox(context, page, parserQualified, cursor = null) {
             const object = textboxObject(context.rbp, parserQualified);
-            return object && matchesTextbox(object, page) ? object : null;
+            return object && matchesTextbox(object, page, cursor) ? object : null;
         },
         detach() {
             for (const listener of listeners) listener.detach();
@@ -1092,18 +1110,33 @@ function installHooks() {
         const system = positioning && this.context.rip?.equals(image.base.add(0x3d96e1)) &&
             this.context.rip.equals(systemPrepare);
         const trace = preparation ?? (identity || system ? {} : null);
+        const popupSite = this.context.rip?.equals(prepare) &&
+            prepare.equals(image.base.add(0x3e0408)) && display.equals(image.base.add(0x301e76));
         pages = [];
         let failure = null;
         try {
             pages = decodePages(this.context.r8, typeof SHIZURU_NATIVE_SHADOW !== "undefined" && SHIZURU_NATIVE_SHADOW,
-                trace);
+                trace, Boolean(positioning && popupSite));
+            // ChrTalk supplies its popup in RDI. A later window can point at
+            // the very same operand, so a fresh typed draw alone is insufficient.
+            if (pages.some(page => page.preparedEntry?.popupSource)) {
+                const { rdi, r8 } = this.context;
+                let verified = false;
+                try {
+                    verified = dismissal?.retainsType(rdi) && rdi.add(0x7b8).readPointer().equals(r8);
+                } catch (_) { /* A fresh typed lookup binding can still qualify. */ }
+                for (const { preparedEntry } of pages) {
+                    if (!preparedEntry?.popupSource) continue;
+                    if (rdi && !rdi.isNull()) preparedEntry.popupOwner = rdi;
+                    preparedEntry.popupVerified = verified;
+                }
+            }
             if (system) {
                 for (const page of pages) prepareSystemColor(page, this.context.r8, this.context.rdi, image);
                 if (display.equals(image.base.add(0x301e76))) {
                     prepareSystemReading(pages, this.context.r8, this.context.rdi, image, trace.frontier);
                 }
-            } else if (pages.length > 1 && this.context.rip?.equals(prepare) &&
-                prepare.equals(image.base.add(0x3e0408)) && display.equals(image.base.add(0x301e76))) {
+            } else if (pages.length > 1 && popupSite) {
                 continuation = popupContinuation(pages, this.context, dismissal);
                 if (popupFrame) popup = popupPages(pages, this.context, dismissal, retirePopup);
             }

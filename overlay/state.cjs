@@ -326,8 +326,9 @@ class OverlayState {
       start = 3;
     } else if (options.testTarget === 'prefix-composition' && presentation?.family === 'prefix-composition') {
       const { entry, prefix, capture_prefix } = presentation;
-      if ((voice !== undefined && voice !== entry) ||
-          !prefixCompositions[`${entry}:${voiceLabel.toLowerCase()}`]?.includes(prefix) ||
+      const key = `${entry}:${voiceLabel.toLowerCase()}`;
+      if (!['exact-start', 'separator'].includes(entry) || (voice !== undefined && voice !== entry) ||
+          !(prefixCompositions[key].includes(prefix) || prefixCompositions['popup:' + key].includes(prefix)) ||
           !Number.isSafeInteger(capture_prefix) || capture_prefix < 0 || capture_prefix > prefix.length) return null;
       form = `${entry === 'separator' ? 'Separator' : 'Exact start'} · ${voiceLabel} ${prefix}`;
       start = capture_prefix;

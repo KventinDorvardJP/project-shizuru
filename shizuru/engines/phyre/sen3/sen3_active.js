@@ -163,13 +163,21 @@ function measuredParserEntry({ rsp, rcx, rbx }, sample, frame, qualifiedCaller) 
         if (source.isNull() || !Number.isSafeInteger(index) || index < 0 || index >= 4096) {
             throw new Error("unreadable parser source");
         }
-        const exact = source.add(index).equals(sample.page.preparedEntry.cursor);
+        const entry = sample.page.preparedEntry;
+        const cursor = source.add(index);
+        // A plain continuation can enter directly at the body. It still
+        // needs a fresh enabled initial dispatch, empty scratch and all rows.
+        const direct = entry.plainSeparator && cursor.equals(sample.page.start);
+        const exact = cursor.equals(entry.cursor) || Boolean(direct);
         const system = sample.page.system;
         frame.relevant = exact || Boolean((system?.owner ?? sample.textbox)?.equals(rbx));
         if (!frame.relevant) return;
         frame.entryOwner = rbx;
         frame.command = rcx.add(0x2452);
-        frame.qualified = qualifiedCaller && exact && rsp.add(0xd0).readS32() === 3;
+        frame.qualified = qualifiedCaller && exact && rsp.add(0xd0).readS32() === 3 &&
+            (!entry.popupSource || (entry.popupVerified && source.equals(entry.popupSource)));
+        if (direct) frame.prefixStep = entry.measuredBody.dispatchOffsets.length;
+        frame.input = cursor;
         if (system) {
             frame.commandOwner = rcx;
             frame.systemConflict = frame.qualified && (!system.owner.equals(rbx) || !system.source.equals(source) ||
@@ -196,6 +204,12 @@ function readMeasuredBodyRun(context, text, frame, sample, sites) {
         throw new Error("unaccounted or incomplete authored body draw");
     }
     const run = readNativeRun(context, text, true, 0, true);
+    // Prefix projections are checked against the native viewport by the
+    // host. Plain continuations have no projection, and advances are positive.
+    if (entry.plainSeparator && (run.x < 0 || run.y < 0 || run.y + run.height > 1080 ||
+        run.advances.reduce((x, width) => x + width, run.x) > 1920)) {
+        throw new Error("plain separator outside native viewport");
+    }
     frame.wrapperStack = null;
     frame.rowStart = end + 1;
     return run;
@@ -676,7 +690,7 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
             return frame.bound;
         }
         if (entry.measuredBody.emptyPrefixScratch) bindLookup(sample, context, true);
-        return frame.valid && commandEnabled(frame, true) &&
+        return frame.valid && context.rsi.equals(frame.input) && commandEnabled(frame, true) &&
             bind(sample, context, true, verifyEntryOwner ? frame.entryOwner : null) && currentMeasured(sample, frame);
     }
 
@@ -686,10 +700,11 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
         const { rsi } = context;
         const { start, end, preparedEntry } = sample.page;
         if (preparedEntry) {
-            if (!parserQualified || !rsi.equals(preparedEntry.cursor) || !stillPrepared(preparedEntry)) return false;
+            const validEntry = rsi.equals(preparedEntry.cursor) || (preparedEntry.plainSeparator && rsi.equals(start));
+            if (!parserQualified || !validEntry || !stillPrepared(preparedEntry)) return false;
         } else if (rsi.compare(start) < 0 || rsi.compare(end) >= 0) return false;
         try {
-            const object = dismissal.textbox(context, sample.page, parserQualified);
+            const object = dismissal.textbox(context, sample.page, parserQualified, preparedEntry?.plainSeparator ? rsi : null);
             if (!object) return false;
             if (entryOwner) {
                 if (!entryOwner.equals(object)) return false;
@@ -700,6 +715,7 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
                 if (ocr && !preparedEntry.measuredBody.emptyPrefixScratch) bindLookup(sample, context, parserQualified);
                 if (active !== sample) return false;
             }
+            if (preparedEntry?.plainSeparator) sample.page.boundCursor ??= rsi;
             sample.textbox ??= object;
             if (sample.measuredSites && !sample.textbox.equals(object)) clear("textbox-binding-changed");
             return sample.textbox.equals(object);
@@ -802,7 +818,8 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
         },
         clear,
         dismiss(object, reason, retainsType, nextFlags) {
-            if ((active?.textbox?.equals(object) || active?.lookupOwner?.equals(object)) && retainsType(object)) clear(reason);
+            if ((active?.textbox?.equals(object) || active?.lookupOwner?.equals(object) ||
+                active?.page.preparedEntry?.popupOwner?.equals(object)) && retainsType(object)) clear(reason);
             else if (shadow?.owns(object) && retainsType(object)) shadow.clear(reason);
             specimens?.dismiss(object, reason, nextFlags);
         },
@@ -835,7 +852,8 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
                 }
             }
             const composition = measuredBody?.emptyPrefixScratch === true;
-            const measuredFamily = page.system ? "system color" : composition ? "prefix composition" :
+            const measuredFamily = page.system ? "system color" : page.preparedEntry?.plainSeparator ? "plain separator" :
+                composition ? "prefix composition" :
                 capturePrefix ? "exact-start P" :
                 measuredBody?.displayOffset === 1 ? "separator-entry presentation" : "exact-start K";
             let entryError;
@@ -859,7 +877,8 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
             const detail = entryError ?? page.geometryDetail
                 ?? (!page.ordinary && !page.preparedEntry ? "page uses controls outside the ordinary geometry path"
                     : lines.length > 128 ? "decoded page exceeds 128 lines"
-                    : lines.includes("") ? "decoded page contains an empty line"
+                    : lines.includes("") || (page.preparedEntry?.plainSeparator && lines.some(row => !row.trim()))
+                        ? "decoded page contains an empty line"
                     : new Set(lines).size !== lines.length ? "decoded page contains repeated lines" : null);
             const geometry = !page.system?.reading && detail === null;
             active = { id, page, lines, visits: 0, geometry, classifyRuby, measuredFamily,
