@@ -197,6 +197,77 @@ def contiguous_rows(rows, cells, alignment):
     return len(lines) == alignment["matched_rows"]
 
 
+def trim_unique_suffix(lines, target, *, latin_prefix):
+    """Keep a unique exact suffix, cutting only between provider words."""
+    matches = []
+    for i, line in enumerate(lines):
+        tokens = [(key(char), j) for j, word in enumerate(line) for char in word[0] if key(char)]
+        text = "".join(token for token, _ in tokens)
+        start = text.find(target)
+        if start < 0:
+            continue
+        if not start or start + len(target) != len(tokens) or tokens[start - 1][1] == tokens[start][1]:
+            return False
+        if latin_prefix:
+            if not text[:start].isascii():
+                return False
+        elif start != 1:
+            return False
+        matches.append((i, tokens[start][1]))
+    if len(matches) != 1:
+        return False
+    i, start = matches[0]
+    lines[i] = lines[i][start:]
+    return True
+
+
+def complementary_rows(job, rows, windows, pp, anchors, cells):
+    """Recover complete disjoint rows only when both providers corroborate each one."""
+    if (windows["provider"] != "windows" or "lines" not in windows or
+            uncertain(windows["alignment"]) or uncertain(pp["alignment"])):
+        return None
+    win_indices = {c.char_index for c in anchors}
+    pp_indices = {c.char_index for c in cells}
+    if win_indices & pp_indices:
+        return None
+    win_lines, pp_lines = list(windows["lines"]), list(pp["lines"])
+    expected, corroborated = set(), set()
+    for row in rows:
+        body = [(token, index) for token, index in row if japanese(token)]
+        if len(body) < 5 or row[-len(body):] != body:
+            return None
+        text = "".join(token for token, _ in body)
+        indices = {index for _, index in body}
+        expected.update(indices)
+        if indices <= win_indices:
+            # PP may have split a preceding glyph into Latin tokens. Keep
+            # only the exact Japanese row Windows already located in full.
+            if not trim_unique_suffix(pp_lines, text, latin_prefix=True):
+                return None
+            corroborated.update(indices)
+        elif indices <= pp_indices:
+            # A leading Windows substitution can obscure an otherwise exact
+            # row. The remaining run must independently confirm PP's boxes.
+            if len(text) < 6 or not trim_unique_suffix(win_lines, text[1:], latin_prefix=False):
+                return None
+            corroborated.update(indices - {body[0][1]})
+        else:
+            return None
+    if win_indices | pp_indices != expected:
+        return None
+    width, height = job.view["Width"], job.view["Height"]
+    check, evidence = localize_stage(job.text, job.indices, {**windows, "lines": win_lines}, width, height)
+    candidate = {**pp, "lines": pp_lines, "derived": "windows-corroborated-suffix"}
+    proposed, alignment = localize_stage(job.text, job.indices, candidate, width, height)
+    if (uncertain(evidence) or uncertain(alignment) or {c.char_index for c in check} != corroborated or
+            {c.char_index for c in proposed} != expected or not covers(proposed, anchors) or
+            not covers(proposed, cells) or not covers(proposed, check) or
+            not contiguous_rows(rows, proposed, alignment)):
+        return None
+    candidate["alignment"] = alignment
+    return candidate, proposed
+
+
 class HybridScanner:
     def __init__(self, helper, current):
         root = helper.parent
@@ -335,6 +406,14 @@ class HybridScanner:
                 select()
                 return cells
             if cells:
+                if strong and current() and perf_counter() < deadline:
+                    recovered = complementary_rows(job, rows, stages[-2], stages[-1], best, cells)
+                    if recovered:
+                        candidate, cells = recovered
+                        stages.append(candidate)
+                        alignment = candidate["alignment"]
+                        found = japanese_counts(rows, cells)
+                        decisions[-1]["corroborated_by_row"] = found
                 if (sum(found) <= sum(counts) or not covers(cells, best) or uncertain(alignment) or
                         not contiguous_rows(rows, cells, alignment)):
                     decisions[-1]["comparison"] = "no-compatible-extension"
