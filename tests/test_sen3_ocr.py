@@ -432,6 +432,7 @@ class LifecycleTests(unittest.TestCase):
 
     def test_system_retry_reserves_the_second_windows_frame_without_delaying_shift(self):
         request = self.enable_subtitles()
+        self.ocr.hybrid = True
         self.ocr.dictionary_ocr = self.ocr.lookup = True
         self.viewport.add(request)
         view = self.ocr.current_view()
@@ -449,10 +450,88 @@ class LifecycleTests(unittest.TestCase):
                 self.assertIsNone(self.ocr.subtitle_job(view, deadline - 1))
                 held = {**view, "shift": True}
                 self.ocr.attempts = 0
-                self.assertEqual(self.ocr.dictionary_job(held, self.now).purpose, "fallback")
+                lookup = self.ocr.dictionary_job(held, self.now)
+                self.assertEqual(lookup.purpose, "fallback")
+                self.assertEqual(lookup.hybrid_dialogue, form is None)
                 self.assertIsNone(self.ocr.subtitle_job(held, deadline))
-                self.assertEqual(self.ocr.subtitle_job(view, deadline).attempt, 2)
+                retry = self.ocr.subtitle_job(view, deadline)
+                self.assertEqual(retry.attempt, 2)
+                self.assertEqual(retry.hybrid_dialogue, form is None)
                 self.assertIsNone(self.ocr.subtitle_job(view, deadline + 3000 * MS))
+
+    def hybrid_retry(self, shift, *, complementary=False):
+        self.ocr = self.active.ocr = OcrFallback(self.active, 123, self.viewport, True, 0,
+                                                   hybrid=True, subtitle_placement=True)
+        self.addCleanup(self.ocr.close)
+        self.ocr.scanner.panel_installed = True
+        text = "#F北海道の町へ\n一緒に歩こう" if complementary else "#F北海道です\n一緒に歩こう"
+        self.viewport.add({**self.view, "shift": shift, "subtitle_session": self.active.session_id, "subtitle_page": 2})
+        self.active.handle(dict(type="dialogue", game="sen3", pageId=2, text=text, capturedNs=str(self.now - 600 * MS)))
+        self.active.handle(dict(type="page-lookup-bound", pageId=2, boundNs=str(self.now - 550 * MS)))
+        self.ocr.native = "failed"
+        lower = glyphs("一緒に歩こう", 340, 69)
+        windows = [glyphs("南海道の町へ", 340, 45), lower] if complementary else [lower]
+        pp = ([glyphs("北海道の町へ", 340, 45), glyphs("XY一緒に歩こう", 300, 69)] if complementary else
+              [glyphs("北海道です", 340, 45), lower])
+        with (patch("shizuru.engines.phyre.sen3.sen3_ocr.scan", return_value=({}, [], b"pixels")),
+              patch.object(self.ocr.scanner.windows, "request", return_value={"lines": windows}),
+              patch.object(self.ocr.scanner.optional, "request", side_effect=(
+                  ([{"box": None}] if shift else []) + [{"box": None}, {"lines": pp}]))):
+            self.ocr.poll()
+            self.ocr.future.result()
+            self.ocr.poll()
+            self.assertFalse(self.ocr.subtitle_ready)
+            self.assertEqual(sorted(self.ocr.selected), list(range(text.index("\n") + 1, len(text))) if shift else [])
+            self.ocr.retry_at = self.ocr.subtitle_retry_at = 0
+            self.ocr.poll()
+            self.assertEqual(self.ocr.job.attempt, 2)
+            self.ocr.future.result()
+        return text
+
+    def test_ordinary_hybrid_auto_retry_can_place_without_publishing_lookup(self):
+        self.hybrid_retry(shift=False)
+        self.ocr.poll()
+        band = self.events[-1]
+        self.assertEqual((band["type"], band["source"], band["attempt"]), ("subtitle-area", "pp-ocrv5-mobile", 2))
+        self.assertEqual(band["hybrid_decisions"][-1]["japanese_by_row"], [5, 6])
+        self.assertEqual(band["area"], {"left": 0, "top": 3.5, "right": 1920, "bottom": 197.5})
+        self.assertFalse(self.ocr.selected)
+        self.assertEqual(self.ocr.attempts, 0)
+
+    def test_ordinary_hybrid_shift_retry_publishes_only_the_independent_full_proposal(self):
+        text = self.hybrid_retry(shift=True)
+        self.ocr.poll()
+        sampled, band, summary = self.events[-3:]
+        self.assertEqual((sampled["text"], sampled["lookup_text"]), (text, text))
+        self.assertEqual([c["char_index"] for c in sampled["cells"]], [2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13])
+        self.assertEqual((band["source"], summary["provider"], summary["disposition"]),
+                         ("dictionary-pp-ocrv5-mobile", "pp-ocrv5-mobile", "published"))
+        self.assertEqual(self.ocr.subtitle_attempts, 0)
+
+    def test_completed_neural_retry_cannot_restore_a_retired_page(self):
+        self.hybrid_retry(shift=True)
+        self.active.clear("native-close")
+        self.ocr.poll()
+        self.assertEqual(self.events[-1]["disposition"], "stale")
+        self.assertFalse(self.ocr.selected)
+        self.assertFalse(any(e["type"] == "subtitle-area" for e in self.events))
+
+    def test_completed_complementary_rows_cannot_cross_viewport_epochs(self):
+        self.hybrid_retry(shift=True, complementary=True)
+        frame, cells, _ = self.ocr.future.result()
+        self.assertEqual(len(cells), 12)
+        self.assertEqual(frame["stages"][frame["selected_stage"]]["derived"], "windows-corroborated-suffix")
+        self.viewport.add({**self.view, "epoch": 2, "epoch_ns": str(self.now + 1)})
+        self.ocr.poll()
+        self.assertEqual(self.events[-1]["disposition"], "stale")
+        self.assertFalse(any(e["type"] == "subtitle-area" for e in self.events))
+
+    def test_completed_neural_auto_retry_yields_to_native(self):
+        self.hybrid_retry(shift=False)
+        self.ocr.native = "qualified"
+        self.ocr.poll()
+        self.assertFalse(self.ocr.subtitle_ready)
+        self.assertFalse(any(e["type"] == "subtitle-area" and e["area"] for e in self.events))
 
     def trailing_job(self, page, text="北海道の街。", form="trailing-color"):
         self.ocr.subtitle_placement = self.ocr.hybrid = True
