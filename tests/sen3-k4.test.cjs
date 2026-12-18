@@ -158,7 +158,7 @@ function harness(ocr = false, capturedNs = null, captureOnly = false) {
         write(record.prepared.address, Buffer.concat([Buffer.from(record.prepared.hex, "hex"), Buffer.from([0])]));
         callbacks.get(at(system ? systemPrepare : popupPrepare)).call({
             threadId: prep?.thread_id ?? prep?.thread ?? -1,
-            context: { r8: ptr(system ? prep.source : record.prepared.address),
+            context: { r8: ptr(system || record.sourceHead ? prep.source : record.prepared.address),
                 rdi: ptr(prep?.manager ?? 0), rip: ptr(at(prep?.site_rva ?? 0)),
                 ...Object.fromEntries(Object.entries(prep?.execution ?? {}).map(([reg, value]) => [reg, ptr(value)])) },
         });
@@ -654,6 +654,7 @@ test("the source gate admits exactly the new voice-sensitive separator pairings 
         for (const [leadingVoice, motions] of [["", unvoiced], [voice, voiced]]) {
             for (const motion of ["0", "1", "2", "3", "4", "9", "A"]) {
                 const prefix = `${expression}#M_${motion}#B_0`;
+                const group = `separator:${leadingVoice ? 'voiced' : 'unvoiced'}`;
                 const decoded = entry("\x03" + leadingVoice + prefix + body);
                 if (motions.includes(motion)) {
                     assert.deepEqual(decoded.presentation, { family: "E/M/B", entry: "separator", expression, motion });
@@ -663,7 +664,7 @@ test("the source gate admits exactly the new voice-sensitive separator pairings 
                     prefix === "#E_2#M_0#B_0" || prefix === "#E_2#M_A#B_0")) {
                     assert.deepEqual(decoded.presentation, { family: "E/M/B", entry: "separator" });
                     assert.equal(decoded.measuredBody, undefined);
-                } else if (prefixCompositions[`separator:${leadingVoice ? 'voiced' : 'unvoiced'}`].includes(prefix)) {
+                } else if (prefixCompositions[group].includes(prefix) || prefixCompositions['popup:' + group].includes(prefix)) {
                     assert.deepEqual(decoded.presentation, { family: "prefix-composition", entry: "separator", prefix });
                 } else assert.equal(decoded, undefined, prefix);
             }
@@ -1147,6 +1148,11 @@ test("retained Chapter 2 dispatches and body operands through the production sam
 });
 
 const hostPython = process.env.SHIZURU_TEST_PYTHON;
+test('#63 frozen popup receipts through hooks and host', {
+    skip: !process.env.SHIZURU_POPUP_SPECIMENS || !hostPython,
+}, t => require('../docs/investigations/cs3-popup-geometry/replay.cjs')(
+    process.env.SHIZURU_POPUP_SPECIMENS, harness, hostPositions, t));
+
 function hostPositions(events) {
     const result = spawnSync(hostPython, ["-c", `
 import json
@@ -1176,6 +1182,7 @@ test("composition VM output maps through the host and selects the projected dict
 
 function checkProjectedLookup({ record, pass }, prefix, options) {
     const h = harness();
+    if (record.preparation?.site_rva === popupPrepare) h.textbox(pass.binding);
     h.begin(record, null);
     h.invoke(record, pass, undefined, options);
     h.finish();
@@ -1189,13 +1196,16 @@ function checkProjectedLookup({ record, pass }, prefix, options) {
     assert.deepEqual(sampled.cells.map(cell => cell.char_index), [start, start + 1, start + 3]);
     assert.equal(sampled.position_source, "native-qualified");
 
-    const state = new OverlayState({ fullClient: true, lookup: true });
+    const state = new OverlayState({ fullClient: true, lookup: true, testTarget: 'prefix-composition' });
     const lookup = new LookupState();
     state.backend({ type: "session-start", session_id: pending.session_id, pid: 123 });
     state.viewport({ pid: 123, revision: state.revision, epoch: 1, epoch_ns: "100",
         State: "fullscreen-window", Width: 1920, Height: 1080, X: -1920, Y: 0 });
     state.backend({ ...pending, captured_ns: "101" });
     state.backend(sampled);
+    if (pending.native_admission === 'prefix-composition') {
+        assert.ok(state.testTarget()?.endsWith(pending.presentation.prefix));
+    }
     lookup.setPage(state.lookupPage());
     const select = (keys = [], pointer) => lookup.input({ lookupInput: lookup.gate, shift: true, keys,
         pointer, pointerActive: Boolean(pointer) });
@@ -1313,6 +1323,170 @@ function compositionExample(prefix = '#E_8#M_2#B[7]#H[2]', { separator = true, v
 
 const compositionScratch = { recordedPrefixScratch: true };
 
+function popupExample(prefix = '', { separator = true, voiced = false, direct = false } = {}) {
+    const { record, pass } = compositionExample(prefix, { separator, voiced });
+    record.preparation = { site_rva: popupPrepare, source: pass.source, manager: pass.binding.object };
+    if (direct) {
+        pass.dispatch.shift();
+        pass.effective_source++;
+        pass.input_offset = pass.binding.input_offset = pass.exit_owner.input_offset = 1;
+    }
+    return { record, pass };
+}
+
+test('#63 listed commands are popup-only, voice-sensitive and dispatch every token through the first body byte', () => {
+    let count = 0;
+    for (const [group, forms] of Object.entries(prefixCompositions)) {
+        if (!group.startsWith('popup:')) continue;
+        const [, entry, voiceState] = group.split(':');
+        const voiced = voiceState === 'voiced', separator = entry === 'separator';
+        for (const prefix of forms) {
+            count++;
+            const { record, pass } = popupExample(prefix, { separator, voiced });
+            const { preparedEntry: plan, text } = preparedCapture(record);
+            assert.deepEqual(plan.presentation, { family: 'prefix-composition', entry, prefix });
+            assert.equal(plan.voiceEntry, voiced ? entry : undefined);
+            assert.deepEqual(plan.measuredBody, {
+                start: Number(separator) + (voiced ? 5 : 0) + prefix.length,
+                dispatchOffsets: pass.dispatch.slice(1).map(d => d.cursor - pass.source),
+                capturePrefix: Array.from(text).length - 4, displayOffset: Number(separator), emptyPrefixScratch: true,
+            });
+            const other = preparedCapture(record, false);
+            assert.equal(other.text, text);
+            assert.equal(other.preparedEntry, undefined, prefix);
+            const h = harness();
+            h.textbox(pass.binding);
+            h.begin(record, null);
+            h.invoke(record, pass, undefined, compositionScratch);
+            h.finish();
+            assert.equal(sampledPage(h)?.measuredAdvances, true, prefix);
+        }
+    }
+    assert.equal(count, 67);
+    const sep = '\x03';
+    for (const raw of [
+        '#E[9]#M_2#B_0', sep + '#E_4#M_2#B_0x', sep + '#E[9]]', sep + '#E[9][0]', sep + '#E[09]',
+        sep + '#E_0#M_A_1', sep + '#E[1]#M_A#B_0#0U#T', sep + '#E[9]#M_A#B[03]',
+        sep + voice + '#E[111111111111111111111111111111119]#M_A#B_0',
+        sep + voice + '#E[CCCCCC8]#M_A#B_0#2C', sep + '#E_2#M_2#B[3]',
+        '#K#2C#2P', voice + '#K#2P#2C', voice + '#K#2C#2P1', voice + '#K#2C#2P[1]',
+        '\x11\0\0\0\0#K#2C#2P', '\x11\x01\0\x01\0#K#2C#2P', voice + '#k#1U',
+    ]) {
+        const page = preparedCapture(example(raw).record);
+        assert.equal(page.preparedEntry, undefined, JSON.stringify(raw));
+    }
+});
+
+test('#63 host and mouse/keyboard lookup retain captured scalar indices after cleanup', { skip: !hostPython }, () => {
+    for (const [prefix, retained, voiced, separator] of [
+        ['#E_4#M_2#B_0', '', false, true], ['#E[9]#M_A#B[3]', '#B[3]', false, true],
+        ['#E[D]#M_A#B_0', '#E[D]#M_A', false, true], ['#E[1]#M_A#B_0#0U', '', false, true],
+        ['#K#2C#2P', '#2C#2P', true, false], ['#k', '', true, false], ['#k#1U', '', false, false],
+    ]) {
+        checkProjectedLookup(popupExample(prefix, { voiced, separator }), retained, compositionScratch);
+    }
+});
+
+test('#63 direct and separator inputs require one enabled measured pass from the prepared popup', () => {
+    for (const factory of [
+        () => popupExample(), () => popupExample('', { direct: true }),
+        () => popupExample('#E[9]#M_2#B_0'), () => popupExample('#E[5]#M_A#B_0'),
+        () => popupExample('#K#2C#2P', { separator: false, voiced: true }),
+    ]) {
+        const { record, pass } = factory();
+        const alias = owner => ({ ...owner, source: owner.source - 1, input_offset: owner.input_offset + 1 });
+        for (const condition of ['complete', 'split', 'partial', 'mode', 'glyph', 'scratch', 'command',
+            'owner', 'alias', 'dispatch', 'exit', 'publication', 'poll', 'mixed entry']) {
+            const h = harness(true);
+            h.textbox(pass.binding);
+            h.begin(record, null);
+            const candidate = structuredClone(pass);
+            const invoke = frame => h.invoke(record, frame, undefined, compositionScratch);
+            if (condition === 'split') {
+                invoke({ ...pass, draws: [], wrappers: [] });
+                candidate.dispatch.pop();
+            } else if (condition === 'partial') candidate.draws.pop();
+            else if (condition === 'mode') candidate.mode = 1;
+            else if (condition === 'glyph') candidate.draws[0].glyphs[0].key++;
+            else if (condition === 'scratch') candidate.dispatch.at(-1).scratch_prefix_hex = '23';
+            else if (condition === 'command') candidate.dispatch[0].command_flag = 1;
+            else if (condition === 'owner') {
+                candidate.binding.object += 0x10000;
+                candidate.exit_owner.object = candidate.binding.object;
+            } else if (condition === 'alias') {
+                Object.assign(candidate, alias(candidate));
+                candidate.binding = alias(pass.binding);
+                candidate.exit_owner = alias(pass.exit_owner);
+            } else if (condition === 'dispatch') {
+                candidate.dispatch.at(-1).beforeDispatch = () => h.textbox(alias(pass.binding));
+            } else if (condition === 'exit') candidate.exit_owner = alias(pass.exit_owner);
+            else if (condition === 'mixed entry') {
+                invoke(pass);
+                candidate.dispatch[0].cursor += candidate.input_offset === 1 ? -1 : 1;
+            }
+            invoke(candidate);
+            if (condition === 'publication') h.textbox(alias(pass.binding));
+            h.finish();
+            const valid = condition === 'complete' || condition === 'poll';
+            assert.equal(Boolean(sampledPage(h)?.dismissalBound), valid, condition);
+            const bound = h.events.some(e => e.type === 'page-lookup-bound');
+            if (condition === 'command' || valid) assert.ok(bound, condition);
+            if (condition === 'owner' || condition === 'alias') assert.equal(bound, false, condition);
+            if (condition === 'poll') {
+                h.textbox(alias(pass.binding));
+                for (const poll of h.intervals.values()) poll();
+                assert.equal(h.events.at(-1).reason, 'textbox-binding-lost');
+            }
+        }
+    }
+});
+
+test('#63 a plain continuation rejects clipped rows, missing starts and retired callbacks', () => {
+    const { record, pass } = popupExample();
+    assert.deepEqual(preparedCapture(record).preparedEntry.measuredBody, {
+        start: 1, displayOffset: 1, dispatchOffsets: [1], emptyPrefixScratch: true,
+    });
+    for (const condition of ['left', 'right', 'bottom', 'late display', 'close', 'reset', 'reuse']) {
+        const h = harness(true);
+        h.textbox(pass.binding);
+        h.begin(record, null, record.display.cursor + Number(condition === 'late display'));
+        const candidate = structuredClone(pass);
+        if (condition === 'left') candidate.draws[0].metrics.x_bits = 0xbf800000;
+        if (condition === 'right') candidate.draws[0].metrics.x_bits = 0x44ed8000;
+        if (condition === 'bottom') candidate.draws[1].metrics.y_bits = 0x44860000;
+        if (['close', 'reset', 'reuse'].includes(condition)) candidate.exit = null;
+        const late = h.invoke(record, candidate, undefined, compositionScratch);
+        if (condition === 'reuse') h.begin(record, null);
+        if (condition === 'close' || condition === 'reset') h.dismiss(pass, condition === 'reset');
+        late?.();
+        h.finish();
+        assert.equal(sampledPage(h), undefined, condition);
+        assert.equal(sampledPage(h, 2), undefined, condition);
+        if (['left', 'right', 'bottom'].includes(condition)) {
+            assert.ok(h.events.some(e => e.type === 'page-lookup-bound'));
+            assert.match(h.result().error, /outside native viewport/);
+        }
+    }
+});
+
+test('#63 missing preparation proof keeps typed OCR independent, a different known owner cannot bind', () => {
+    for (const prefix of ['', '#E[9]#M_2#B_0']) {
+        for (const condition of ['missing', 'unreadable', 'conflict']) {
+            const { record, pass } = popupExample(prefix);
+            const h = harness(true);
+            if (condition === 'missing') delete record.preparation.manager;
+            if (condition === 'conflict') record.preparation.manager += 0x10000;
+            // No preparation-time object bytes. The later typed pass has a
+            // current source, enabled commands and complete measured rows.
+            h.begin(record, null);
+            h.invoke(record, pass, undefined, compositionScratch);
+            h.finish();
+            assert.equal(sampledPage(h), undefined);
+            assert.equal(h.events.some(e => e.type === 'page-lookup-bound'), condition !== 'conflict');
+        }
+    }
+});
+
 // The two IDs in each #41 split receipt are a no-draw prefix observation
 // and a separate terminal invocation which retains only the first dispatch.
 const splitPopups = [
@@ -1347,7 +1521,7 @@ test("#41 exact popup plans keep source and capture starts independent", () => {
         });
     }
     for (const raw of ["#T_name", "#0T1", "#00T", "#T#3C", "#3C#1P", "#2K#F#T",
-        voice + "#0T", voice + "#0T#2C", voice + "#2K#F", voice + "#T#3C#1P",
+        voice + "#00T", voice + "#0T#2C", voice + "#2K#F", voice + "#T#3C#1P",
         "\x03#T", "\x03#0T#2C", "\x03" + voice + "#3C#1P"]) {
         assert.equal(preparedCapture(example(raw).record).preparedEntry, undefined, raw);
     }
@@ -1593,8 +1767,9 @@ function readCompositionArchive() {
     return records;
 }
 
-function preparedCapture(record) {
-    return decodePages(pointer(Buffer.concat([Buffer.from(record.prepared.hex, 'hex'), Buffer.from([0])]))).at(-1);
+function preparedCapture(record, popup = true) {
+    const bytes = Buffer.concat([Buffer.from(record.prepared.hex, 'hex'), Buffer.from([0])]);
+    return decodePages(pointer(bytes), false, null, popup).at(-1);
 }
 
 function replayCompositionPasses(record, passes) {
@@ -1615,14 +1790,21 @@ test('joint #35 and #41 composition receipts through source, production hooks an
     const records = readCompositionArchive();
     let admitted = 0, compositions = 0;
     for (const record of records.values()) {
-        const decoded = preparedCapture(record);
+        // Freeze the historical #35/#41 inventory, then check that enabling
+        // the new popup-only groups keeps every previously admitted plan.
+        const decoded = preparedCapture(record, false);
+        const popup = preparedCapture(record);
+        assert.equal(popup.text, record.capture_text);
+        if (decoded.ordinary || decoded.preparedEntry) assert.ok(popup.ordinary || popup.preparedEntry);
+        if (decoded.preparedEntry) assert.deepEqual(popup.preparedEntry.presentation, decoded.preparedEntry.presentation);
         assert.equal(decoded.text, record.capture_text);
         admitted += Number(Boolean(decoded.ordinary || decoded.preparedEntry));
         compositions += Number(decoded.preparedEntry?.presentation?.family === 'prefix-composition');
     }
     // decodePages runs before the separate #40 system preparation gate.
     assert.deepEqual([records.size, admitted, compositions], [492, 456, 128]);
-    const expectedForms = Object.entries(prefixCompositions).flatMap(([group, forms]) => forms.map(form => `${group}:${form}`));
+    const expectedForms = Object.entries(prefixCompositions).filter(([group]) => !group.startsWith('popup:'))
+        .flatMap(([group, forms]) => forms.map(form => `${group}:${form}`));
     const replays = [];
     const testedForms = [];
     for (const [session, page, seq, bodyStart, prefixLength, cells] of compositionReceipts) {
@@ -2744,13 +2926,13 @@ test("#36 archived system exclusions and ordinary popup control through producti
     }
 });
 
-// Compact synthetic ChrTalk: #K prevents native geometry on all three pages.
+// Compact synthetic ChrTalk. The default successors use an unsupported #K entry.
 // The parser frames model the route fields described in the #61 investigation.
-function lifecycle62({ ocr = false, identity = false, bindInitial = false } = {}) {
+function lifecycle62({ ocr = false, identity = false, bindInitial = false, successors } = {}) {
     const { record, pass } = example();
     const h = harness(ocr);
     const source = pass.source, popup = pass.binding.object;
-    const parts = [Buffer.from('#K一\x02'), Buffer.from('\x03#K二\x02'), Buffer.from('\x03#K三\x02')];
+    const parts = [Buffer.from('#K一\x02'), ...(successors ?? [Buffer.from('\x03#K二\x02'), Buffer.from('\x03#K三\x02')])];
     const offsets = [0, parts[0].length, parts[0].length + parts[1].length];
     const operand = Buffer.concat([...parts, Buffer.of(0)]);
     record.prepared.hex = operand.subarray(0, -1).toString('hex');
@@ -2789,6 +2971,43 @@ function lifecycle62({ ocr = false, identity = false, bindInitial = false } = {}
     const dialogues = () => h.events.filter(e => e.type === 'dialogue');
     return { h, record, pass, source, popup, offsets, frame, visit, dialogues, model };
 }
+
+test('#63 identical adjacent continuations wait for actual entry and cannot reuse a previous pass', () => {
+    for (const prefix of ['', '#E_4#M_2#B_0']) {
+        const { record, pass } = popupExample(prefix);
+        const row = Buffer.from(record.prepared.hex, 'hex');
+        const f = lifecycle62({ ocr: true, identity: true, successors: [row, row] });
+        f.visit(1);
+        f.visit(2);
+        assert.deepEqual(f.dialogues().map(e => e.text), ['一']);
+        let late;
+        for (const i of [1, 2]) {
+            const offset = f.offsets[i];
+            f.visit(i, { input: offset, traversal: 0, update: true });
+            f.h.tick();
+            const frame = structuredClone(pass);
+            frame.input_offset = frame.binding.input_offset = frame.exit_owner.input_offset = offset;
+            frame.effective_source += offset;
+            for (const step of frame.dispatch) step.cursor += offset;
+            for (const draw of frame.draws) draw.route.saved_cursor += offset;
+            if (i === 1) {
+                frame.exit = null;
+                late = f.h.invoke(f.record, frame, undefined, compositionScratch);
+            } else {
+                late();
+                assert.equal(sampledPage(f.h, 2), undefined);
+                f.h.invoke(f.record, frame, undefined, compositionScratch);
+            }
+        }
+        f.h.finish();
+        assert.deepEqual(f.dialogues().map(e => [e.pageId, e.text]), [[1, '一'], [2, '𠮷字\n次'], [3, '𠮷字\n次']]);
+        assert.deepEqual(identityUpdates(f.h).map(([id, e]) => [id, e.start]), [[2, f.offsets[1] + 1], [3, f.offsets[2] + 1]]);
+        assert.equal(sampledPage(f.h, 2), undefined);
+        assert.equal(sampledPage(f.h, 3)?.dismissalBound, true);
+        f.h.dismiss(pass);
+        assert.equal(f.h.events.at(-1).reason, 'native-close');
+    }
+});
 
 test('#62 repeated layout through a third ineligible page waits for each genuine entry', () => {
     for (const route of ['update', 'draw']) {
