@@ -68,7 +68,7 @@ The binding can support OCR independently of native row completion. Close at `48
 
 ### System reading without measured geometry
 
-On the same fingerprint and system sites, [#42](../investigations/cs3-system-reading/README.md) admits four additional forms for reading. They do not publish native cells.
+On the same fingerprint and system sites, [#42](../investigations/cs3-system-reading/README.md) admits four additional forms for reading without requiring native cells. The single plain line with trailing `06` can also qualify for [measured positions](#measured-system-notices).
 
 - The first continuation after a qualified exact-start source plan can start with binary `0b` or exactly one retained `#1C`. Its predecessor must have displayed in this preparation, with no intervening retirement other than page replacement. Input points to `03` after `02`. Display starts one byte later. The final page must end at `02 00`.
 - A single page can have `0b` and one plain line, or `0c` and two lines with the exact `#1C`, newline, `#3C`, `#1C` arrangement. Both have a trailing `06 02 00`. No extra controls, unaccounted commands or empty lines qualify.
@@ -76,6 +76,23 @@ On the same fingerprint and system sites, [#42](../investigations/cs3-system-rea
 Skip identified mode-3 layout walks on this source. Check the typed active slot, manager, external source, parser source, owner argument, input address and current offset at genuine entry. Missing guarded draw ownership at initial display can wait. Known conflict blocks binding. A fresh guarded mode-3 invocation must account for every dispatch from the original input, including any separator, color transitions and final `02`, with current saved ownership, enabled commands and matching restored owner at exit. Only this pass can release the lookup binding and trigger the independent [identity check](cs3-script-identity.md#embedded-green-system-messages). No glyph or drawing callback from another pass contributes.
 
 The normal system lifetime applies, including while waiting for a bind. Recheck the prepared bytes, including the predecessor for a continuation. If the input advances before the next display, retire the old output immediately and retain only the verified same-preparation handoff and lifetime watch. On bind, remove only the confirmed printable colors from Auto and dictionary input. Original Japanese, line breaks and captured scalar offsets survive. The first visible index after `#1C` is 3. Hold Shift for dictionary OCR. Recognition may cover only a subset.
+
+The separate [post-envelope example](../investigations/cs3-system-notices/README.md) admits a single `0b` page with three rows. Each of the first two has three nonempty segments joined by exactly `#3C` and `#1C` in that order. The third is plain and ends directly at `02`. Remove only the four confirmed colors for lookup. This form requires the same complete invocation. It has no native plan and only modeled binding evidence.
+
+### Measured system notices
+
+[#66](../investigations/cs3-system-notices/README.md) uses the same guarded reading and lifetime checks. A complete dispatch can release the reading bind during a partial reveal. Native positions require a separate check of **all dispatches and all runs together** in one current invocation. A later complete invocation can qualify. Never combine passes.
+
+| Prepared JP form | Run and index rules |
+| --- | --- |
+| Single `0c`, plain segment, `07`, plain segment, `06 02` | Preserve both segments in one captured row. Split by the prepared scalar count. Validate the first flush through return RVA `30274b` and the terminal through `301fc2`. Require the second origin to equal the first x plus the truncated sum of the first advances, with identical y and height. Clamp only the fractional overlap at that join. |
+| Initial `07`, voice, `#T#8C#800W`, one or two plain rows, `02` | Verify the voice operand and exact prefix. The first visible scalar has captured index 10. An authored `01` advances the captured index by one without a cell. |
+| Optional second page of that preparation, `03`, voice, `#8C#800W`, one or two plain rows, `02` | Require the observed predecessor and genuine input advance. Validate both pages at preparation. The continuation starts at captured index 8 for lookup and has a fresh lifetime. |
+| Single `0b`, one plain row, `06 02` | Verify the single terminal run against the original plain row. No scalar offset. |
+
+Each voice is `11` followed by a nonzero 16-bit key and two zero bytes. Reject ambiguous ASCII command continuations and unaccounted controls. Verify the parser frame, command state, empty scratch before each body, dispatch cursor at each flush, wrapper operands, exact body bytes, glyph keys and measured advances. Apply the existing 96-byte limit per measured run and the native viewport checks. The host requires a matching plan, measured advances and a current dismissal binding. No scaling or fabricated boxes repair a mismatch.
+
+An absent or malformed draw with intact reading evidence leaves Shift OCR and [independent execution qualification](cs3-script-identity.md#embedded-green-system-messages) available. Ownership loss retires the occurrence. A missing placement area can keep English hidden even after the reader has resolved the page.
 
 ## In-battle monster descriptions
 

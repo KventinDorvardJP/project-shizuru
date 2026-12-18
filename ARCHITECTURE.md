@@ -305,6 +305,8 @@ The measured sampler accepts the 47 short prefix compositions from #35 and [12 e
 
 Exact-start system messages with a single leading binary color byte `0b` reuse the measured body renderer and capture indices. The CS3 adapter binds the embedded `MsgWindow` to its preparation manager and uses its own close and reset sites. The ordinary popup retains its original type and lifetime rules. Geometry can fail independently of OCR binding and script identity. [System-message contract](docs/specifications/cs3-positioning-contract.md#system-messages-with-leading-color) · [Issue #40](https://github.com/KventinDorvardJP/project-shizuru/issues/40)
 
+For [quest-start and voiced notices](docs/specifications/cs3-positioning-contract.md#measured-system-notices), the same adapter verifies the full current parser invocation for reading and checks the measured runs within a single invocation for native targeting. The local reader uses [independent JP and EN script spans](docs/specifications/cs3-local-official-english.md#quest-start-and-voiced-notices). Quest lists keep their separate table and display path.
+
 ### 7.3. Alternative positioning methods
 
 Status: Established

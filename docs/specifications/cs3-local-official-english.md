@@ -29,15 +29,21 @@ $game = 'C:/Program Files (x86)/Steam/steamapps/common/The Legend of Heroes Trai
 For an upgrade, keep the old index and use a fresh destination **instead of running the last command above**. With the same bridge and `$game`, prepare the current reader metadata once. If the destination already exists, check which index you have before replacing it.
 
 ```powershell
-$index = '.local/i42/reading.json.gz'
+$index = '.local/i66/reading.json.gz'
 if (-not (Test-Path -LiteralPath $index)) {
-    New-Item -ItemType Directory -Force -Path .local/i42 | Out-Null
+    New-Item -ItemType Directory -Force -Path .local/i66 | Out-Null
     .\.venv\Scripts\python.exe -m shizuru.sen3_localization prepare $game $index `
         --decoder .local/cs3-decoder/cs3_decoder.dll
 }
 ```
 
-Select it with `--official-index .local/i42/reading.json.gz`. Reader revisions `cs3-narrow-page-1` and `cs3-narrow-page-2` use the same decoder, manifest and correspondence policy. The second revision retains the 72,491 earlier page mappings and adds 61 single-page candidates on the qualified installation. The old index already includes both #42 continuations. It lacks the trailing-control mappings.
+Select the new file with `--official-index .local/i66/reading.json.gz` or supply its actual path. The owner-assisted #66 run used a verified v3 file at `.local/i42/reading.json.gz` after backing up v2. A path alone cannot identify the reader revision. Check the metadata with the following command.
+
+```powershell
+.\.venv\Scripts\python.exe -B -c "import gzip,json,sys; print(json.load(gzip.open(sys.argv[1]))['reader'])" $index
+```
+
+All three reader revisions use the same decoder, manifests and command comparison. On the qualified installation `cs3-narrow-page-1` includes both #42 continuations among 72,491 page mappings. Revision 2 adds 61 single-page candidates with trailing controls. **`cs3-narrow-page-3`** retains those 72,552 mappings and adds 129 quest-start and six voiced pages. Existing indexes keep their coverage until rebuilt.
 
 The build verifies the two upstream headers by SHA-256. Preparation checks the Japanese executable and the full 460-pair corpus digests before decoding. It reads the installed files under `data/scripts/<family>/dat` and `data/scripts/<family>/dat_en`. It prints candidate counts and atomically writes a compressed JSON index of metadata. It exits unavailable if either language is missing from the qualified corpus or the installation differs. Keep the index, downloaded source, compiled bridge, receipts and game files local. A different corpus requires decoder qualification against that corpus.
 
@@ -116,6 +122,15 @@ Use the existing English layer at **top center** even with manual Bottom or Auto
 For [qualified green system messages](cs3-script-identity.md#embedded-green-system-messages), the initial unavailable result can be superseded by late execution identity on the same page. The existing reader verifies the JP resource, executed PC and displayed span and selects the corresponding installed English page under the same policy as ordinary dialogue. Only that page goes to the subtitle layer. The lookup can finish before character geometry is available. Auto still waits for safe placement, and the manual settings retain their existing behavior. [Paired resources and live evidence](../investigations/cs3-system-english/README.md)
 
 Two first continuations can use their own exact page spans and the existing guarded equal-count rule. The two additional single-page shapes require a no-speaker `22 ff ff` header, `0b` and a plain line or `0c` and the qualified two-line layout, then exactly `06 02 00`. The two-line form can carry the verified inline color sequence or the plain counterpart. Only a complete matched frame permits consuming `0c` and `06`. Printable colors remain in the reader result. The loaded resource, execution, owner and [page checks](cs3-script-identity.md#embedded-green-system-messages) still apply.
+
+### Quest-start and voiced notices
+
+The [v3 additions](../investigations/cs3-system-notices/README.md) require an independently paired no-speaker Talk (`22 ff ff`) and full frames in both languages. A qualifying command can still lack a page match.
+
+- A single JP quest-start page has `0c`, two nonempty plain segments separated by `07`, then `06 02 00`. Its EN counterpart has `0c`, one plain segment inside `#3C` and `#0C`, then the same tail. Use the single-page match.
+- One or two voiced pages have an initial `07` or continuation separator `03`, followed by `11`, a nonzero little-endian 16-bit voice key and two zero bytes. The initial prefix is `#T#8C#800W`, the continuation prefix `#8C#800W`. EN requires one additional `#8C` immediately after each prefix. Allow up to two JP or three EN nonempty plain rows separated by `01`. Each page ends at `02` and the record at `00`. Require the same ordered keys, unique within each command. Use `single` or `anchored`. Exclude equal-count inference for these frames.
+
+The reader checks both frames, exact spans and page method again at lookup. Only the selected English page is decoded for output. Printable commands remain in that result. The renderer handles their display. Missing identity, asymmetric framing, a changed anchor or a mismatched span withholds English. Quest list names and Active Voice have separate table providers.
 
 ### Automatic placement
 

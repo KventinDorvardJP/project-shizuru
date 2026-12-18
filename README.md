@@ -505,7 +505,7 @@ Open a new PowerShell 7 window and check `Get-Command shizuru`. To unregister, r
 
 ### Official English subtitles
 
-Use the qualified Japanese Steam build and its original installed English script resources. The overlay uses the running game's installation and defaults to `.local/cs3-localization.json.gz`. Existing #20 indexes still work for their original pages. To include the two newly supported single-page system notices, [prepare a v2 index](docs/specifications/cs3-local-official-english.md#prepare-and-check-an-installation) and select that file with `--official-index`.
+Use the qualified Japanese Steam build and its original installed English script resources. The overlay uses the running game's installation and defaults to `.local/cs3-localization.json.gz`. Existing v1 and v2 indexes still work for their original pages. For quest-start and voiced system notices, [prepare a v3 index](docs/specifications/cs3-local-official-english.md#prepare-and-check-an-installation) and select that file with `--official-index`.
 
 ```powershell
 npm.cmd --prefix overlay start -- --full-client --gameplay --yomitan --ocr --official-english
@@ -519,10 +519,10 @@ For ordinary and system dialogue, open a fresh page in framed 1280 × 720 or bor
 
 Auto uses bound native geometry first. When needed, it can use the Windows OCR helper and Japanese language capability from the [OCR setup](#optional-cs3-ocr-fallback). This placement check runs independently of the `--ocr` and `--yomitan` flags and needs no Shift press. An optional panel detector can help on the second attempt when full-window OCR misses the Japanese text. [Panel detector setup](docs/specifications/cs3-local-official-english.md#optional-panel-assisted-retry)
 
-For the [four additional system message forms](docs/investigations/cs3-system-reading/README.md), use the [hybrid OCR setup](#opt-in-hybrid-ocr-trial) and the following example with a separately prepared v2 index.
+For [system messages](docs/investigations/cs3-system-reading/README.md) and [quest-start and voiced notices](docs/investigations/cs3-system-notices/README.md), use the [hybrid OCR setup](#opt-in-hybrid-ocr-trial). This example assumes a v3 index at the path shown. Substitute the path you prepared. The game can reveal a notice over several seconds. Give it time to finish drawing before advancing.
 
 ```powershell
-npm.cmd --prefix overlay start -- --full-client --indices --yomitan --mouse-lookup --hybrid-ocr --official-english --official-index .local/i42/reading.json.gz
+npm.cmd --prefix overlay start -- --full-client --indices --yomitan --mouse-lookup --hybrid-ocr --official-english --official-index .local/i42/reading.json.gz --subtitle-position auto
 ```
 
 Hold **Shift** on a fresh page for dictionary OCR. Wait for the character outlines, then hover or use the arrow keys. Only matched characters receive outlines. Auto can show English before lookup. When Windows OCR misses the Japanese area, English may appear only after Shift supplies a usable dictionary result. A quickly dismissed page may never show English. Use `--official-index <path>` for another index, or omit `--official-english` to disable English subtitles.
