@@ -192,6 +192,8 @@ CS3 capture can attach a verified Japanese script file, instruction offset and p
 
 In a multi-page ChrTalk popup, CS3 can inspect later pages while it lays out the current page. When Shizuru recognizes that walk, it keeps the current page available and starts the next page's lookup and subtitle work on [verified entry](docs/specifications/cs3-positioning-contract.md#ordinary-continuation-timing). A page still needs a valid binding for Shift lookup and usable placement evidence for Auto subtitles.
 
+Plain continuations and [additional popup commands](docs/investigations/cs3-popup-geometry/README.md) can now supply measured positions when one draw accounts for every row. Indices still refer to the captured Japanese, so the first visible character can have a nonzero index. Hold Shift on a bound page to use lookup, including OCR fallback when native positions are unavailable.
+
 Text capture omits the verified leading `#E[I]` expression, line-leading `#4S` size command and inline `#18W` and `#1000W` waits. Japanese literals such as `㈱` and authored line breaks are preserved. Of these cleanups, only a single leading `#4S` in an [admitted popup composition](docs/investigations/cs3-native-recovery/README.md) can qualify for measured lookup. A size token after K stays in capture. The overlay skips retained command characters and reports positions in the captured text. [Capture rules](docs/investigations/cs3-control-family-coverage.md#verified-text-projection-checkpoint-c3)
 
 The console entry point remains `.\.venv\Scripts\python.exe -m shizuru`. For CS3 diagnostics, the existing `-m shizuru.sen3_localization`, `-m shizuru.sen3_sample` and `-m shizuru.sen3_specimen_replay` commands forward to the [CS3 package](shizuru/engines/phyre/sen3/). The [documented reader imports](docs/specifications/cs3-local-official-english.md#python-contract) still work. Use the new package paths for other direct imports.
@@ -539,7 +541,7 @@ The native and OCR paths share the border and index renderer. Only currently acc
 
 Add `--test-target p-prefix` with `--full-client --indices --yomitan` and the default borders and status enabled to flag a current native P page ready for lookup. The banner shows the form and page number before Shift. While Shift is held, the status panel retains the form, source and session/page details. The cue identifies a candidate for the interaction check.
 
-For the #35 and #41 prefix compositions, use the prepared local index and run this command from the repository root.
+For the #35, #41 and #63 prefix compositions, use the prepared local index and run this command from the repository root.
 
 ```powershell
 npm.cmd --prefix overlay start -- --full-client --indices --yomitan --mouse-lookup --hybrid-ocr --official-english --official-index .local/i20-index.json.gz --test-target prefix-composition --log
