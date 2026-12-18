@@ -194,6 +194,8 @@ In a multi-page ChrTalk popup, CS3 can inspect later pages while it lays out the
 
 Plain continuations and [additional popup commands](docs/investigations/cs3-popup-geometry/README.md) can now supply measured positions when one draw accounts for every row. Indices still refer to the captured Japanese, so the first visible character can have a nonzero index. Hold Shift on a bound page to use lookup, including OCR fallback when native positions are unavailable.
 
+For [supported item notices](docs/investigations/cs3-item-notices/README.md), the console and overlay insert the game's current Japanese item name before each literal suffix. The icon has no character index. A changed selection retires the old lookup. Shizuru withholds the notice if it cannot verify the substitution. The recipe notice was tested live. The three-row reward has recorded draw evidence and the changing chest selection has modeled evidence.
+
 Text capture omits the verified leading `#E[I]` expression, line-leading `#4S` size command and inline `#18W` and `#1000W` waits. Japanese literals such as `㈱` and authored line breaks are preserved. Of these cleanups, only a single leading `#4S` in an [admitted popup composition](docs/investigations/cs3-native-recovery/README.md) can qualify for measured lookup. A size token after K stays in capture. The overlay skips retained command characters and reports positions in the captured text. [Capture rules](docs/investigations/cs3-control-family-coverage.md#verified-text-projection-checkpoint-c3)
 
 The console entry point remains `.\.venv\Scripts\python.exe -m shizuru`. For CS3 diagnostics, the existing `-m shizuru.sen3_localization`, `-m shizuru.sen3_sample` and `-m shizuru.sen3_specimen_replay` commands forward to the [CS3 package](shizuru/engines/phyre/sen3/). The [documented reader imports](docs/specifications/cs3-local-official-english.md#python-contract) still work. Use the new package paths for other direct imports.
@@ -505,7 +507,7 @@ Open a new PowerShell 7 window and check `Get-Command shizuru`. To unregister, r
 
 ### Official English subtitles
 
-Use the qualified Japanese Steam build and its original installed English script resources. The overlay uses the running game's installation and defaults to `.local/cs3-localization.json.gz`. Existing v1 and v2 indexes still work for their original pages. For quest-start and voiced system notices, [prepare a v3 index](docs/specifications/cs3-local-official-english.md#prepare-and-check-an-installation) and select that file with `--official-index`.
+Use the qualified Japanese Steam build and its original installed English resources. The overlay uses the running game's installation and defaults to `.local/cs3-localization.json.gz`. Existing v1–v3 indexes keep their original coverage. For item notices, [prepare a v4 index](docs/specifications/cs3-local-official-english.md#prepare-and-check-an-installation) and select that file with `--official-index`. It also covers the earlier quest-start and voiced notices. English requires matching direct item IDs and the verified installed English item table. A runtime-selected item can supply Japanese without a subtitle.
 
 ```powershell
 npm.cmd --prefix overlay start -- --full-client --gameplay --yomitan --ocr --official-english
@@ -519,7 +521,7 @@ For ordinary and system dialogue, open a fresh page in framed 1280 × 720 or bor
 
 Auto uses bound native geometry first. When needed, it can use the Windows OCR helper and Japanese language capability from the [OCR setup](#optional-cs3-ocr-fallback). This placement check runs independently of the `--ocr` and `--yomitan` flags and needs no Shift press. An optional panel detector can help on the second attempt when full-window OCR misses the Japanese text. [Panel detector setup](docs/specifications/cs3-local-official-english.md#optional-panel-assisted-retry)
 
-For [system messages](docs/investigations/cs3-system-reading/README.md) and [quest-start and voiced notices](docs/investigations/cs3-system-notices/README.md), use the [hybrid OCR setup](#opt-in-hybrid-ocr-trial). This example assumes a v3 index at the path shown. Substitute the path you prepared. The game can reveal a notice over several seconds. Give it time to finish drawing before advancing.
+For [system messages](docs/investigations/cs3-system-reading/README.md), [quest-start and voiced notices](docs/investigations/cs3-system-notices/README.md) and [item notices](docs/investigations/cs3-item-notices/README.md), use the [hybrid OCR setup](#opt-in-hybrid-ocr-trial). This example assumes a v4 index at the path shown. Substitute the path you prepared. The game can reveal a notice over several seconds. Give it time to finish drawing before advancing.
 
 ```powershell
 npm.cmd --prefix overlay start -- --full-client --indices --yomitan --mouse-lookup --hybrid-ocr --official-english --official-index .local/i42/reading.json.gz --subtitle-position auto

@@ -94,6 +94,14 @@ Each voice is `11` followed by a nonzero 16-bit key and two zero bytes. Reject a
 
 An absent or malformed draw with intact reading evidence leaves Shift OCR and [independent execution qualification](cs3-script-identity.md#embedded-green-system-messages) available. Ownership loss retires the occurrence. A missing placement area can keep English hidden even after the reader has resolved the page.
 
+### Measured item notices
+
+[#67](../investigations/cs3-item-notices/README.md) admits a single system page of one to three rows. Each row is `0c 10 <u16 LE> 07` followed by a nonblank plain literal. Rows are separated by `01`. Require the full walker extent through `06 02 00`. At typed, non-traversal display, resolve each direct operand or the current manager selection for `9998` through the game's verified item table. Reject the whole notice on missing or unsupported text. Recheck current ownership, the source and each selected slot, key, name pointer and byte sequence. A changed selection or a conflicting complete generated name retires the occurrence.
+
+The captured row contains **name + suffix**. `systemReading` is `item-notice`. The `system-notice` plan carries one `splits` entry per row, measured in name scalars. Each authored newline consumes one index without a cell. The icon has no index. Identical rows still require separate ordered draws.
+
+Use the same guarded reading return and one-invocation geometry rules as above. For each row, require the generated flush through `302606` with its saved cursor three bytes past `10`. Match the literal through `3021df` at a newline or `301fc2` at the end. Require exact scratch bytes, measured glyphs and wrapper evidence. Do not merge partial reveals. The host checks the name and suffix share y and height, the suffix x equals the name x plus the integer part of the summed name advances, and rows align and do not overlap. Clip only the fractional overlap at the last name cell. Retain `notice_boundaries` with the measured lines. [Script spans](cs3-script-identity.md#embedded-green-system-messages) remain in source bytes.
+
 ## In-battle monster descriptions
 
 On Japanese Steam build 16668702, a `battle` occurrence represents the bottom-left prose in the full-screen information panel. The observer runs for Yomitan or official English. Only Yomitan requests character measurement. The [English provider](cs3-local-official-english.md#in-battle-monster-descriptions) can return the current subtitle before any positions arrive.

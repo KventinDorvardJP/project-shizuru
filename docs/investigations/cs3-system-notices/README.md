@@ -115,7 +115,7 @@ For [the installed-data check](check_index.py), set `$game` and build the bridge
 
 ```powershell
 .\.venv\Scripts\python.exe -B docs/investigations/cs3-system-notices/check_index.py `
-    $game .local/i42/reading-v2-before-66.json.gz .local/i42/reading.json.gz `
+    $game .local/i42/reading-v2-before-66.json.gz .local/i42/reading-v3-before-67.json.gz `
     .local/cs3-decoder/cs3_decoder.dll
 ```
 

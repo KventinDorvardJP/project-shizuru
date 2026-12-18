@@ -42,6 +42,8 @@ The [four additional reading forms](cs3-positioning-contract.md#system-reading-w
 
 The [#66 notice forms](cs3-positioning-contract.md#measured-system-notices) and separate post-envelope form use those same owner and execution checks. The quest-start `07` joins two measured segments within **one** page. A voiced initial and continuation share an executed PC but each needs a fresh guarded return and its own displayed byte span. The leading `07` belongs to the initial span. The separator `03` stays outside the continuation span. A voice key can anchor a [paired official page](cs3-local-official-english.md#quest-start-and-voiced-notices) only after command identification. Identical installed JP or EN candidates cannot replace a missing execution receipt.
 
+For [item notices](cs3-positioning-contract.md#measured-item-notices) the span starts at the operand and includes the final `02`. Each `10` and its two operand bytes contribute three source bytes regardless of the resolved name's length. Neither apparent delimiters inside the operand nor a substituted newline-free name can move the boundary. Execution evidence remains independent of the Japanese expansion. [Official item pages](cs3-local-official-english.md#item-notices) require direct IDs in both scripts.
+
 ## Validation on 2026-12-09
 
 Windows 11 x64, Python 3.12.10, Frida 17.30.1 and the fingerprinted Japanese Steam executable. The owner advanced naturally available dialogue at 1920 × 1080 borderless with the Yomitan and Windows OCR overlay. There was no historical replay.
