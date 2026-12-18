@@ -32,6 +32,7 @@ class Job:
     retired_ns: int | None = None
     share_subtitle: bool = False
     row_bounds: dict | None = None
+    hybrid_dialogue: bool = False
 
     def restrict_cells(self, cells, alignment):
         if self.row_bounds is None or not cells:
@@ -209,9 +210,16 @@ class _OcrSurface:
             return False
         view = self.current_view()
         return bool(view and (view["epoch"], view["hwnd"]) == (job.view["epoch"], job.view["hwnd"]) and
+                    (not job.bound or self.bound_ns is not None) and
                     (self.native != "qualified" or job.purpose == "native-control") and
                     (job.purpose != SUBTITLE_PURPOSE or (self.subtitle_requested(view) and
                                                          not self.lookup_requested(view))))
+
+    def hybrid_dialogue(self):
+        # Other surfaces supply row bounds. System notices have independent
+        # projection and subtitle rules, including the trailing-color case.
+        return (self.hybrid and self.row_bounds is None and self.active.system_reading is None and
+                not self.active.system_plan and self.active.notice_plan is None)
 
     def dictionary_job(self, view, now):
         recorder = self.active.specimens
@@ -245,7 +253,8 @@ class _OcrSurface:
         return Job(self.active.page_id, self.active.position_revision, view, now, self.attempts, purpose,
                    recorder is not None and not self.retained, self.bound_ns is not None, text, indices,
                    share_subtitle=self.subtitle_placement and self.bound_ns is not None and self.native != "qualified",
-                   row_bounds=self.row_bounds)
+                   row_bounds=self.row_bounds,
+                   hybrid_dialogue=bool(requested and purpose != "native-control" and self.hybrid_dialogue()))
 
     def lookup_requested(self, view):
         return self.dictionary_ocr and not self.disabled and self.lookup and view["shift"] and self.bound_ns
@@ -264,20 +273,25 @@ class _OcrSurface:
         self.subtitle_attempts += 1
         text, indices = self.active.projection
         return Job(self.active.page_id, 0, view, now, self.subtitle_attempts, SUBTITLE_PURPOSE,
-                   False, True, text, indices)
+                   False, True, text, indices, hybrid_dialogue=self.hybrid_dialogue())
 
     def subtitle_requested(self, view):
         return (view.get("subtitle_session") == self.active.session_id and
                 view.get("subtitle_page") == self.active.page_id)
 
-    def trailing_dictionary_area(self, job, view, frame, cells):
-        # Reuse only a published full PP dictionary row. Punctuation may
-        # have no OCR token, so verify the exact projected capture indices.
+    def neural_dictionary_area(self, job, view, frame, cells):
+        if (not self.hybrid or self.subtitle_ready or not self.subtitle_requested(view) or
+                not self.lookup_requested(job.view) or job.revision != self.active.position_revision or
+                frame.get("error") or frame.get("geometry") != "ctc-estimate"):
+            return None
+        if job.hybrid_dialogue and job.attempt > 1 and frame.get("placement_provider") == "pp-ocrv5-mobile":
+            # The scanner checked the complete proposal against Windows
+            # observations on this frame before returning the band.
+            return frame.get("subtitle_area")
+        # The trailing-color notice can reuse only a published full PP row.
+        # Punctuation may have no token, so verify all projected indices.
         alignment = frame.get("alignment", {})
-        if (self.active.system_reading != "trailing-color" or not self.hybrid or self.subtitle_ready or
-                not self.subtitle_requested(view) or not self.lookup_requested(job.view) or
-                job.revision != self.active.position_revision or frame.get("error") or
-                frame.get("geometry") != "ctc-estimate" or alignment.get("state") != "localized" or
+        if (self.active.system_reading != "trailing-color" or alignment.get("state") != "localized" or
                 alignment.get("matched_rows") != 1 or alignment.get("speaker_cells_withheld") or
                 "\n" in job.text or alignment.get("projected_tokens") != len(cells)):
             return None
@@ -310,8 +324,8 @@ class _OcrSurface:
             disposition = "unbound"
         else:
             disposition = self.apply_localization(job, frame, cells)
-            if job.share_subtitle and frame.get("provider") == "pp-ocrv5-mobile":
-                if disposition == "published" and (area := self.trailing_dictionary_area(job, view, frame, cells)):
+            if job.share_subtitle and frame.get("placement_provider", frame.get("provider")) == "pp-ocrv5-mobile":
+                if disposition == "published" and (area := self.neural_dictionary_area(job, view, frame, cells)):
                     self.publish_subtitle(job, frame, area, "localized", source="dictionary-pp-ocrv5-mobile")
             elif job.share_subtitle and (area := frame.get("subtitle_area")):
                 self.publish_subtitle(job, frame, area, "localized", source="dictionary-windows")
@@ -346,10 +360,18 @@ class _OcrSurface:
         if error == "stage-cancelled":
             self.subtitle_attempts -= 1
             return
-        area = frame.get("subtitle_area") if "subtitle_area" in frame else subtitle_area(
-            job.text, job.indices, cells, frame.get("alignment", {}))
+        if frame.get("provider") == "pp-ocrv5-mobile":
+            if (not job.hybrid_dialogue or job.attempt <= 1 or error or
+                    frame.get("placement_provider") != "pp-ocrv5-mobile"):
+                return
+            area = frame.get("subtitle_area")
+            source = "pp-ocrv5-mobile"
+        else:
+            area = frame.get("subtitle_area") if "subtitle_area" in frame else subtitle_area(
+                job.text, job.indices, cells, frame.get("alignment", {}))
+            source = "windows-ocr"
         self.subtitle_retry_at = perf_counter_ns() + 500 * MS
-        self.publish_subtitle(job, frame, area, error or ("localized" if area else "no-reliable-area"))
+        self.publish_subtitle(job, frame, area, error or ("localized" if area else "no-reliable-area"), source=source)
 
     def publish_subtitle(self, job, frame, area, reason, *, source="windows-ocr"):
         self.subtitle_ready = area is not None
@@ -359,6 +381,7 @@ class _OcrSurface:
                           "area_revision": self.subtitle_revision, "area": area, "source": source, "reason": reason,
                           "stage": frame.get("placement_stage", "full-client"),
                           "started_after_ms": (job.started - self.capture_ns) / MS,
+                          **{key: frame[key] for key in ("capture_ms", "hybrid_decisions") if key in frame},
                           "total_ms": (perf_counter_ns() - job.started) / MS})
 
     def apply_localization(self, job, frame, cells):

@@ -10,7 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 from time import perf_counter
 
-from .sen3_ocr_alignment import key, localize
+from .sen3_ocr_alignment import japanese, key, localize, source_rows
 
 
 MAX_RESPONSE = 64 * 1024
@@ -151,6 +151,52 @@ def localize_stage(text, indices, stage, client_width, client_height):
                     bottom=(y + cell.bottom * height / 1080) * 1080 / client_height) for cell in cells], outcome
 
 
+def covers(cells, anchors):
+    """Check one frame's proposals without combining any of their boxes."""
+    from .sen3_ocr import contains_center
+
+    by_index = {cell.char_index: cell for cell in cells}
+    return len(by_index) == len(cells) and all(
+        (other := by_index.get(cell.char_index)) is not None and
+        contains_center(cell, other) and contains_center(other, cell) for cell in anchors)
+
+
+def japanese_counts(rows, cells):
+    found = {cell.char_index for cell in cells}
+    return [sum(japanese(token) and index in found for token, index in row) for row in rows]
+
+
+def uncertain(alignment):
+    return any(alignment.get(k) for k in ("conflicting_rows", "alignment_budget_exhausted", "speaker_cells_withheld"))
+
+
+def contiguous_rows(rows, cells, alignment):
+    # A second recognizer could agree on the visible body and pick up a
+    # different matching line elsewhere in the client. Require one physical
+    # line per represented authored row, in one column of neighboring lines.
+    by_index = {cell.char_index: cell for cell in cells}
+    lines = []
+    for i, row in enumerate(rows):
+        line = [by_index[index] for _, index in row if index in by_index]
+        if not line:
+            continue
+        if max(c.top for c in line) >= min(c.bottom for c in line):
+            return False
+        if any((a.left + a.right) / 2 >= b.left or (b.left + b.right) / 2 < a.right
+               for a, b in zip(line, line[1:])):
+            return False
+        lines.append((i, line[0].left, line[-1].right, min(c.top for c in line), max(c.bottom for c in line)))
+    for previous, following in zip(lines, lines[1:]):
+        i, x, right, y, bottom = previous
+        j, x2, right2, y2, bottom2 = following
+        height = max(bottom - y, bottom2 - y2)
+        # Use the same neighborhood as the speaker/body check above.
+        if (j != i + 1 or x2 >= right or x >= right2 or
+                not .65 * height <= (y2 + bottom2 - y - bottom) / 2 <= 1.8 * height):
+            return False
+    return len(lines) == alignment["matched_rows"]
+
+
 class HybridScanner:
     def __init__(self, helper, current):
         root = helper.parent
@@ -165,7 +211,8 @@ class HybridScanner:
         from .sen3_ocr import SUBTITLE_PURPOSE, scan
 
         started = perf_counter()
-        current = (lambda: self.current(job)) if job.purpose == SUBTITLE_PURPOSE else None
+        cancellable = job.purpose == SUBTITLE_PURPOSE or (job.hybrid_dialogue and not job.retain)
+        current = (lambda: self.current(job)) if cancellable else None
         frame, _, pixels = scan(job, capture_only=True, current=current)
         frame["capture_ms"] = (perf_counter() - started) * 1000
         if not pixels:
@@ -179,6 +226,9 @@ class HybridScanner:
         from .sen3_ocr import SUBTITLE_PURPOSE, subtitle_area
 
         placement = job.purpose == SUBTITLE_PURPOSE
+        retry = job.hybrid_dialogue and job.bound and job.attempt > 1
+        rows = source_rows(job.text, job.indices) if retry else []
+        expected = [sum(japanese(token) for token, _ in row) for row in rows]
         width, height = job.view["Width"], job.view["Height"]
         full = (0, 0, width, height)
         deadline = job.started / 1_000_000_000 + 3.5
@@ -194,12 +244,13 @@ class HybridScanner:
         def recognize_stage(provider, geometry, box, *, reserve=0):
             started = perf_counter()
             if not current() or started >= deadline - reserve:
-                return []
+                return [], {}, []
             if provider == "windows":
                 result = self.windows.request(struct.pack("<II", *box[2:]), crop_pixels(pixels, width, box),
                                               current, min(deadline - reserve, started + 1.0))
             else:
-                result = optional(2, min(deadline, started + 2.0))
+                # The final stage may also have to load both CPU models.
+                result = optional(2, deadline if job.hybrid_dialogue else min(deadline, started + 2.0))
             stage = {**result, "provider": provider, "geometry": geometry, "crop": box}
             try:
                 cells, alignment = ([], {"state": result["error"]}) if "error" in result else localize_stage(
@@ -215,16 +266,18 @@ class HybridScanner:
                               "reason": alignment["state"], "cell_count": len(cells),
                               "stage_ms": (perf_counter() - started) * 1000,
                               **{k: result[k] for k in ("recognition_ms", "init_ms", "cpu_ms", "rss_mib") if k in result}})
-            area = subtitle_area(job.text, job.indices, cells, alignment) if provider == "windows" and (
-                placement or job.share_subtitle) else None
-            usable = area if placement else cells
-            if usable:
-                frame.update(selected_stage=len(stages) - 1, provider=provider, geometry=geometry,
-                             recognition_ms=result.get("recognition_ms"), alignment=alignment)
-                if area:
-                    frame.update(subtitle_area=area, placement_stage="full-client" if box == full else "panel")
-                return cells
-            return []
+            counts = japanese_counts(rows, cells) if retry and cells else []
+            if counts:
+                decisions[-1]["japanese_by_row"] = counts
+            return cells, alignment, counts
+
+        def select(area=None):
+            stage = stages[-1]
+            frame.update(selected_stage=len(stages) - 1, provider=stage["provider"], geometry=stage["geometry"],
+                         recognition_ms=stage.get("recognition_ms"), alignment=stage["alignment"])
+            if area:
+                frame.update(subtitle_area=area, placement_provider=stage["provider"],
+                             placement_stage="full-client" if stage["crop"] == full else "panel")
 
         if not current():
             return []
@@ -243,14 +296,62 @@ class HybridScanner:
             decisions.append({"provider": "panel-detector", "crop": box,
                               "reason": panel.get("error", "panel-found" if box else "panel-not-found"),
                               "stage_ms": (perf_counter() - started) * 1000})
-        cells = recognize_stage("windows", "word", box, reserve=reserve) if valid_crop(box, width, height) else []
-        if not cells:
-            cells = recognize_stage("windows", "word", full)
-        if not cells and job.bound and not placement:
-            cells = recognize_stage("pp-ocrv5-mobile", "ctc-estimate", full)
-        if not cells:
-            frame["alignment"] = stages[-1]["alignment"] if stages else {"state": "stage-cancelled"}
-        return cells
+        best, counts = [], []
+        boxes = [box, full] if valid_crop(box, width, height) else [full]
+        comparable = retry
+        for crop in boxes:
+            cells, alignment, found = recognize_stage("windows", "word", crop, reserve=reserve if crop != full else 0)
+            if uncertain(alignment):
+                comparable = False
+            if not cells:
+                continue
+            if retry and best and (not comparable or not covers(cells, best) or
+                                   not contiguous_rows(rows, cells, alignment)):
+                if not covers(best, cells):
+                    comparable = False
+                    decisions[-1]["comparison"] = "incompatible-windows"
+                continue
+            area = subtitle_area(job.text, job.indices, cells, alignment) if (
+                placement or job.share_subtitle) else None
+            if placement and area:
+                select(area)
+                return cells
+            if len(cells) > len(best):
+                best, counts = cells, found
+                if not placement:
+                    select(area)
+            # Keep first lookup responsive. Do not chase missing ASCII
+            # command letters in the captured text on subsequent gestures.
+            if not placement and (not comparable or counts == expected):
+                return best
+
+        # Existing empty-Windows dictionary fallback stays independent. A
+        # placement-only job may never invoke PP without Windows anchors.
+        strong = (comparable and len(rows) >= 2 and all(n >= 5 for n in expected) and any(n >= 5 for n in counts))
+        try_neural = strong if placement else not best or comparable
+        if job.bound and try_neural:
+            cells, alignment, found = recognize_stage("pp-ocrv5-mobile", "ctc-estimate", full)
+            if cells and not best:
+                select()
+                return cells
+            if cells:
+                if (sum(found) <= sum(counts) or not covers(cells, best) or uncertain(alignment) or
+                        not contiguous_rows(rows, cells, alignment)):
+                    decisions[-1]["comparison"] = "no-compatible-extension"
+                else:
+                    area = None
+                    if (strong and (placement or job.share_subtitle) and "subtitle_area" not in frame and
+                            all(n >= 5 for n in found)):
+                        area = subtitle_area(job.text, job.indices, cells, alignment)
+                    if not placement or area:
+                        decisions[-1]["comparison"] = "compatible-extension"
+                        select(area)
+                        return cells
+                    decisions[-1]["comparison"] = "no-reliable-area"
+        if best and not placement:
+            return best
+        frame["alignment"] = stages[-1]["alignment"] if stages else {"state": "stage-cancelled"}
+        return []
 
     def close(self):
         self.optional.close()
