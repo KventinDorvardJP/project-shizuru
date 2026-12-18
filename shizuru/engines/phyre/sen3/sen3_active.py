@@ -10,10 +10,12 @@ from uuid import uuid4
 
 from . import sen3
 from shizuru.capture import status
-from .sen3_positioning import bind_reading_rows, map_page, map_reading_block, map_ruby_page, map_trailing_empty_page
+from .sen3_positioning import (bind_reading_rows, map_page, map_quest_notice, map_reading_block, map_ruby_page,
+                               map_trailing_empty_page)
 
 
 SYSTEM_COLOR = {"family": "system-color", "entry": "exact-start"}
+VOICED_NOTICE = {"voiced-notice": "#T#8C#800W", "separator-voiced-notice": "#8C#800W"}
 NOTEBOOK_HEIGHT = 32
 NOTEBOOK_PITCH = 36
 NOTEBOOK_MAX_ADVANCE = 26
@@ -77,11 +79,21 @@ def lookup_projection(text, invisible_spans=()):
 
 
 def system_reading_projection(text, form):
-    """Project retained colors only after the guarded parser consumed them."""
+    """Project retained commands only after the guarded parser consumed them."""
     if form == "separator-1C" and re.fullmatch(r"#1C[^#]+", text):
         spans = [(0, 3)]
     elif form == "inline-color" and re.fullmatch(r"[^#\n]+#1C[^#\n]+\n#3C[^#\n]+#1C[^#\n]+", text):
         spans = [match.span() for match in re.finditer(r"#[13]C", text)]
+    elif form == "paired-colors" and re.fullmatch(r"(?:[^#\n]+#3C[^#\n]+#1C[^#\n]+\n){2}[^#\n]+", text):
+        spans = [match.span() for match in re.finditer(r"#[13]C", text)]
+    elif form == "quest-notice" and "#" not in text and "\n" not in text:
+        spans = []
+    elif isinstance(form, str) and form in VOICED_NOTICE:
+        prefix = VOICED_NOTICE[form]
+        body = text[len(prefix):]
+        if not text.startswith(prefix) or "#" in body or body.count("\n") > 1 or re.match(r"[A-Za-z0-9_\[\]]", body):
+            return None
+        spans = [(0, len(prefix))]
     elif form in ("separator-color", "trailing-color") and "#" not in text:
         spans = []
     else:
@@ -90,6 +102,27 @@ def system_reading_projection(text, form):
     if "\\" in projected or any(not row.strip() for row in projected.split("\n")):
         return None
     return projected, indices
+
+
+def map_system_notice(capture, form, plan, runs):
+    projection = system_reading_projection(capture, form)
+    if (projection is None or form not in ("quest-notice", "trailing-color", *VOICED_NOTICE)
+            or not isinstance(runs, list) or any("role" in run or "charIndex" in run for run in runs)):
+        raise ValueError("invalid system notice projection")
+    text, indices = projection
+    detail = {"lookup_text": text, "presentation": plan}
+    if form == "quest-notice":
+        cells, detail["notice_boundary"] = map_quest_notice(text, runs, plan.get("split"))
+    else:
+        if "split" in plan or (form == "trailing-color" and "\n" in text):
+            raise ValueError("invalid system notice segments")
+        cells = map_page(text, runs, measured_advances=True)
+        if text != capture:
+            cells = tuple(replace(cell, char_index=indices[cell.char_index]) for cell in cells)
+            detail["lookup_indices"] = indices
+    if not native_cells_in_bounds(cells):
+        raise ValueError("system notice outside native viewport")
+    return cells, detail
 
 
 def composition_capture_prefix(presentation, voice_entry):
@@ -428,6 +461,7 @@ class ActivePageDiagnostics:
         self.script_identity = None
         self.composition_plan = None
         self.system_plan = False
+        self.notice_plan = None
         self.system_reading = None
 
     def for_specimen_drain(self):
@@ -511,6 +545,7 @@ class ActivePageDiagnostics:
             self.script_identity = None
             self.composition_plan = None
             self.system_plan = False
+            self.notice_plan = None
             self.system_reading = None
             if self.ocr is not None:
                 self.ocr.retire(retired_ns or perf_counter_ns())
@@ -591,6 +626,12 @@ class ActivePageDiagnostics:
                 self.system_reading = payload.get("systemReading")
                 if self.system_plan:
                     admission = {"native_admission": "system-color", "presentation": plan}
+                elif isinstance(plan, dict) and plan.get("family") == "system-notice":
+                    self.notice_plan = plan
+                    if voice is None and plan.get("form") == self.system_reading and self.system_reading is not None:
+                        admission = {"native_admission": "system-notice", "presentation": plan}
+                    else:
+                        self.notice_plan = {}
                 elif isinstance(plan, dict) and plan.get("family") == "prefix-composition":
                     # Even a malformed declaration must not fall back to ordinary rows.
                     self.composition_plan = (plan.get("entry"), voice, plan.get("prefix"))
@@ -628,8 +669,6 @@ class ActivePageDiagnostics:
             self.publish_shadow(payload)
         elif kind == "page-runs":
             error = payload.get("error")
-            if self.system_reading is not None and not error:
-                error = "system page has no qualified native geometry"
             metadata = {}
             visits = payload.get("visits")
             if type(visits) is int:
@@ -685,7 +724,13 @@ class ActivePageDiagnostics:
                     if (measured_advances or segmented_ruby) and binding is not True:
                         raise ValueError("measured advances require a dismissal-bound page")
                     runs = payload["runs"]
-                    if measured_prefix or "invisibleSpans" in payload:
+                    if self.system_reading is not None or self.notice_plan is not None or family == "system-notice":
+                        if (family != "system-notice" or presentation != self.notice_plan or voice_entry is not None
+                                or not measured_advances or segmented_ruby or trailing_empty_line or "invisibleSpans" in payload):
+                            raise ValueError("system page has no qualified native geometry")
+                        cells, projection = map_system_notice(self.text, self.system_reading, presentation, runs)
+                        metadata.update(projection)
+                    elif measured_prefix or "invisibleSpans" in payload:
                         if retained is None or not measured_advances or segmented_ruby or trailing_empty_line:
                             raise ValueError("invalid measured prefix projection")
                         if metadata["presentation"]["family"] in ("prefix-composition", "system-color") and (

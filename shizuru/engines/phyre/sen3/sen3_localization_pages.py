@@ -17,6 +17,25 @@ SYSTEM_FRAME = re.compile(
     + PLAIN_LINE + rb"#1C" + PLAIN_LINE + rb"\x01#3C" + PLAIN_LINE + rb"#1C" + PLAIN_LINE
     + rb"))\x06\x02\x00"
 )
+NO_SPEAKER_TALK = b"\x22\xff\xff"
+QUEST_START_JP = re.compile(NO_SPEAKER_TALK + rb"\x0c(" + PLAIN_LINE + rb"\x07" + PLAIN_LINE + rb")\x06\x02\x00")
+QUEST_START_EN = re.compile(NO_SPEAKER_TALK + rb"\x0c(#3C" + PLAIN_LINE + rb"#0C)\x06\x02\x00")
+
+
+def _voiced_frame(english):
+    # Capture the 16-bit voice keys separately from the printable projection.
+    key = rb"\x11(..)\x00\x00"
+    color = b"#8C" if english else b""
+    lines = color + PLAIN_LINE + rb"(?:\x01" + PLAIN_LINE + (rb"){0,2}" if english else rb")?")
+    return re.compile(
+        NO_SPEAKER_TALK + rb"\x07" + key + rb"(#T#8C#800W" + lines + rb")\x02"
+        + rb"(?:\x03" + key + rb"(#8C#800W" + lines + rb")\x02)?\x00",
+        re.DOTALL,
+    )
+
+
+VOICED_JP = _voiced_frame(english=False)
+VOICED_EN = _voiced_frame(english=True)
 
 
 class Unsupported(ValueError):
@@ -30,6 +49,67 @@ class Page:
     text: str
     voices: tuple
     leading_voice: bool
+    system_form: str | None = None
+
+
+def _system_pages(record, *, project=True, selected_start=None):
+    """Read the complete quest-start or voiced frame before projecting a page."""
+    prefix = len(NO_SPEAKER_TALK)
+    if len(record) <= prefix or record[:prefix] != NO_SPEAKER_TALK:
+        return None
+    if record[prefix] == 0x0c:
+        for form, pattern in (("quest-jp", QUEST_START_JP), ("quest-en", QUEST_START_EN)):
+            match = pattern.fullmatch(record)
+            if match:
+                text = ""
+                if project and selected_start in (None, 0):
+                    text = match[1].replace(b"\x07", b"").decode("utf8")
+                return [Page(0, len(record) - prefix - 1, text, (), False, form)]
+    if record[prefix] == 0x07:
+        for form, pattern in (("voiced-jp", VOICED_JP), ("voiced-en", VOICED_EN)):
+            match = pattern.fullmatch(record)
+            if match:
+                result = []
+                start = 0
+                for group in (2, 4):
+                    if match[group] is None:
+                        break
+                    voice = int.from_bytes(match[group - 1], "little")
+                    if not voice or any(page.voices == (voice,) for page in result):
+                        raise Unsupported("system-page-voice")
+                    end = match.end(group) - prefix + 1
+                    text = ""
+                    if project and selected_start in (None, start):
+                        text = match[group].replace(b"\x01", b"\n").decode("utf8")
+                    result.append(Page(start, end, text, (voice,), True, form))
+                    start = end + 1
+                return result
+    return None
+
+
+def system_page_pairs(jp, en):
+    """Use conservative page matches only, with a complete JP/EN frame on each side."""
+    if not jp or not en or (jp[0].system_form, en[0].system_form) not in (
+        ("quest-jp", "quest-en"), ("voiced-jp", "voiced-en"),
+    ):
+        return
+    if [p.voices for p in jp] != [p.voices for p in en]:
+        return
+    for index, page in enumerate(jp):
+        target, method = correspondence(jp, en, index)
+        if target is not None:
+            yield page, en[target], method
+
+
+def selected_system_page(jp_record, en_record, jp_span, en_span, method):
+    jp = _system_pages(jp_record, project=False)
+    en = _system_pages(en_record, selected_start=en_span[0])
+    if jp is None and en is None:
+        return None
+    for source, target, expected_method in system_page_pairs(jp, en):
+        if (source.start, source.end) == jp_span and (target.start, target.end) == en_span and method == expected_method:
+            return target
+    raise Unsupported("system-page-pair")
 
 
 def page_at(operand, start, *, project=True, system_frame=False):
@@ -68,6 +148,9 @@ def page_at(operand, start, *, project=True, system_frame=False):
 
 @lru_cache(maxsize=1024)
 def pages(record):
+    system = _system_pages(record)
+    if system is not None:
+        return system
     operand = memoryview(record)[PREFIX[record[0]]:]
     system_frame = SYSTEM_FRAME.fullmatch(record) is not None
     result = []

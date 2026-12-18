@@ -159,14 +159,18 @@ function rubySourcePlan(tokens, text, body, separator) {
     ] };
 }
 
-function preparedTextMatches(bytes, start, text) {
+function preparedText(bytes, start) {
     // Check the same snapshot used for binding, including the body projection.
     // Decode the snapshot without rereading native memory or normalizing UTF-8.
     const bodyBytes = bytes.subarray(start, -1);
-    if (bodyBytes.some(byte => byte < 0x20 && byte !== 0x01)) return false;
+    if (bodyBytes.some(byte => byte < 0x20 && byte !== 0x01)) return null;
     const encoded = Array.from(bodyBytes, byte =>
         "%" + (byte === 0x01 ? 0x0a : byte).toString(16).padStart(2, "0")).join("");
-    return decodeURIComponent(encoded) === text;
+    return decodeURIComponent(encoded);
+}
+
+function preparedTextMatches(bytes, start, text) {
+    return preparedText(bytes, start) === text;
 }
 
 function prepareSystemColor(page, source, manager, image) {
@@ -194,8 +198,46 @@ function prepareSystemColor(page, source, manager, image) {
     }
 }
 
-// The four additional system forms have parser evidence, not a measured
-// layout. Keep the separator in the parser snapshot and out of the JP span.
+// Each run names an exact scratch slice [start,end) and the source cursor
+// after dispatch of its flush. A terminal 06 is consumed without a glyph.
+function noticeRuns(bytes, start, split = -1) {
+    const end = bytes.length - (bytes.at(-2) === 6 ? 2 : 1);
+    if (split < 0) split = bytes.indexOf(1, start);
+    if (split < 0) return [{ start, end, after: bytes.length }];
+    return [{ start, end: split, after: split + 1 }, { start: split + 1, end, after: bytes.length }];
+}
+
+function prepareVoicedNotices(pages, window) {
+    const entries = [];
+    let offset = 0;
+    for (const [index, page] of pages.entries()) {
+        const { start, end, separator, boundary } = page.sourceSpan;
+        if (page.system || page.geometryDetail || boundary !== 2 || start !== offset + index ||
+            separator !== (index ? offset : null)) return;
+        const cursor = window.source.add(offset);
+        const bytes = new Uint8Array(cursor.readByteArray(end - offset));
+        const prefix = index ? "#8C#800W" : "#T#8C#800W";
+        const body = page.text.slice(prefix.length);
+        if (bytes.length !== end - offset || bytes[0] !== (index ? 3 : 7) || bytes.at(-1) !== 2 ||
+            !matchesLeadingVoice(bytes, 1, page.text) || !page.text.startsWith(prefix) ||
+            /[#\\]/.test(body) || /[A-Za-z0-9_\[\]]/.test(body[0]) ||
+            body.split("\n").length > 2 || body.split("\n").some(row => !row.trim())) return;
+        const reading = index ? "separator-voiced-notice" : "voiced-notice";
+        const system = { ...window, start: offset, reading };
+        const entry = { cursor, bytes, notice: noticeRuns(bytes, 6 + prefix.length),
+            presentation: { family: "system-notice", form: reading } };
+        entries.push({ system, preparedEntry: entry });
+        offset = end;
+    }
+    // A malformed second page must not authorize a partial preparation.
+    pages.forEach((page, i) => Object.assign(page, entries[i]));
+    if (pages.length === 2) {
+        pages[1].system.previousEntry = pages[0].preparedEntry;
+        pages[0].system.next = pages[1];
+    }
+}
+
+// Keep the separator in the parser snapshot and out of the JP span.
 function prepareSystemReading(pages, source, manager, image, length) {
     const page = pages.at(-1);
     if (!page || pages.length > 2 || page.system || page.geometryDetail || !manager || manager.isNull()) return;
@@ -205,11 +247,12 @@ function prepareSystemReading(pages, source, manager, image, length) {
         const owner = manager.add(0x42870), vtable = image.base.add(0x7f7e90);
         if (!owner.readPointer().equals(vtable) || !owner.add(0x7b8).readPointer().equals(source) ||
             owner.add(0x7c8).readU64().toNumber() !== 0) return;
+        if (source.readU8() === 7) return prepareVoicedNotices(pages, { manager, source, owner, vtable });
         const offset = separator ?? start;
         const cursor = source.add(offset);
         const bytes = new Uint8Array(cursor.readByteArray(end - offset));
         if (bytes.length !== end - offset || bytes.at(-1) !== 2) return;
-        let reading;
+        let reading, notice, split;
         if (separator !== null) {
             const first = pages[0];
             if (pages.length !== 2 || first.system?.start !== 0 || !first.end.add(1).equals(cursor) ||
@@ -219,10 +262,24 @@ function prepareSystemReading(pages, source, manager, image, length) {
             } else if (/^#1C[^#]+$/u.test(page.text) && preparedTextMatches(bytes, 1, page.text)) {
                 reading = "separator-1C";
             } else return;
+        } else if (start !== 0 || pages.length !== 1) return;
+        else if (bytes[0] === 0x0c && bytes.at(-2) === 6 && bytes.includes(7)) {
+            const seam = bytes.indexOf(7);
+            const left = preparedText(bytes.subarray(0, seam + 1), 1);
+            const right = preparedText(bytes.subarray(0, -1), seam + 1);
+            if (!left?.trim() || !right?.trim() || left + right !== page.text || /[#\n]/.test(page.text)) return;
+            reading = "quest-notice";
+            notice = noticeRuns(bytes, 1, seam);
+            split = Array.from(left).length;
+        } else if (bytes[0] === 0x0b && /^(?:[^#\n]+#3C[^#\n]+#1C[^#\n]+\n){2}[^#\n]+$/u.test(page.text) &&
+            preparedTextMatches(bytes, 1, page.text)) {
+            reading = "paired-colors";
         } else {
-            if (start !== 0 || bytes.at(-2) !== 6 ||
-                !preparedTextMatches(bytes.subarray(0, -1), 1, page.text)) return;
-            if (bytes[0] === 0x0b && !/[#\n]/.test(page.text)) reading = "trailing-color";
+            if (bytes.at(-2) !== 6 || !preparedTextMatches(bytes.subarray(0, -1), 1, page.text)) return;
+            if (bytes[0] === 0x0b && !/[#\n]/.test(page.text)) {
+                reading = "trailing-color";
+                notice = noticeRuns(bytes, 1);
+            }
             else if (bytes[0] === 0x0c && /^[^#\n]+#1C[^#\n]+\n#3C[^#\n]+#1C[^#\n]+$/u.test(page.text)) {
                 reading = "inline-color";
             } else return;
@@ -230,6 +287,10 @@ function prepareSystemReading(pages, source, manager, image, length) {
         if (page.text.replace(/#[13]C/g, "").split("\n").some(row => !row.trim())) return;
         page.system = { manager, source, start: offset, owner, vtable, reading };
         page.preparedEntry = { cursor, bytes };
+        if (notice) {
+            page.preparedEntry.notice = notice;
+            page.preparedEntry.presentation = { family: "system-notice", form: reading, ...(split ? { split } : {}) };
+        }
         if (separator !== null) {
             page.system.previousEntry = pages[0].preparedEntry;
             pages[0].system.next = page;
@@ -1204,7 +1265,7 @@ function installHooks() {
                     ? { id, textbox: preparedIdentity.textbox } : null;
                 send({ type: "dialogue", game: "sen3", text: page.text, pageId: id,
                     ...(page.system?.reading ? { systemReading: page.system.reading } : {}),
-                    ...(page.preparedEntry?.measuredBody?.emptyPrefixScratch ? {
+                    ...(page.preparedEntry?.measuredBody?.emptyPrefixScratch || page.preparedEntry?.notice ? {
                         nativePlan: page.preparedEntry.presentation,
                         voiceEntry: page.preparedEntry.voiceEntry,
                     } : {}),

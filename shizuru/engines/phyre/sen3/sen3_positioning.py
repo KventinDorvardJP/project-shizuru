@@ -160,6 +160,36 @@ def map_reading_block(text, indices, rows, runs):
     return tuple(cells)
 
 
+def integer_join(left, right, advances):
+    """Verify the renderer's integer advance and clamp only its fractional overlap."""
+    width = sum(advances)
+    integer_width = trunc(width)
+    seam = right[0].left
+    last = left[-1]
+    overlap = last.right - seam
+    if (seam != left[0].left + integer_width or overlap != width - integer_width
+        or last.left >= seam):
+        raise ValueError("run join does not match native integer accumulation")
+    if overlap:
+        left = (*left[:-1], replace(last, right=seam))
+    correction = {"char_index": last.char_index, "raw_right": last.right, "right": seam}
+    return left + right, correction
+
+
+def map_quest_notice(page, runs, split):
+    """Join the two measured scratch buffers at the prepared binary color change."""
+    if type(split) is not int or not 0 < split < len(page) or len(runs) != 2 or "\n" in page:
+        raise ValueError("invalid quest notice split")
+    before, after = runs
+    if (not page[:split].strip() or not page[split:].strip() or before["y"] != after["y"]
+            or before["height"] != after["height"]):
+        raise ValueError("quest notice must occupy a single row")
+    left = map_page(page[:split], [before], measured_advances=True)
+    right = map_page(page[split:], [after], measured_advances=True)
+    right = tuple(replace(cell, char_index=split + cell.char_index) for cell in right)
+    return integer_join(left, right, before["advances"])
+
+
 def map_ruby_page(page, runs):
     """Reconstruct the two-line C2 source plan and verify its only segment join."""
     lines = page_lines(page)
@@ -189,20 +219,8 @@ def map_ruby_page(page, runs):
         or final["x"] != before["x"] or final["height"] != before["height"]
         or last_line[0].top < left[0].bottom):
         raise ValueError("ruby body runs do not form one ordered textbox")
-    width = sum(before["advances"])
-    integer_width = trunc(width)
-    seam = right[0].left
-    last = left[-1]
-    overlap = last.right - seam
-    if (seam != left[0].left + integer_width or overlap != width - integer_width
-        or last.left >= seam):
-        raise ValueError("ruby join does not match native integer accumulation")
-    if overlap:
-        left = (*left[:-1], replace(last, right=seam))
-    # Each run is internally ordered. The exact join and vertical separation
-    # above establish nonoverlap across runs without modifying other boundaries.
-    correction = {"char_index": last.char_index, "raw_right": last.right, "right": seam}
-    return left + right + last_line, correction
+    joined, correction = integer_join(left, right, before["advances"])
+    return joined + last_line, correction
 
 
 @dataclass(frozen=True)

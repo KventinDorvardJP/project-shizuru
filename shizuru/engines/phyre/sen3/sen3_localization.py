@@ -13,12 +13,12 @@ import zlib
 
 from .sen3 import IMAGE_NAME, IMAGE_SHA256
 from .sen3_identity import FILENAME, PREFIX, RECORD_LIMIT, RESOURCE_LIMIT, SHA256
-from .sen3_localization_pages import selected_page
+from .sen3_localization_pages import selected_page, selected_system_page
 
 
 VERSION = 1
-READER_REVISION = "cs3-narrow-page-2"
-SUPPORTED_READER_REVISIONS = ("cs3-narrow-page-1", READER_REVISION)
+READER_REVISION = "cs3-narrow-page-3"
+SUPPORTED_READER_REVISIONS = ("cs3-narrow-page-1", "cs3-narrow-page-2", READER_REVISION)
 DECODER_REVISION = "twnkey-0e841a9ee1a759c9556d38ed1593630540aedf2f-shizuru-1"
 POLICY_REVISION = "independent-17-guarded-equal-count-1"
 MANIFESTS = {
@@ -263,8 +263,11 @@ class OfficialEnglishReader:
             jp, en = self._verified_pair(resource, row)
             if jp[pc] != opcode or en[en_pc] not in PREFIX:
                 return UnavailablePage("opcode-mismatch")
-            selected_page(jp, pc, jp_length, start, end, project=False)
-            page = selected_page(en, en_pc, en_length, en_start, en_end)
+            page = selected_system_page(memoryview(jp)[pc:pc + jp_length], memoryview(en)[en_pc:en_pc + en_length],
+                                        (start, end), (en_start, en_end), page_method)
+            if page is None:
+                selected_page(jp, pc, jp_length, start, end, project=False)
+                page = selected_page(en, en_pc, en_length, en_start, en_end)
         except Unavailable as exc:
             return UnavailablePage(str(exc))
         except ValueError:

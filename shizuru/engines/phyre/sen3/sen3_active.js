@@ -196,6 +196,17 @@ function measuredParserEntry({ rsp, rcx, rbx }, sample, frame, qualifiedCaller) 
 function readMeasuredBodyRun(context, text, frame, sample, sites) {
     const entry = sample.page.preparedEntry;
     const flush = nativeFlush(context, frame.parserFrame, entry, sites);
+    const part = entry.notice?.[frame.runs.length];
+    if (entry.notice) {
+        if (!part || !frame.wrapperStack?.equals(flush.wrapperStack) || frame.prefixStep !== part.after ||
+            flush.end + 1 !== part.after || flush.terminal !== (part.after === entry.bytes.length) ||
+            flush.bytes.length !== part.end - part.start ||
+            !flush.bytes.every((byte, i) => byte === entry.bytes[part.start + i])) {
+            throw new Error("incomplete system notice draw");
+        }
+        frame.wrapperStack = null;
+        return readNativeRun(context, text, true, 0, true);
+    }
     const end = frame.rowStart + flush.bytes.length;
     const terminal = frame.runs.length === sample.lines.length - 1;
     if (!frame.wrapperStack?.equals(flush.wrapperStack) || text !== sample.lines[frame.runs.length] ||
@@ -222,6 +233,7 @@ function samplePageWindow(image, sites, sample, bind, bindMeasured, currentMeasu
     const listeners = [];
     const flushSites = sample.measuredSites;
     const reading = sample.page.system?.reading;
+    const notice = sample.page.preparedEntry?.notice;
     const trackEntry = flushSites || reading;
     const measuredBody = sample.page.preparedEntry?.measuredBody;
     const emptyPrefixScratch = measuredBody?.emptyPrefixScratch === true;
@@ -236,6 +248,9 @@ function samplePageWindow(image, sites, sample, bind, bindMeasured, currentMeasu
     let candidate = null;
     let completeFrames = 0;
     let stop;
+    let stopDrawing;
+    let readingVisits = 0;
+    let drawing = false;
     function currentCommand(frame) {
         // The system binding includes the saved command owner and manager.
         if (sample.page.system) {
@@ -295,27 +310,30 @@ function samplePageWindow(image, sites, sample, bind, bindMeasured, currentMeasu
                         return clear("textbox-binding-changed");
                     }
                     if (reading) {
-                        if (frame === latestRelevant && !pending.size && frame.bound && frame.valid &&
-                            frame.prefixStep === sample.page.preparedEntry.bytes.length && commandEnabled(frame)) {
-                            sample.readingBound();
-                            stop(null);
-                        }
-                        return;
-                    }
-                    // A completed, current mode-3 bind can establish script
-                    // identity even when the renderer has no rows to publish.
-                    if (sample.onSystemBound && frame.bound && frame === latestRelevant && !pending.size &&
-                        commandEnabled(frame)) {
-                        sample.onSystemBound(sample.id, sample.page, sample.textbox);
-                        sample.onSystemBound = null;
-                    }
-                    if (frame !== latestRelevant || !frame.matches || frame.wrapperStack ||
-                        frame.prefixStep !== measuredBody.dispatchOffsets.length ||
-                        frame.runs.length !== sample.lines.length ||
-                        frame.rowStart !== sample.page.preparedEntry.bytes.length || !commandEnabled(frame)) {
                         candidate = null;
-                        sample.measuredFailure = frame.error ?? `incomplete or unqualified ${family} parser invocation`;
-                        return;
+                        if (frame !== latestRelevant || pending.size || !frame.bound || !frame.valid ||
+                            frame.prefixStep !== sample.page.preparedEntry.bytes.length || !commandEnabled(frame)) return;
+                        if (!sample.lookupOwner) sample.readingBound();
+                        if (!drawing) return stop(null);
+                        if (!frame.matches || frame.wrapperStack || frame.runs.length !== notice.length) return;
+                        // All dispatches and every draw must belong to this return.
+                        // Preserve the independent reading bind across partial reveals.
+                    } else {
+                        // A completed, current mode-3 bind can establish script
+                        // identity even when the renderer has no rows to publish.
+                        if (sample.onSystemBound && frame.bound && frame === latestRelevant && !pending.size &&
+                            commandEnabled(frame)) {
+                            sample.onSystemBound(sample.id, sample.page, sample.textbox);
+                            sample.onSystemBound = null;
+                        }
+                        if (frame !== latestRelevant || !frame.matches || frame.wrapperStack ||
+                            frame.prefixStep !== measuredBody.dispatchOffsets.length ||
+                            frame.runs.length !== sample.lines.length ||
+                            frame.rowStart !== sample.page.preparedEntry.bytes.length || !commandEnabled(frame)) {
+                            candidate = null;
+                            sample.measuredFailure = frame.error ?? `incomplete or unqualified ${family} parser invocation`;
+                            return;
+                        }
                     }
                     const signature = JSON.stringify(frame.runs);
                     if (sample.measuredSignature && signature !== sample.measuredSignature) {
@@ -323,7 +341,7 @@ function samplePageWindow(image, sites, sample, bind, bindMeasured, currentMeasu
                     }
                     sample.measuredSignature = signature;
                     candidate = { runs: frame.runs, bound: true, measuredAdvances: true,
-                        command: verifyPrefixFrame ? frame.command : null };
+                        command: verifyPrefixFrame || reading ? frame.command : null };
                     // Close at a completed parser boundary before the hard
                     // draw limit can cut a busy frame in half.
                     if (!pending.size && frame.lastVisit >= 64) stop(null);
@@ -344,16 +362,17 @@ function samplePageWindow(image, sites, sample, bind, bindMeasured, currentMeasu
             },
         }));
         if (reading) {
-            // No draw hooks or candidate geometry. Require every UTF-8 scalar,
-            // color command and boundary in one guarded invocation, including
-            // the transition from 06 to 02. Partial reveal may retry.
+            // Require every scalar, command and boundary in one invocation.
+            // Only the exact plans from preparation may add draw evidence.
             const { cursor, bytes } = sample.page.preparedEntry;
             const timer = setTimeout(() => stop(null), 400);
             stop = error => {
                 if (closed) return;
                 clearTimeout(timer);
+                stopDrawing?.(null);
+                if (pending.size || error) candidate = null;
                 cleanup();
-                finish(error, null, 0);
+                finish(error, candidate, readingVisits);
             };
             observe((threadId, context) => {
                 const frame = frames.get(threadId);
@@ -370,37 +389,51 @@ function samplePageWindow(image, sites, sample, bind, bindMeasured, currentMeasu
                     return;
                 }
                 const byte = bytes[offset];
-                frame.prefixStep += byte === 0x23 ? 3 : byte < 0x80 ? 1 : byte < 0xe0 ? 2 : byte < 0xf0 ? 3 : 4;
+                if (notice) {
+                    if (offset === 0) frame.matches = drawing && !frame.error;
+                    if ((offset <= notice[0].start || offset === notice[1]?.start) &&
+                        !emptyBodyScratch(frame)) frame.matches = false;
+                }
+                if (byte === VOICE_CONTROL) frame.prefixStep += 1 + VOICE_OPERAND_SIZE;
+                else if (byte === 0x23) {
+                    // Only the exact #T, #800W and three-byte colors admitted above.
+                    frame.prefixStep += bytes[offset + 1] === 0x54 ? 2 : bytes[offset + 2] === 0x30 ? 5 : 3;
+                } else frame.prefixStep += byte < 0x80 ? 1 : byte < 0xe0 ? 2 : byte < 0xf0 ? 3 : 4;
             });
-            return stop;
+            if (!flushSites) return stop;
+            drawing = true;
         }
         if (flushSites) listeners.push(Interceptor.attach(flushSites.wrapper, function () {
             if (closed) return;
             if (++wrappers > 128) {
                 candidate = null;
+                if (reading) return stopDrawing?.(null);
                 return stop(null);
             }
             const frame = frames.get(this.threadId);
             if (!frame?.relevant) return;
             try {
                 const { rsp: stack, r9, rbp } = this.context;
-                if (frame.prefixStep !== measuredBody.dispatchOffsets.length) {
+                if (reading && !drawing) return;
+                if (frame.prefixStep !== (notice ? notice[frame.runs.length]?.after : measuredBody.dispatchOffsets.length)) {
                     throw new Error(`${family} prefix dispatch incomplete`);
                 }
-                if (!frame.matches || frame.wrapperStack || frame.runs.length >= sample.lines.length ||
+                if (!frame.matches || frame.wrapperStack || frame.runs.length >= (notice ?? sample.lines).length ||
                     !stack.readPointer().equals(flushSites.wrapperCaller) || !currentCommand(frame)) {
                     throw new Error(`unqualified ${family} wrapper or command state`);
                 }
-                if (emptyPrefixScratch && (!r9.equals(frame.parserFrame.add(0x190)) || !rbp.equals(stack.add(0x108)))) {
+                if ((notice || emptyPrefixScratch) &&
+                    (!r9.equals(frame.parserFrame.add(0x190)) || !rbp.equals(stack.add(0x108)))) {
                     throw new Error(`unqualified ${family} wrapper operands`);
                 }
                 frame.wrapperStack = stack;
             } catch (error) {
                 frame.error ??= error.message;
-                frame.valid = frame.matches = false;
+                frame.matches = false;
+                if (!reading) frame.valid = false;
             }
         }));
-        stop = watchNativeRuns(sites, threadId => {
+        const drawListener = watchNativeRuns(sites, threadId => {
             const frame = frames.get(threadId);
             return sample.page.system ? frame?.relevant : frame?.matches;
         },
@@ -415,7 +448,8 @@ function samplePageWindow(image, sites, sample, bind, bindMeasured, currentMeasu
                         frame.lastVisit = visits;
                     } catch (error) {
                         frame.error = error.message;
-                        frame.valid = frame.matches = false;
+                        frame.matches = false;
+                        if (!reading) frame.valid = false;
                     }
                     return;
                 }
@@ -440,6 +474,12 @@ function samplePageWindow(image, sites, sample, bind, bindMeasured, currentMeasu
                 }
                 frame.runs.push(readNativeRun(context, text, frame.bound));
             }, (error, visits) => {
+                if (reading) {
+                    drawing = false;
+                    if (pending.size || error) candidate = null;
+                    readingVisits = visits;
+                    return;
+                }
                 if (pending.size) {
                     candidate = null;
                     sample.measuredFailure = `in-flight ${family} parser invocation at sampling cutoff`;
@@ -448,6 +488,11 @@ function samplePageWindow(image, sites, sample, bind, bindMeasured, currentMeasu
                 if (sample.page.preparedEntry?.trailingEmptyLine && completeFrames < 2) candidate = null;
                 finish(error, candidate, visits);
             });
+        if (reading) {
+            stopDrawing = drawListener;
+            return stop;
+        }
+        stop = drawListener;
         observe((threadId, context) => {
             const frame = frames.get(threadId);
             if (!frame) return;
@@ -501,6 +546,10 @@ function samplePageWindow(image, sites, sample, bind, bindMeasured, currentMeasu
         });
         return stop;
     } catch (error) {
+        if (reading && stop) {
+            drawing = false;
+            return stop;
+        }
         if (stop) stop(error.message);
         else {
             cleanup();
@@ -768,19 +817,20 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
                     if (active !== sample || sample.advanced) return;
                     sample.stop = null;
                     sample.visits += visits;
-                    if (sample.page.system?.reading) {
-                        if (!sample.lookupOwner && !error && attempt + 1 < retryDelays.length) {
-                            return schedule(sample, attempt + 1);
-                        }
-                        const reason = sample.lookupOwner ? "system page has no qualified native geometry" :
-                            "no complete guarded system page entry within sampling limits";
-                        return report(sample, error ?? reason, [], 0, Boolean(sample.lookupOwner));
-                    }
-                    if (!sample.geometry && ((ocr ? sample.lookupOwner : sample.textbox) || error)) return;
+                    const reading = sample.page.system?.reading;
+                    if (!reading && !sample.geometry && ((ocr ? sample.lookupOwner : sample.textbox) || error)) return;
                     if (candidate && sample.measuredSites && !currentMeasured(sample)) return;
                     if (candidate?.command && !commandEnabled(candidate)) {
                         candidate = null;
                         sample.measuredFailure = `${sample.measuredFamily} command state changed before publication`;
+                    }
+                    if (reading && !candidate) {
+                        if ((!sample.lookupOwner || sample.measuredSites) && !error && attempt + 1 < retryDelays.length) {
+                            return schedule(sample, attempt + 1);
+                        }
+                        const reason = sample.lookupOwner ? "system page has no qualified native geometry" :
+                            "no complete guarded system page entry within sampling limits";
+                        return report(sample, error ?? reason, [], sample.visits, Boolean(sample.lookupOwner));
                     }
                     if (candidate && sample.page.preparedEntry && !stillPrepared(sample.page.preparedEntry)) {
                         report(sample, "prepared page changed during sampling", [], sample.visits,
@@ -852,10 +902,11 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
                 }
             }
             const composition = measuredBody?.emptyPrefixScratch === true;
-            const measuredFamily = page.system ? "system color" : page.preparedEntry?.plainSeparator ? "plain separator" :
+            const measuredFamily = page.system?.reading ?? (page.system ? "system color" :
+                page.preparedEntry?.plainSeparator ? "plain separator" :
                 composition ? "prefix composition" :
                 capturePrefix ? "exact-start P" :
-                measuredBody?.displayOffset === 1 ? "separator-entry presentation" : "exact-start K";
+                measuredBody?.displayOffset === 1 ? "separator-entry presentation" : "exact-start K");
             let entryError;
             if (measuredBody) {
                 try {
@@ -889,6 +940,19 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
                 if (page.system.displayError) return report(sample, page.system.displayError, [], 0, false);
                 sample.onSystemBound = onSystemBound;
                 if (page.system.reading) {
+                    const notice = page.preparedEntry.notice;
+                    if (notice?.every(({ start, end }) => end > start && end - start <= NATIVE_MAX_RUN_BYTES)) {
+                        try {
+                            measuredSites ??= nativeFlushSites(image, sites);
+                            if (page.system.reading === "quest-notice") {
+                                // 07 flushes the first segment on the same row.
+                                const seam = image.base.add(0x30274b);
+                                if (seam.sub(5).readU8() === 0xe8 && 0x30274b + seam.sub(4).readS32() === 0x304ef0) {
+                                    sample.measuredSites = { ...measuredSites, newline: seam };
+                                }
+                            } else sample.measuredSites = measuredSites;
+                        } catch (_) { /* Optional draws cannot veto a guarded reading pass. */ }
+                    }
                     sample.readingBound = () => {
                         sample.lookupOwner = sample.textbox;
                         if (ocr) send({ type: "page-lookup-bound", pageId: id, boundNs: captureTime(),

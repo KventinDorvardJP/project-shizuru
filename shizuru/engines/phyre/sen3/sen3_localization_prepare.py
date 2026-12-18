@@ -14,7 +14,7 @@ from .sen3_identity import FILENAME, RECORD_LIMIT, RESOURCE_LIMIT
 from .sen3_localization import (
     MANIFESTS, Unavailable, image_stamp, load_index, manifest_digests, metadata, read_snapshot, resource_paths,
 )
-from .sen3_localization_pages import PREFIX, Unsupported, equal_count, page_match, pages, read_pages
+from .sen3_localization_pages import PREFIX, Unsupported, equal_count, page_match, pages, read_pages, system_page_pairs
 from .sen3_script import Script, digest
 
 
@@ -74,8 +74,24 @@ def _page_rows(jp_raw, en_raw, counts):
     if not jp or not en:
         counts["unreadable-page-pairs"] += 1
         return []
-    fallback = equal_count(jp, en)
+    if jp[0].system_form or en[0].system_form:
+        pairs = list(system_page_pairs(jp, en))
+        if not pairs:
+            counts["system-page-pair-conflict"] += 1
+    else:
+        pairs = _ordinary_page_pairs(jp, en, counts)
     result = []
+    for a, b, method in pairs:
+        if max(a.end, b.end) > RECORD_LIMIT:
+            counts["page-span-too-large"] += 1
+            continue
+        result.append([a.start, a.end, b.start, b.end, method])
+        counts[method] += 1
+    return result
+
+
+def _ordinary_page_pairs(jp, en, counts):
+    fallback = equal_count(jp, en)
     for slot, jp_page in enumerate(jp):
         target, method = page_match(jp, en, slot)
         if target is None:
@@ -83,13 +99,7 @@ def _page_rows(jp_raw, en_raw, counts):
                 counts[fallback] += 1
                 continue
             target, method = slot, fallback
-        en_page = en[target]
-        if max(jp_page.end, en_page.end) > RECORD_LIMIT:
-            counts["page-span-too-large"] += 1
-            continue
-        result.append([jp_page.start, jp_page.end, en_page.start, en_page.end, method])
-        counts[method] += 1
-    return result
+        yield jp_page, en[target], method
 
 
 def _compare(jp, en, decoder, counts):
