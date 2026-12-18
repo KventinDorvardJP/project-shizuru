@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from shizuru.engines.phyre.sen3 import sen3_localization as local
 from shizuru.engines.phyre.sen3.sen3_correspondence import Comparison
-from shizuru.engines.phyre.sen3.sen3_localization_pages import Unsupported, read_pages, selected_page
+from shizuru.engines.phyre.sen3.sen3_localization_pages import Unsupported, read_pages, selected_page, selected_system_page
 from shizuru.engines.phyre.sen3.sen3_localization_prepare import SenScriptsDecoder, _compare, _page_rows, _write_index
 from shizuru.engines.phyre.sen3.sen3_script import Script
 from shizuru.engines.phyre.sen3.sen3_translation import open_official_english
@@ -30,6 +30,18 @@ def voice(key, text):
 
 def talk(*pages):
     return b"\x22\x01\x00" + b"\x03".join(p + b"\x02" for p in pages) + b"\0"
+
+
+def system_talk(*pages):
+    return b"\x22\xff\xff" + b"\x03".join(p + b"\x02" for p in pages) + b"\0"
+
+
+QUEST_JP = system_talk(b"\x0c" + "クエスト".encode() + b"\x07" + "開始".encode() + b"\x06")
+QUEST_EN = system_talk(b"\x0c#3COfficial quest#0C\x06")
+VOICED_JP = system_talk(b"\x07" + voice(0x0302, b"#T#8C#800WJP"),
+                       voice(0x0102, b"#8C#800WJP second\x01row"))
+VOICED_EN = system_talk(b"\x07" + voice(0x0302, b"#T#8C#800W#8CFirst\x01middle\x01last"),
+                       voice(0x0102, b"#8C#800W#8CSecond\x01line"))
 
 
 def script(code):
@@ -192,9 +204,11 @@ class ReaderTests(unittest.TestCase):
             selected_page(data, PC, len(record), 7, len(record) - 4)
 
     def test_existing_reader_revision_stays_usable(self):
-        self.payload["reader"] = "cs3-narrow-page-1"
-        self.write_payload()
-        self.assertEqual(self.lookup().text, "Official rewrite")
+        for revision in ("cs3-narrow-page-1", "cs3-narrow-page-2"):
+            with self.subTest(revision=revision):
+                self.payload["reader"] = revision
+                self.write_payload()
+                self.assertEqual(self.lookup().text, "Official rewrite")
 
     def test_preparation_and_lookup_for_terminal_system_frames(self):
         for jp, en, expected in (
@@ -224,6 +238,50 @@ class ReaderTests(unittest.TestCase):
                     self.assertEqual(self.lookup(resource_size=len(jp_data), resource_sha256=sha(jp_data),
                                                  page_end=len(jp)), local.UnavailablePage("page-unmapped"))
 
+    def test_qualified_system_pages_keep_exact_spans_and_projection(self):
+        for jp, en, jp_texts, en_texts, method, expected_rows in (
+            (QUEST_JP, QUEST_EN, ["クエスト開始"], ["#3COfficial quest#0C"], "single",
+             [[0, 22, 0, 23, "single"]]),
+            (VOICED_JP, VOICED_EN, ["#T#8C#800WJP", "#8C#800WJP second\nrow"],
+             ["#T#8C#800W#8CFirst\nmiddle\nlast", "#8C#800W#8CSecond\nline"], "anchored",
+             [[0, 19, 0, 37, "anchored"], [20, 47, 38, 66, "anchored"]]),
+        ):
+            with self.subTest(method=method):
+                self.assertEqual([page.text for page in read_pages(jp)], jp_texts)
+                self.assertEqual([page.text for page in read_pages(en)], en_texts)
+                jp_data, en_data = (script(record + b"\x01") for record in (jp, en))
+                self.jp.write_bytes(jp_data)
+                self.en.write_bytes(en_data)
+                rows = _compare(Script(jp_data), Script(en_data), FixtureDecoder(), Counter())
+                self.assertEqual(rows[str(PC)][4], expected_rows)
+                self.resources[RESOURCE] = [len(jp_data), sha(jp_data), len(en_data), sha(en_data), rows]
+                self.write_payload()
+                with patch.object(local, "MANIFESTS", local.manifest_digests(self.resources)):
+                    reader = local.OfficialEnglishReader(self.game, self.index)
+                    identity = self.identity | {"resource_size": len(jp_data), "resource_sha256": sha(jp_data)}
+                    # Resolve the continuation independently before the first page.
+                    for mapping, expected in reversed(list(zip(expected_rows, en_texts))):
+                        j_start, j_end, e_start, e_end, _ = mapping
+                        current = identity | {"page_start": j_start, "page_end": j_end}
+                        result = reader.lookup(current)
+                        self.assertIsInstance(result, local.OfficialPage)
+                        self.assertEqual((result.text, result.page_method, result.method),
+                                         (expected, method, "conservative"))
+                        self.assertEqual((result.source.pc, result.source.page_start, result.source.page_end,
+                                          result.source.resource_sha256, result.source.page_boundary),
+                                         (PC, e_start, e_end, sha(en_data), 2))
+                        self.assertEqual(reader.lookup(current | {"page_end": j_end - 1}),
+                                         local.UnavailablePage("page-unmapped"))
+                    if method == "anchored":
+                        # A shape-valid index cannot cross-map a first page to its continuation.
+                        j_start, j_end, _, _, _ = expected_rows[0]
+                        _, _, e_start, e_end, _ = expected_rows[1]
+                        rows[str(PC)][4] = [[j_start, j_end, e_start, e_end, "anchored"]]
+                        self.write_payload()
+                        self.assertEqual(self.lookup(resource_size=len(jp_data), resource_sha256=sha(jp_data),
+                                                     page_start=j_start, page_end=j_end),
+                                         local.UnavailablePage("invalid-installed-page-span"))
+
 
 class CorrespondenceTests(unittest.TestCase):
     def test_page_policies(self):
@@ -245,6 +303,72 @@ class CorrespondenceTests(unittest.TestCase):
         comparison = Comparison(left, right)
         for key in left.talks:
             self.assertEqual(comparison.counterpart(key), (None, "indistinguishable-command"))
+
+    def test_repeated_indistinguishable_quest_starts_abstain(self):
+        jp, en = (Script(script(record + b"\x26" + record + b"\x01"))
+                  for record in (QUEST_JP, QUEST_EN))
+        self.assertEqual(_compare(jp, en, FixtureDecoder(), Counter()), {})
+
+    def test_asymmetric_or_malformed_quest_start_frames_abstain(self):
+        for jp, en in (
+            (QUEST_JP, QUEST_JP),
+            (QUEST_EN, QUEST_EN),
+            (QUEST_JP, system_talk(b"\x0cOrdinary first\x01second\x06")),
+            (QUEST_JP.replace(b"\x22\xff\xff", b"\x22\x00\xff"), QUEST_EN),
+            (QUEST_JP.replace(b"\x07", b"\x08"), QUEST_EN),
+            (QUEST_JP.replace(b"\x07", b"\x07\x07"), QUEST_EN),
+            (QUEST_JP.replace(b"\x07", b"\x07#3C"), QUEST_EN),
+            (QUEST_JP.replace(b"\x06", b"\x06\x06"), QUEST_EN),
+            (QUEST_JP + b"\x00", QUEST_EN),
+            (QUEST_JP, QUEST_EN.replace(b"#0C", b"#1C")),
+            (QUEST_JP, QUEST_EN.replace(b"Official", b"Off\x01icial")),
+            (QUEST_JP, QUEST_EN.replace(b"Official quest", b"\xff")),
+            (system_talk(b"\x0c \x07title\x06"), QUEST_EN),
+        ):
+            with self.subTest(jp=jp, en=en):
+                self.assertEqual(_page_rows(jp, en, Counter()), [])
+
+    def test_voiced_frames_require_exact_roles_and_ordered_unique_voice_keys(self):
+        jp_first = system_talk(b"\x07" + voice(0x0302, b"#T#8C#800WJP"))
+        en_first = system_talk(b"\x07" + voice(0x0302, b"#T#8C#800W#8CEN"))
+        self.assertEqual(_page_rows(jp_first, en_first, Counter())[0][-1], "single")
+        for jp, en in (
+            (VOICED_JP, VOICED_JP),
+            (VOICED_JP, en_first),
+            (VOICED_JP, VOICED_EN.replace(b"#800W#8C", b"#800W")),
+            (VOICED_JP, VOICED_EN.replace(b"#800W#8C", b"#800W#8C#8C")),
+            (VOICED_JP, VOICED_EN.replace(b"#8CSecond", b"#8C#TSecond")),
+            (VOICED_JP, VOICED_EN.replace(b"\x03\x11", b"\x03\x07\x11")),
+            (VOICED_JP, VOICED_EN.replace(b"\x03\x11", b"\x04\x11")),
+            (VOICED_JP, VOICED_EN.replace(b"\x02\x00", b"\x08\x00")),
+            (VOICED_JP, VOICED_EN.replace(b"\x07\x11", b"\x11", 1)),
+            (VOICED_JP, VOICED_EN.replace(b"\x22\xff\xff", b"\x22\x00\xff")),
+            (VOICED_JP, VOICED_EN.replace(voice(0x0102, b""), voice(0x0103, b""))),
+            (jp_first, en_first.replace(voice(0x0302, b""), voice(0, b""))),
+            (VOICED_JP, VOICED_EN.replace(voice(0x0102, b""), voice(0x1000102, b""))),
+            (VOICED_JP.replace(voice(0x0102, b""), voice(0x0302, b"")),
+             VOICED_EN.replace(voice(0x0102, b""), voice(0x0302, b""))),
+            (VOICED_JP.replace(b"JP second\x01row", b"JP\x01second\x01row"), VOICED_EN),
+            (VOICED_JP, VOICED_EN.replace(b"middle\x01last", b"middle\x01extra\x01last")),
+            (VOICED_JP, VOICED_EN.replace(b"middle", b"")),
+            (VOICED_JP, VOICED_EN.replace(b"middle", b"   ")),
+        ):
+            with self.subTest(jp=jp, en=en):
+                self.assertEqual(_page_rows(jp, en, Counter()), [])
+
+    def test_voiced_runtime_checks_frames_without_decoding_future_text(self):
+        first, second = _page_rows(VOICED_JP, VOICED_EN, Counter())
+        en = VOICED_EN.replace(b"Second", b"\xffecond")
+        page = selected_system_page(VOICED_JP, en, tuple(first[:2]), tuple(first[2:4]), first[-1])
+        self.assertEqual(page.text, "#T#8C#800W#8CFirst\nmiddle\nlast")
+        with self.assertRaises(UnicodeDecodeError):
+            selected_system_page(VOICED_JP, en, tuple(second[:2]), tuple(second[2:4]), second[-1])
+        for malformed in (
+            VOICED_EN.replace(b"Second", b"\x10econd"),
+            VOICED_EN.replace(voice(0x0102, b""), voice(0x0103, b"")),
+        ):
+            with self.subTest(malformed=malformed), self.assertRaises(Unsupported):
+                selected_system_page(VOICED_JP, malformed, tuple(first[:2]), tuple(first[2:4]), first[-1])
 
     def test_missing_decoder_is_explicit(self):
         with self.assertRaisesRegex(local.Unavailable, "decoder-unavailable"):

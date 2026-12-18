@@ -21,6 +21,7 @@ const systemPrepare = 0x3d96e1, systemClose = 0x489280, systemReset = 0x48a348;
 const calls = [
     [0x3019c5, parser], [0x29e9e3, 0x29d830], [0x305ddd, 0x29e890],
     [0x305a94, 0x305aa0], [0x304fc5, wrapper], [0x3021df, 0x304ef0], [0x301fc2, 0x304ef0],
+    [0x30274b, 0x304ef0],
 ];
 const base = 0x140000000;
 const at = rva => base + rva;
@@ -1997,7 +1998,7 @@ const readingForms = {
 
 // Model the VM, loader, typed window and explicit input arguments missing
 // from #36. The update caller's saved RBX is not a guarded drawing owner.
-function readingExample(form, { bytes = Buffer.from(readingForms[form]), first, ocr = true } = {}) {
+function readingExample(form, { bytes = Buffer.from(readingForms[form]), first, ocr = true, pc } = {}) {
     const h = harness(ocr, 100n);
     const { record, pass: prior } = systemExample();
     const continuation = form.startsWith("separator");
@@ -2009,15 +2010,22 @@ function readingExample(form, { bytes = Buffer.from(readingForms[form]), first, 
     const pass = { ...prior, entry_owner: owner, binding: owner, exit_owner: { ...owner },
         input_offset: offset, effective_source: address, input_pointer: owner.object + 0x7c8,
         traversal: 0, owner_argument: owner.object, wrappers: [], draws: [], dispatch: [] };
-    for (let i = 0; i < bytes.length;) {
-        pass.dispatch.push({ ...prior.dispatch[0], seq: i, cursor: address + i, owner: { ...owner } });
-        i += bytes[i] === 35 ? 3 : Buffer.byteLength(String.fromCodePoint(bytes.toString("utf8", i).codePointAt(0)));
+    function dispatches(bytes, cursor, slot) {
+        const dispatch = [];
+        for (let i = 0; i < bytes.length;) {
+            dispatch.push({ ...prior.dispatch[0], seq: i, cursor: cursor + i, owner: { ...slot } });
+            const text = bytes.toString("utf8", i);
+            i += bytes[i] === 0x11 ? 5 : /^#(?:[0-9]+[CW]|T)/.exec(text)?.[0].length ??
+                Buffer.byteLength(String.fromCodePoint(text.codePointAt(0)));
+        }
+        return dispatch;
     }
+    pass.dispatch = dispatches(bytes, address, owner);
     record.prepared.hex = Buffer.concat([head, bytes]).toString("hex");
-    const { evidence, script } = modelSystemScript(h, record, prior);
+    const { evidence, script } = modelSystemScript(h, record, prior, pc);
     evidence.start = offset + Number(continuation);
-    function setup() {
-        h.textbox(owner);
+    function setup(slot = owner) {
+        h.textbox(slot);
         h.int(frame - 0x20, owner.manager);
         h.int(frame + 0x488, at(0x30182a));
         h.int(frame + 0x558, 3, 4);
@@ -2027,6 +2035,12 @@ function readingExample(form, { bytes = Buffer.from(readingForms[form]), first, 
         h.int(frame + 0x528, owner.object);
     }
     function predecessor() {
+        if (head[0] === 7) {
+            h.begin(record, null, owner.source, () => setup(prior.binding));
+            h.invoke(record, { ...prior, input_pointer: pass.input_pointer, traversal: 0, owner_argument: owner.object,
+                dispatch: dispatches(head, owner.source, prior.binding), wrappers: [], draws: [] });
+            return;
+        }
         h.begin(record, null);
         h.invoke(record, { ...prior, wrappers: [], draws: [] });
         h.finish();
@@ -2055,9 +2069,11 @@ test("#42 four guarded system entries support late identity and OCR without any 
         begin();
         const capture = h.events.find(e => e.pageId === id && e.type === "dialogue");
         assert.equal(capture?.systemReading, form);
-        assert.equal(capture.nativePlan, undefined);
+        const optionalDraw = form === "trailing-color";
+        assert.deepEqual(capture.nativePlan, optionalDraw ? { family: "system-notice", form } : undefined);
         assert.equal(capture.scriptEvidence.status, "awaiting-textbox");
-        assert.ok(!h.callbacks.has(at(wrapper)) && !h.callbacks.has(at(draw)));
+        assert.equal(h.callbacks.has(at(wrapper)), optionalDraw);
+        assert.equal(h.callbacks.has(at(draw)), optionalDraw);
         const unbound = () => { assert.deepEqual(bound(), []); assert.deepEqual(updates(), []); };
         unbound();
         h.invoke(record, pass, unbound);
@@ -2070,6 +2086,165 @@ test("#42 four guarded system entries support late identity and OCR without any 
         h.systemWrite("close", pass.binding.object, 5);
         assert.equal(h.events.at(-1).reason, "native-close");
         assert.equal(h.intervals.size, 0);
+    }
+});
+
+const noticeForms = {
+    "quest-notice": "\x0c𠮷字\x07次\x06\x02",
+    "voiced-notice": "\x07\x11\x01\x02\0\0#T#8C#800W𠮷字\x01次\x02",
+    "separator-voiced-notice": "\x03\x11\x03\x04\0\0#8C#800W𠮷字\x01次\x02",
+    "trailing-color": readingForms["trailing-color"],
+    "paired-colors": "\x0b日#3C町#1C野\x01本#3C森#1C川\x01次\x02",
+};
+
+function noticeExample(form, options = {}) {
+    const bytes = Buffer.from(noticeForms[form]);
+    const f = readingExample(form, { first: Buffer.from(noticeForms["voiced-notice"]), bytes, ...options });
+    const { pass, prior, address } = f;
+    if (form !== "paired-colors") {
+        const quest = form === "quest-notice";
+        const after = form === "trailing-color" ? [bytes.length] : [bytes.indexOf(quest ? 7 : 1, 7) + 1, bytes.length];
+        // Model the two flushes in their own dispatch intervals.
+        for (const [i, end] of after.entries()) {
+            const seq = end - 1;
+            pass.wrappers.push({ ...prior.wrappers[i], seq: seq + 0.1 });
+            const d = structuredClone(prior.draws[2 * i + 1]);
+            d.seq = seq + 0.2;
+            d.route.saved_cursor = address + end;
+            d.route.flush_return_rva = end === bytes.length ? 0x301fc2 : quest ? 0x30274b : 0x3021df;
+            if (quest && i) {
+                d.metrics.y_bits = prior.draws[1].metrics.y_bits;
+                d.metrics.x_bits = 0x44304000; // 640 + 31 + 34
+            }
+            pass.draws.push(d);
+        }
+    }
+    return f;
+}
+
+test("#66 guarded notices publish only complete measured runs and use the executed duplicate PC", () => {
+    for (const [form, source] of Object.entries(noticeForms)) for (const pc of [0x40, 0x140]) {
+        const { h, record, pass, id, evidence, begin, bound, updates } = noticeExample(form, { pc, ocr: pc === 0x40 });
+        begin();
+        const capture = h.events.find(e => e.type === "dialogue" && e.pageId === id);
+        assert.equal(capture?.systemReading, form);
+        assert.equal(capture.text, preparedCapture({ prepared: { hex: Buffer.from(source).toString("hex") } }).text);
+        assert.equal(capture.scriptEvidence.status, "awaiting-textbox");
+        h.invoke(record, pass, () => {
+            assert.deepEqual(bound(), []);
+            assert.deepEqual(updates(), []);
+        });
+        h.finish();
+        assert.deepEqual(updates(), [[id, evidence]]);
+        assert.deepEqual(bound().map(e => e.systemReading), pc === 0x40 ? [form] : []);
+        const result = sampledPage(h, id);
+        if (form === "paired-colors") {
+            assert.equal(result, undefined);
+            assert.equal(h.result().dismissalBound, true);
+        } else {
+            assert.deepEqual(result?.presentation, capture.nativePlan);
+            assert.equal(result.measuredAdvances, true);
+            assert.equal(result.dismissalBound, true);
+            assert.deepEqual(result.runs.map(run => run.text), form === "trailing-color" ? ["𠮷字"] : ["𠮷字", "次"]);
+            if (form === "quest-notice") assert.equal(result.presentation.split, 2);
+        }
+        h.systemWrite("close", pass.binding.object, 5);
+        assert.equal(h.events.at(-1).reason, "native-close");
+        assert.equal(h.intervals.size, 0);
+    }
+});
+
+test("#66 a partial reveal can bind early but needs a fresh complete pass for positions", () => {
+    const { h, record, pass, begin, bound, updates } = noticeExample("voiced-notice");
+    begin();
+    h.invoke(record, { ...pass, wrappers: [], draws: [] });
+    assert.equal(bound().length, 1);
+    assert.equal(updates().length, 1);
+    h.invoke(record, { ...pass, dispatch: pass.dispatch.slice(0, 1) }); // terminal draws in a different pass
+    h.tick();
+    assert.equal(sampledPage(h), undefined);
+    h.tick();
+    h.invoke(record, { ...pass, draws: pass.draws.slice(0, 1) });
+    h.tick();
+    assert.equal(sampledPage(h), undefined);
+    h.tick();
+    h.invoke(record, pass);
+    h.finish();
+    assert.equal(sampledPage(h)?.runs.length, 2);
+    assert.equal(bound().length, 1);
+    assert.equal(updates().length, 1);
+});
+
+test("#66 draw failures do not substitute for or suppress guarded quest reading", () => {
+    for (const [key, change] of [
+        ["missing callsite", (p, h) => h.int(at(0x302746), 0, 1)],
+        ["wrong seam caller", p => p.draws[0].route.flush_return_rva = 0x3021df],
+        ["saved cursor", p => p.draws[1].route.saved_cursor--],
+        ["missing wrapper", p => p.wrappers.shift()],
+        ["extra pre-dispatch wrapper", p => p.wrappers.unshift({ ...p.wrappers[0], seq: -1 })],
+        ["early flush", p => p.wrappers[0].seq = 0.1],
+        ["wrong key", p => p.draws[1].glyphs[0].key++],
+        ["stale scratch", p => p.dispatch[4].scratch_prefix_hex = "31"],
+        ["scratch mismatch", p => p.draws[0].scratch.hex = Buffer.from("𠮷次").toString("hex")],
+        ["draw cap", (p, h) => p.dispatch[1].beforeDispatch = () => h.noise(128)],
+    ]) {
+        const { h, record, pass, begin, bound, updates } = noticeExample("quest-notice");
+        change(pass, h);
+        begin();
+        h.invoke(record, pass);
+        h.finish();
+        assert.equal(sampledPage(h), undefined, key);
+        assert.equal(bound().length, 1, key);
+        assert.equal(updates().length, 1, key);
+        assert.equal(h.result().dismissalBound, true, key);
+    }
+});
+
+test("#66 system entry rejects unsupported control variants and mixed preparations", () => {
+    const voice = noticeForms["voiced-notice"], quest = noticeForms["quest-notice"];
+    for (const bytes of [
+        voice.replace("#T", ""), voice.replace("#800W", "#80W"), voice.replace("#8C", "#1C"),
+        voice.replace("\x01\x02", "\0\0"), voice.replace("\0\0", "\0\x01"), voice.replace("次", "#1C次"),
+        voice + noticeForms["separator-voiced-notice"].replace("#8C", "#T#8C"),
+        quest.replace("\x07", "\x07\x07"), quest.replace("\x06", "\x06\x08"), quest.replace("次", "#3C次"),
+        noticeForms["paired-colors"].replace("\x02", "\x06\x08\x02"),
+        "日#1C#0G次#0C末\x06\x02", "\x0b#180I次#160I末\x02",
+    ]) {
+        const { h, begin } = readingExample("quest-notice", { bytes: Buffer.from(bytes) });
+        begin();
+        const capture = h.events.find(e => e.type === "dialogue");
+        assert.ok(capture?.text);
+        assert.equal(capture.systemReading, undefined);
+        assert.equal(capture.nativePlan, undefined);
+    }
+});
+
+test("#66 voiced handoff retires on advance and rejects stale or incomplete parser returns", () => {
+    for (const key of ["success", "traversal", "prefix", "command", "owner", "predecessor", "close", "reset"]) {
+        const { h, record, pass, owner, predecessor, frame, setup, display, bound, updates } =
+            noticeExample("separator-voiced-notice");
+        predecessor();
+        assert.equal(identityUpdates(h).length, 1);
+        h.int(frame + 0x4f8, 1, 1);
+        display();
+        assert.equal(h.events.filter(e => e.type === "dialogue").length, 1);
+        setup();
+        for (const check of h.intervals.values()) check();
+        assert.equal(h.events.at(-1).reason, "page-replaced");
+        display();
+        h.tick();
+        if (key === "traversal") pass.traversal = 1;
+        if (key === "prefix") pass.dispatch.splice(3, 1);
+        if (key === "command") pass.dispatch[3].command_flag = 1;
+        if (key === "owner") pass.exit_object = 0;
+        if (key === "predecessor") h.int(owner.source + 3, 0, 1);
+        h.invoke(record, pass, () => {
+            if (key === "close" || key === "reset") h.systemWrite(key, owner.object, key === "close" ? 5 : 0);
+        });
+        h.finish();
+        assert.equal(bound().length, Number(key === "success"), key);
+        assert.equal(updates().length, Number(key === "success"), key);
+        assert.equal(Boolean(sampledPage(h, 2)), key === "success", key);
     }
 });
 

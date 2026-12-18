@@ -32,6 +32,57 @@ def reports(stream):
 
 
 class ActivePageTests(unittest.TestCase):
+    def test_quest_notice_validates_the_prepared_seam_and_retains_both_capture_indices(self):
+        plan = {"family": "system-notice", "form": "quest-notice", "split": 2}
+        notice = {**dialogue(1), "text": "𠮷字次", "nativePlan": plan, "systemReading": "quest-notice"}
+        left = {"text": "𠮷字", "x": 100, "y": 500, "height": 40, "advances": [30.5, 33.375]}
+        right = {"text": "次", "x": 163, "y": 500, "height": 40, "advances": [34]}
+        result = {**sample(1), "runs": [left, right], "presentation": plan, "measuredAdvances": True,
+                  "dismissalBound": True}
+        updates = []
+        active = ActivePageDiagnostics(emit=updates.append)
+        active.handle(notice)
+        for bad in (
+            {"presentation": None}, {"measuredAdvances": False}, {"dismissalBound": False}, {"invisibleSpans": []},
+            {"presentation": {**plan, "split": 1}}, {"segmentedRuby": True}, {"runs": [left]},
+            {"runs": [right, left]}, {"runs": [left, {**right, "y": 501}]},
+            {"runs": [left, {**right, "x": 163.875}]}, {"runs": [left, {**right, "x": 162}]},
+            {"runs": [left, {**right, "advances": [1900]}]}, {"runs": [left, {**right, "text": "木"}]},
+        ):
+            with self.subTest(bad=bad):
+                active.handle({**result, **bad})
+                self.assertEqual((updates[-1]["state"], updates[-1]["cells"]), ("unavailable", []))
+        active.handle(result)
+        self.assertEqual(updates[-1]["lookup_text"], notice["text"])
+        self.assertEqual(updates[-1]["notice_boundary"], {"char_index": 1, "raw_right": 163.875, "right": 163})
+        self.assertEqual([(cell["char_index"], cell["left"], cell["right"]) for cell in updates[-1]["cells"]],
+                         [(0, 100, 130.5), (1, 130.5, 163), (2, 163, 197)])
+        active.handle({**notice, "pageId": 2})
+        active.handle(result)
+        self.assertEqual((updates[-1]["state"], updates[-1]["page_id"]), ("pending", 2))
+
+    def test_native_system_projection_requires_matching_admission_and_preserves_scalar_indices(self):
+        updates = []
+        active = ActivePageDiagnostics(emit=updates.append)
+        for page, (form, prefix) in enumerate((
+            ("voiced-notice", "#T#8C#800W"), ("separator-voiced-notice", "#8C#800W"), ("trailing-color", ""),
+        ), start=1):
+            plan = {"family": "system-notice", "form": form}
+            body = TEXT if prefix else "𠮷字"
+            result = {**sample(page), "presentation": plan, "measuredAdvances": True, "dismissalBound": True}
+            if not prefix:
+                result["runs"].pop()
+            active.handle({**dialogue(page), "text": prefix + body, "systemReading": form, "nativePlan": plan})
+            active.handle({**result, "presentation": {"family": "system-color", "entry": "exact-start"}})
+            self.assertEqual(updates[-1]["state"], "unavailable")
+            active.handle(result)
+            self.assertEqual((updates[-1]["text"], updates[-1]["lookup_text"]), (prefix + body, body))
+            self.assertEqual([cell["char_index"] for cell in updates[-1]["cells"]],
+                             [len(prefix) + i for i, char in enumerate(body) if char != "\n"])
+            active.handle({"type": "page-invalidated", "pageId": page, "reason": "native-close"})
+            active.handle(result)
+            self.assertEqual(updates[-1]["state"], "invalidated")
+
     def test_popup_plan_cannot_be_bypassed_by_missing_or_invalid_result_metadata(self):
         form = {"family": "prefix-composition", "entry": "exact-start", "prefix": "#4S"}
         valid = {**sample(1), "presentation": form, "voiceEntry": "exact-start",

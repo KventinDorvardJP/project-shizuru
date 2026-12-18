@@ -127,6 +127,10 @@ class LifecycleTests(unittest.TestCase):
             ("separator-1C", "#1C北海道の街", "北海道の街"),
             ("trailing-color", "北海道の街", "北海道の街"),
             ("inline-color", "𠮷野の#1C町へ\n#3C一緒に#1C歩こう", "𠮷野の町へ\n一緒に歩こう"),
+            ("quest-notice", "明日の星を見よう", "明日の星を見よう"),
+            ("voiced-notice", "#T#8C#800W大きな\n明日の星", "大きな\n明日の星"),
+            ("separator-voiced-notice", "#8C#800W北海道の街", "北海道の街"),
+            ("paired-colors", "大#3C阪#1C府\n東#3C京#1C都\n北海の街", "大阪府\n東京都\n北海の街"),
         ], start=2):
             request = {**self.view, "shift": False, "subtitle_session": self.active.session_id, "subtitle_page": page}
             self.viewport.add(request)
@@ -168,6 +172,8 @@ class LifecycleTests(unittest.TestCase):
         for page, (form, capture) in enumerate([
             ("separator-1C", "#3C北海道"), ("inline-color", "北海道#1Cの街\n#3C歩こう"),
             ("trailing-color", "#1C北海道"), ("unknown", "北海道"),
+            ("quest-notice", "北#1C海道"), ("voiced-notice", "#8C#800W北海道"),
+            ("separator-voiced-notice", "#T#8C#800W北海道"), ("paired-colors", "北#3C海#1C道\n街"),
         ], start=2):
             self.active.handle(dict(type="dialogue", game="sen3", pageId=page, text=capture,
                                     systemReading=form, capturedNs=str(self.now - 600 * MS)))
