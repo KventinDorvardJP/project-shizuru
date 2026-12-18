@@ -21,7 +21,7 @@ const systemPrepare = 0x3d96e1, systemClose = 0x489280, systemReset = 0x48a348;
 const calls = [
     [0x3019c5, parser], [0x29e9e3, 0x29d830], [0x305ddd, 0x29e890],
     [0x305a94, 0x305aa0], [0x304fc5, wrapper], [0x3021df, 0x304ef0], [0x301fc2, 0x304ef0],
-    [0x30274b, 0x304ef0],
+    [0x30274b, 0x304ef0], [0x302606, 0x304ef0],
 ];
 const base = 0x140000000;
 const at = rva => base + rva;
@@ -1998,8 +1998,8 @@ const readingForms = {
 
 // Model the VM, loader, typed window and explicit input arguments missing
 // from #36. The update caller's saved RBX is not a guarded drawing owner.
-function readingExample(form, { bytes = Buffer.from(readingForms[form]), first, ocr = true, pc } = {}) {
-    const h = harness(ocr, 100n);
+function readingExample(form, { bytes = Buffer.from(readingForms[form]), first, ocr = true, pc, captureOnly } = {}) {
+    const h = harness(ocr, 100n, captureOnly);
     const { record, pass: prior } = systemExample();
     const continuation = form.startsWith("separator");
     const head = continuation ? first ?? Buffer.from(record.prepared.hex, "hex") : Buffer.alloc(0);
@@ -2015,7 +2015,7 @@ function readingExample(form, { bytes = Buffer.from(readingForms[form]), first, 
         for (let i = 0; i < bytes.length;) {
             dispatch.push({ ...prior.dispatch[0], seq: i, cursor: cursor + i, owner: { ...slot } });
             const text = bytes.toString("utf8", i);
-            i += bytes[i] === 0x11 ? 5 : /^#(?:[0-9]+[CW]|T)/.exec(text)?.[0].length ??
+            i += bytes[i] === 0x11 ? 5 : bytes[i] === 0x10 ? 3 : /^#(?:[0-9]+[CW]|T)/.exec(text)?.[0].length ??
                 Buffer.byteLength(String.fromCodePoint(text.codePointAt(0)));
         }
         return dispatch;
@@ -2062,6 +2062,250 @@ function readingExample(form, { bytes = Buffer.from(readingForms[form]), first, 
     return { h, record, pass, prior, id, frame, owner, evidence, script, address,
         setup, predecessor, display, begin, bound, updates };
 }
+
+function itemSource(ids) {
+    return Buffer.concat([...ids.flatMap((id, i) => [
+        Buffer.from([...(i ? [1] : []), 0x0c, 0x10, id & 255, id >> 8, 7]), Buffer.from("次"),
+    ]), Buffer.from([6, 2])]);
+}
+
+// Model the primary item slots and tagged name pointers. The source contains
+// only the u16 operands and literals. Equal names must remain distinct runs.
+function itemExample(ids = [0], options = {}) {
+    const f = readingExample("item-notice", { bytes: itemSource(ids), ...options });
+    const { h, pass, prior, address, frame, owner } = f;
+    const app = pass.command_owner, table = 0x800000, first = 0x810000, names = 0x820000;
+    const selection = owner.manager + 0x5a6c0;
+    const entries = [0, 0x01d3, 0x021f, 0x1001, 4999];
+    h.int(at(0xc3d290), app);
+    h.int(app + 0x1ce8, owner.manager);
+    h.int(app + 0x2452, 0, 1);
+    h.int(app + 0x20d920, table);
+    h.int(table, at(0x7fdbf8));
+    h.int(table + 0x38, entries.length, 4);
+    h.int(table + 0x40, first);
+    h.int(selection, 0, 2);
+    h.int(frame - 0x30, app);
+    for (const [i, id] of entries.entries()) {
+        const entry = first + 0xd0 * i, name = names + 0x200 * i;
+        h.int(table + 0x58 + id * 8, entry);
+        h.int(entry + 0x18, id, 2);
+        h.int(entry + 0x28, name + (i % 2));
+        h.write(name, Buffer.from(id === 4999 ? "花\0" : "𠮷字\0"));
+    }
+    for (let row = 0; row < ids.length; row++) {
+        const start = 9 * row;
+        const last = row === ids.length - 1;
+        for (const suffix of [false, true]) {
+            const seq = start + (suffix ? last ? 9 : 8 : 1);
+            pass.wrappers.push({ ...prior.wrappers[0], seq: seq + 0.1 });
+            const d = structuredClone(prior.draws[suffix ? 3 : 1]);
+            d.seq = seq + 0.2;
+            d.route.saved_cursor = address + start + (suffix ? last ? 10 : 9 : 4);
+            d.route.flush_return_rva = suffix ? last ? 0x301fc2 : 0x3021df : 0x302606;
+            d.metrics.x_bits = suffix ? 0x44304000 : 0x44200000; // 640 + 31 + 34
+            d.metrics.y_bits = 0x44600000 + row * 0xc0000;
+            pass.draws.push(d);
+        }
+    }
+    const dialogues = () => h.events.filter(e => e.type === "dialogue");
+    return { ...f, app, table, first, names, selection, dialogues };
+}
+
+test("#67 whole u16 items, repeated names and authored suffixes preserve the exact script span", () => {
+    for (const ids of [[0x01d3], [0x021f, 0], [0, 0x1001, 0x270e]]) {
+        const { h, record, pass, begin, dialogues, bound, updates, evidence, owner } = itemExample(ids);
+        begin();
+        const [capture] = dialogues();
+        assert.equal(capture?.text, ids.map(() => "𠮷字次").join("\n"));
+        assert.deepEqual(capture.nativePlan, { family: "system-notice", form: "item-notice", splits: ids.map(() => 2) });
+        assert.equal(capture.scriptEvidence.status, "awaiting-textbox");
+        h.invoke(record, pass, () => {
+            assert.deepEqual(bound(), []);
+            assert.deepEqual(updates(), []);
+        });
+        h.finish();
+        assert.equal(dialogues().length, 1);
+        assert.deepEqual(bound().map(e => e.systemReading), ["item-notice"]);
+        assert.deepEqual(updates(), [[1, evidence]]);
+        assert.equal(evidence.end, itemSource(ids).length);
+        const sampled = sampledPage(h);
+        assert.deepEqual(sampled?.presentation, capture.nativePlan);
+        assert.deepEqual(sampled.runs.map(r => r.text), ids.flatMap(() => ["𠮷字", "次"]));
+        assert.equal(sampled.measuredAdvances, true);
+        h.systemWrite("close", owner.object, 5);
+        assert.equal(h.events.at(-1).reason, "native-close");
+        assert.equal(h.intervals.size, 0);
+    }
+});
+
+test("#67 measured name and literal cells select the captured scalar on either side of every join",
+    { skip: !hostPython }, () => {
+    const { h, record, pass, begin, owner } = itemExample([0x01d3, 0x021f, 0]);
+    begin();
+    h.invoke(record, pass);
+    h.finish();
+    h.systemWrite("close", owner.object, 5);
+    const [pending, sampled, retired] = hostPositions(h.events);
+    assert.equal(sampled.lookup_text, "𠮷字次\n𠮷字次\n𠮷字次");
+    assert.deepEqual(sampled.cells.map(cell => cell.char_index), [0, 1, 2, 4, 5, 6, 8, 9, 10]);
+    const state = new OverlayState({ fullClient: true, lookup: true });
+    const lookup = new LookupState();
+    state.backend({ type: "session-start", session_id: pending.session_id, pid: 123 });
+    state.viewport({ pid: 123, revision: state.revision, epoch: 1, epoch_ns: "99",
+        State: "fullscreen-window", Width: 1920, Height: 1080, X: 0, Y: 0 });
+    state.backend(pending);
+    state.backend(sampled);
+    lookup.setPage(state.lookupPage());
+    for (const row of [0, 1, 2]) {
+        for (const [x, column] of [[640, 0], [704, 1], [705, 2]]) {
+            lookup.input({ lookupInput: lookup.gate, shift: true, keys: [],
+                pointer: [x, 897 + row * 48], pointerActive: true });
+            assert.equal(lookup.selection()?.box.index, 4 * row + column);
+        }
+        if (row < 2) {
+            lookup.input({ lookupInput: lookup.gate, shift: true, keys: ["right"] });
+            assert.equal(lookup.selection()?.box.index, 4 * row + 4);
+        }
+    }
+    state.backend(retired);
+    lookup.setPage(state.lookupPage());
+    assert.equal(lookup.selection(), null);
+});
+
+test("#67 console and positioned display resolve the selection on entry, independently of resource identity", () => {
+    for (const captureOnly of [true, false]) {
+        const { h, record, owner, frame, selection, dialogues, begin, setup, display } =
+            itemExample([0x270e], { captureOnly });
+        record.preparation.execution.r15++; // No qualified resource.
+        begin(() => h.int(frame + 0x4f8, 1, 1));
+        assert.deepEqual(dialogues(), []); // Traversal is provisional.
+        setup();
+        h.int(selection, 4999, 2);
+        display();
+        display();
+        assert.equal(dialogues()[0].scriptEvidence.status, "execution-conflict");
+        for (let i = 0; i < 2; i++) begin(() => h.int(selection, 0, 2));
+        assert.deepEqual(dialogues().map(e => [e.pageId, e.text]), [[1, "花次"], [2, "𠮷字次"], [3, "𠮷字次"]]);
+        if (!captureOnly) {
+            h.systemWrite("reset", owner.object, 0);
+            assert.equal(h.events.at(-1).reason, "native-reset");
+        }
+        assert.equal(h.intervals.size, 0);
+    }
+});
+
+test("#67 malformed or unsupported sources cannot emit a partial notice or bogus page", () => {
+    const row = itemSource([0]).subarray(0, -2);
+    for (const bytes of [
+        [12, 16], [12, 16, 0], [12, 16, 2, 0, 7, 6, 2], [12, 16, 0, 0, 7, 0xff, 6, 2],
+        [...row, 2], [...row, 6], [...row, 6, 2, 3, 65, 2], [...row, 1, 65, 6, 2],
+        [...row, 7, 65, 6, 2], [...row, 16, 1, 0, 6, 2], [...row, 35, 6, 2],
+        [65, 16, 0, 0, 7, 66, 2], [65, 2, ...row, 6, 2], itemSource([0, 0, 0, 0]),
+    ]) {
+        const { h, begin, dialogues } = itemExample([0], { bytes: Buffer.from(bytes) });
+        begin();
+        assert.deepEqual(dialogues(), []);
+        assert.equal(h.events.at(-1).type, "decode-error");
+    }
+    const f = itemExample();
+    f.record.preparation.execution.rsi--;
+    f.begin();
+    assert.deepEqual(f.dialogues(), []);
+    const popup = itemExample();
+    popup.record.system = false;
+    popup.record.preparation.site_rva = popupPrepare;
+    popup.begin();
+    assert.deepEqual(popup.dialogues(), []);
+});
+
+test("#67 unverified names, IDs and display states withhold the whole notice", () => {
+    for (const [label, change] of [
+        ["wrong manager", ({ record }) => record.display.manager = 0],
+        ["wrong command owner", ({ h, frame }) => h.int(frame - 0x30, 0)],
+        ["disabled command", ({ h, app }) => h.int(app + 0x2452, 1, 1)],
+        ["source changed", ({ h, address }) => h.int(address + 2, 1, 1)],
+        ["table type", ({ h, table }) => h.int(table, 0)],
+        ["unreadable slot", ({ h, selection }) => h.int(selection, 9, 2)],
+        ["out of range", ({ h, selection }) => h.int(selection, 5000, 2)],
+        ["reset sentinel", ({ h, selection }) => h.int(selection, 0x270f, 2)],
+        ["empty slot", ({ h, table }) => h.int(table + 0x58, 0)],
+        ["not in array", ({ h, table, first }) => h.int(table + 0x40, first + 1)],
+        ["wrong key", ({ h, first }) => h.int(first + 0x18, 1, 2)],
+        ["null name", ({ h, first }) => h.int(first + 0x28, 1)],
+        ["empty name", ({ h, names }) => h.int(names, 0, 1)],
+        ["invalid name", ({ h, names }) => h.write(names, [0xd3, 0])],
+        ["name control", ({ h, names }) => h.write(names, [65, 1, 66, 0])],
+        ["truncated name", ({ h, names }) => h.write(names, Buffer.alloc(255, 65))],
+    ]) {
+        const f = itemExample([0x01d3, 0x270e]);
+        f.begin(() => change(f));
+        f.display();
+        assert.deepEqual(f.dialogues(), [], label);
+        assert.equal(f.h.intervals.size, 0, label);
+        assert.equal(f.h.events.at(-1).type, "decode-error", label);
+    }
+});
+
+test("#67 item evidence cannot be joined across passes or substituted with an ordinary color flush", () => {
+    for (const [label, change, reading] of [
+        ["operand cursor", p => p.dispatch[2].cursor--, false],
+        ["no terminal", p => p.dispatch.pop(), false],
+        ["no 07", p => p.dispatch.splice(2, 1), false],
+        ["missing owner", p => p.exit_object = 0, false],
+        ["not generated", p => p.draws[0].route.flush_return_rva = 0x30274b, true],
+        ["wrong suffix", p => p.draws[1].route.flush_return_rva = 0x302606, true],
+        ["saved cursor", p => p.draws[0].route.saved_cursor--, true],
+        ["wrong glyph", p => p.draws[2].glyphs[0].key++, true],
+        ["stale scratch", p => p.dispatch[6].scratch_prefix_hex = "31", true],
+        ["conflicting name", p => p.draws[0].scratch.hex = Buffer.from("𠮷名").toString("hex"), false],
+    ]) {
+        const { h, record, pass, begin, bound, updates } = itemExample([0, 0]);
+        change(pass);
+        begin();
+        h.invoke(record, pass);
+        h.finish();
+        assert.equal(sampledPage(h), undefined, label);
+        assert.equal(bound().length, Number(reading), label);
+        assert.equal(updates().length, Number(reading), label);
+    }
+    const { h, record, pass, begin, bound } = itemExample();
+    begin();
+    h.invoke(record, { ...pass, draws: pass.draws.slice(0, 1) });
+    h.invoke(record, { ...pass, draws: pass.draws.slice(1) });
+    h.tick();
+    assert.equal(bound().length, 1);
+    assert.equal(sampledPage(h), undefined);
+    h.tick();
+    h.invoke(record, pass);
+    h.finish();
+    assert.equal(sampledPage(h)?.runs.length, 2);
+});
+
+test("#67 a changed name or selected slot retires pending and published evidence", () => {
+    for (const when of ["dispatch", "publication", "redraw", "poll"]) {
+        const { h, record, pass, begin, bound, updates, names, selection, display } = itemExample([0x270e]);
+        begin();
+        if (when === "dispatch") pass.dispatch[2].beforeDispatch = () => h.int(selection, 0x01d3, 2); // Same name.
+        h.invoke(record, pass);
+        if (when === "publication") h.write(names, Buffer.from("𠮷名\0"));
+        h.finish();
+        const published = when === "redraw" || when === "poll";
+        assert.equal(Boolean(sampledPage(h)), published, when);
+        assert.equal(bound().length, Number(when !== "dispatch"), when);
+        assert.equal(updates().length, Number(when !== "dispatch"), when);
+        if (published) {
+            h.int(selection, 4999, 2);
+            if (when === "redraw") display();
+            else for (const check of h.intervals.values()) check();
+        }
+        h.int(selection, 0, 2);
+        display();
+        assert.equal(h.events.at(-1).reason, "textbox-binding-lost", when);
+        assert.equal(h.intervals.size, 0);
+        assert.equal(h.timers.size, 0);
+    }
+});
 
 test("#42 four guarded system entries support late identity and OCR without any geometry", () => {
     for (const form of Object.keys(readingForms)) for (const ocr of [false, true]) {

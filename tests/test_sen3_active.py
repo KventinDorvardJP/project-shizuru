@@ -32,6 +32,42 @@ def reports(stream):
 
 
 class ActivePageTests(unittest.TestCase):
+    def test_item_notice_pairs_generated_names_and_literals_by_position(self):
+        plan = {"family": "system-notice", "form": "item-notice", "splits": [2, 2, 1]}
+        capture = "𠮷字次\n𠮷字次\n日×３"
+        notice = {**dialogue(1), "text": capture, "nativePlan": plan, "systemReading": "item-notice"}
+        left = {"text": "𠮷字", "x": 100, "y": 500, "height": 42, "advances": [32.375, 32.375]}
+        right = {"text": "次", "x": 164, "y": 500, "height": 42, "advances": [32.375]}
+        runs = [left, right, {**left, "y": 546}, {**right, "y": 546},
+                {**left, "y": 592, "text": "日", "advances": [32.375]},
+                {**right, "x": 132, "y": 592, "text": "×３", "advances": [16.5, 32.375]}]
+        result = {**sample(1), "runs": runs, "presentation": plan, "measuredAdvances": True, "dismissalBound": True}
+        updates = []
+        active = ActivePageDiagnostics(emit=updates.append)
+        active.handle(notice)
+        for bad in (
+            {"presentation": {**plan, "splits": [2, 2, 2]}}, {"presentation": None}, {"dismissalBound": False},
+            {"runs": runs[:-1]}, {"runs": [right, left, *runs[2:]]},
+            {"runs": [left, {**right, "x": 164.75}, *runs[2:]]},
+            {"runs": [left, right, left, right, *runs[4:]]},
+            {"runs": [*runs[:2], {**left, "x": 110, "y": 546}, {**right, "x": 174, "y": 546}, *runs[4:]]},
+            {"runs": [*runs[:-1], {**runs[-1], "advances": [16.5, 1900]}]},
+        ):
+            with self.subTest(bad=bad):
+                active.handle({**result, **bad})
+                self.assertEqual((updates[-1]["state"], updates[-1]["cells"]), ("unavailable", []))
+        active.handle(result)
+        mapped = updates[-1]
+        self.assertEqual(mapped["lookup_text"], capture)
+        self.assertEqual([c["char_index"] for c in mapped["cells"]], [0, 1, 2, 4, 5, 6, 8, 9, 10])
+        self.assertEqual([(j["char_index"], j["raw_right"], j["right"]) for j in mapped["notice_boundaries"]],
+                         [(1, 164.75, 164), (5, 164.75, 164), (8, 132.375, 132)])
+        for split in (None, [2], [2, 2, True], [2, 2, 0], [2, 2, 3]):
+            invalid = {**plan, "splits": split}
+            active.handle({**notice, "pageId": active.page_id + 1, "nativePlan": invalid})
+            active.handle({**result, "pageId": active.page_id, "presentation": invalid})
+            self.assertEqual((updates[-1]["state"], updates[-1]["cells"]), ("unavailable", []))
+
     def test_quest_notice_validates_the_prepared_seam_and_retains_both_capture_indices(self):
         plan = {"family": "system-notice", "form": "quest-notice", "split": 2}
         notice = {**dialogue(1), "text": "𠮷字次", "nativePlan": plan, "systemReading": "quest-notice"}

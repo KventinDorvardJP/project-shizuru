@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from shizuru.engines.phyre.sen3 import sen3_localization as local
 from shizuru.engines.phyre.sen3.sen3_correspondence import Comparison
+from shizuru.engines.phyre.sen3.sen3_localization_items import item_names
 from shizuru.engines.phyre.sen3.sen3_localization_pages import Unsupported, read_pages, selected_page, selected_system_page
 from shizuru.engines.phyre.sen3.sen3_localization_prepare import SenScriptsDecoder, _compare, _page_rows, _write_index
 from shizuru.engines.phyre.sen3.sen3_script import Script
@@ -34,6 +35,25 @@ def talk(*pages):
 
 def system_talk(*pages):
     return b"\x22\xff\xff" + b"\x03".join(p + b"\x02" for p in pages) + b"\0"
+
+
+def item(key, literal):
+    return b"\x0c\x10" + struct.pack("<H", key) + b"\x07" + literal
+
+
+def table(records):
+    counts = Counter(tag for tag, _, _ in records)
+    result = struct.pack("<HI", len(records), 2)
+    for tag in (b"item", b"item_q"):
+        result += tag + b"\0" + struct.pack("<I", counts[tag])
+    for tag, key, name in records:
+        payload = struct.pack("<H", key) + b"\0\0flags\0" + bytes(127) + name + b"\0description\0"
+        result += tag + b"\0" + struct.pack("<H", len(payload)) + payload
+    return result
+
+
+ITEM_JP = system_talk(item(0x100c, b" source") + b"\x01" + item(9, b" source 2") + b"\x06")
+ITEM_EN = system_talk(b"Received\x01" + item(0x100c, b" first, ") + b"\x01 " + item(9, b" second!") + b"\x06")
 
 
 QUEST_JP = system_talk(b"\x0c" + "クエスト".encode() + b"\x07" + "開始".encode() + b"\x06")
@@ -204,11 +224,57 @@ class ReaderTests(unittest.TestCase):
             selected_page(data, PC, len(record), 7, len(record) - 4)
 
     def test_existing_reader_revision_stays_usable(self):
-        for revision in ("cs3-narrow-page-1", "cs3-narrow-page-2"):
+        for revision in ("cs3-narrow-page-1", "cs3-narrow-page-2", "cs3-narrow-page-3"):
             with self.subTest(revision=revision):
                 self.payload["reader"] = revision
                 self.write_payload()
                 self.assertEqual(self.lookup().text, "Official rewrite")
+
+    def test_item_notices_use_selected_official_names_and_independent_spans(self):
+        names = table([(b"item", 0x100c, b"First name"), (b"item", 9, b"Second name"), (b"item_q", 10, b"Unsupported")])
+        table_path = self.game / "data" / "text" / "dat_en" / "t_item_en.tbl"
+        table_path.parent.mkdir(parents=True)
+        table_path.write_bytes(names)
+        jp_data, en_data = (script(record + b"\x01") for record in (ITEM_JP, ITEM_EN))
+        self.jp.write_bytes(jp_data)
+        self.en.write_bytes(en_data)
+        rows = _compare(Script(jp_data), Script(en_data), FixtureDecoder(), Counter(), known_items={0x100c, 9})
+        j_end, e_end = len(ITEM_JP) - 4, len(ITEM_EN) - 4
+        self.assertEqual(rows[str(PC)][4], [[0, j_end, 0, e_end, "single"]])
+        self.resources[RESOURCE] = [len(jp_data), sha(jp_data), len(en_data), sha(en_data), rows]
+        self.write_payload()
+        with patch.object(local, "MANIFESTS", local.manifest_digests(self.resources)), patch.object(local, "ITEM_TABLE_SHA256", sha(names)):
+            reader = local.OfficialEnglishReader(self.game, self.index)
+            identity = self.identity | {"resource_size": len(jp_data), "resource_sha256": sha(jp_data), "page_end": j_end}
+            actual = reader.lookup(identity)
+            self.assertIsInstance(actual, local.OfficialPage)
+            self.assertEqual((actual.text, actual.method, actual.page_method),
+                             ("Received\nFirst name first, \n Second name second!", "conservative", "single"))
+            self.assertEqual((actual.source.pc, actual.source.page_start, actual.source.page_end,
+                              actual.source.resource_sha256, actual.source.page_boundary),
+                             (PC, 0, e_end, sha(en_data), 2))
+            self.assertEqual(reader.lookup(identity | {"page_end": j_end - 1}).reason, "page-unmapped")
+            # A cached script pair cannot make the changed item table authoritative.
+            table_path.write_bytes(names.replace(b"First name", b"Other name"))
+            self.assertEqual(reader.lookup(identity).reason, "item-table-fingerprint")
+            table_path.unlink()
+            self.assertEqual(reader.lookup(identity).reason, "item-table-unavailable")
+            table_path.write_bytes(names)
+            self.assertEqual(reader.lookup(identity), actual)
+            rows[str(PC)][4][0][3] -= 1
+            self.write_payload()
+            self.assertEqual(self.lookup(resource_size=len(jp_data), resource_sha256=sha(jp_data), page_end=j_end).reason,
+                             "invalid-installed-page-span")
+
+    def test_ambiguous_or_missing_item_names_are_withheld(self):
+        names = table([(b"item", 0x100c, b"First"), (b"item", 9, b"One"), (b"item", 9, b"Two"),
+                       (b"item_q", 8, b"Unsupported"), (b"item", 9998, b"Dynamic")])
+        self.assertEqual(item_names(names), {0x100c: "First"})
+        self.assertEqual(_page_rows(ITEM_JP, ITEM_EN, Counter(), known_items=item_names(names)), [])
+        for malformed in (names[:-1], names + b"\0", names.replace(b"First", b"#1Cxx"),
+                          names.replace(b"First", b"\xffirst"), names[:6] + b"item_q\0" + names[11:]):
+            with self.subTest(malformed=malformed), self.assertRaises(ValueError):
+                item_names(malformed)
 
     def test_preparation_and_lookup_for_terminal_system_frames(self):
         for jp, en, expected in (
@@ -308,6 +374,47 @@ class CorrespondenceTests(unittest.TestCase):
         jp, en = (Script(script(record + b"\x26" + record + b"\x01"))
                   for record in (QUEST_JP, QUEST_EN))
         self.assertEqual(_compare(jp, en, FixtureDecoder(), Counter()), {})
+
+    def test_item_notice_requires_complete_frames_and_exact_ordered_direct_ids(self):
+        known_items = {2, 9, 0x100c, 9998}
+        first = system_talk(item(2, b" source\x06"))
+        first_en = system_talk(b"Received " + item(2, b" official\x06"))
+        self.assertEqual(_page_rows(first, first_en, Counter(), known_items),
+                         [[0, len(first) - 4, 0, len(first_en) - 4, "single"]])
+        self.assertEqual(_page_rows(ITEM_JP, ITEM_EN, Counter(), known_items)[0][-1], "single")
+        for jp, en in (
+            (first, system_talk(item(9, b" official\x06"))),
+            (first.replace(b"\x22\xff\xff", b"\x22\xff\x00"), first_en),
+            (first.replace(b"\x0c\x10", b"\x10"), first_en),
+            (first.replace(b"\x07", b"\x08"), first_en),
+            (first.replace(b" source", b" "), first_en),
+            (first.replace(b" source", b"\xff"), first_en),
+            (first.replace(b" source", b"#1Ctext"), first_en),
+            (first.replace(b" source", b" source\x01"), first_en),
+            (first.replace(b"\x06\x02", b"\x02"), first_en),
+            (first[:-1], first_en),
+            (first + b"\x00", first_en),
+            (first_en, first),  # The source requires the stricter JP row layout.
+            (first, first_en.replace(b"Received ", b"#3CReceived ")),
+            (first, first_en.replace(b" official", b"")),
+            (first, first_en.replace(b" official", b"\x01new row")),
+            (first, first_en.replace(b" official", b"\x02\x03another page")),
+            (first, system_talk(b"\x0bOrdinary\x06")),
+            (ITEM_JP, system_talk(item(9, b" first\x01") + item(0x100c, b" second\x06"))),
+            (ITEM_JP, ITEM_EN.replace(item(9, b" second!"), item(0x100c, b" second!"))),
+            (system_talk(item(9998, b" source\x06")), system_talk(item(9998, b" official\x06"))),
+        ):
+            with self.subTest(jp=jp, en=en):
+                self.assertEqual(_page_rows(jp, en, Counter(), known_items), [])
+
+    def test_item_page_cannot_project_without_verified_names(self):
+        row, = _page_rows(ITEM_JP, ITEM_EN, Counter(), known_items={0x100c, 9})
+        jp_span, en_span, method = tuple(row[:2]), tuple(row[2:4]), row[-1]
+        with self.assertRaises(Unsupported):
+            selected_system_page(ITEM_JP, ITEM_EN, jp_span, en_span, method)
+        with self.assertRaisesRegex(ValueError, "item-name-unavailable"):
+            selected_system_page(ITEM_JP, ITEM_EN, jp_span, en_span, method, load_item_names=lambda: {9: "Second"})
+        self.assertEqual(read_pages(ITEM_JP)[0].text, "")
 
     def test_asymmetric_or_malformed_quest_start_frames_abstain(self):
         for jp, en in (
