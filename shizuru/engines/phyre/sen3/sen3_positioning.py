@@ -176,18 +176,37 @@ def integer_join(left, right, advances):
     return left + right, correction
 
 
-def map_quest_notice(page, runs, split):
-    """Join the two measured scratch buffers at the prepared binary color change."""
+def map_notice_row(page, runs, split):
+    """Join the two measured scratch buffers at the verified scalar boundary."""
     if type(split) is not int or not 0 < split < len(page) or len(runs) != 2 or "\n" in page:
-        raise ValueError("invalid quest notice split")
+        raise ValueError("invalid notice split")
     before, after = runs
     if (not page[:split].strip() or not page[split:].strip() or before["y"] != after["y"]
             or before["height"] != after["height"]):
-        raise ValueError("quest notice must occupy a single row")
+        raise ValueError("notice segments must occupy a single row")
     left = map_page(page[:split], [before], measured_advances=True)
     right = map_page(page[split:], [after], measured_advances=True)
     right = tuple(replace(cell, char_index=split + cell.char_index) for cell in right)
     return integer_join(left, right, before["advances"])
+
+
+def map_item_notice(page, runs, splits):
+    """Map ordered name/literal pairs, including repeated rows and authored newlines."""
+    rows = page.split("\n")
+    if not 1 <= len(rows) <= 3 or len(splits) != len(rows) or len(runs) != 2 * len(rows):
+        raise ValueError("incomplete item notice")
+    cells, joins = [], []
+    start = 0
+    for i, row in enumerate(rows):
+        pair = runs[2 * i:2 * i + 2]
+        joined, correction = map_notice_row(row, pair, splits[i])
+        if i and (pair[0]["x"] != runs[0]["x"] or pair[0]["height"] != runs[0]["height"]
+                  or pair[0]["y"] < cells[-1].bottom):
+            raise ValueError("item rows do not form one ordered textbox")
+        cells.extend(replace(cell, char_index=start + cell.char_index) for cell in joined)
+        joins.append({**correction, "char_index": start + correction["char_index"]})
+        start += len(row) + 1
+    return tuple(cells), joins
 
 
 def map_ruby_page(page, runs):

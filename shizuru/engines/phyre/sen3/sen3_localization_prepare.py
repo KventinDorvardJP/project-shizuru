@@ -13,6 +13,7 @@ from .sen3_correspondence import Comparison
 from .sen3_identity import FILENAME, RECORD_LIMIT, RESOURCE_LIMIT
 from .sen3_localization import (
     MANIFESTS, Unavailable, image_stamp, load_index, manifest_digests, metadata, read_snapshot, resource_paths,
+    verified_item_names,
 )
 from .sen3_localization_pages import PREFIX, Unsupported, equal_count, page_match, pages, read_pages, system_page_pairs
 from .sen3_script import Script, digest
@@ -69,7 +70,7 @@ def _code_name(name):
     return name and not name.startswith((b"_", b"BTLSET", b"FC_auto")) and name not in DATA_NAMES
 
 
-def _page_rows(jp_raw, en_raw, counts):
+def _page_rows(jp_raw, en_raw, counts, known_items=frozenset()):
     jp, en = read_pages(jp_raw), read_pages(en_raw)
     if not jp or not en:
         counts["unreadable-page-pairs"] += 1
@@ -82,6 +83,9 @@ def _page_rows(jp_raw, en_raw, counts):
         pairs = _ordinary_page_pairs(jp, en, counts)
     result = []
     for a, b, method in pairs:
+        if a.item_ids and any(key not in known_items for key in a.item_ids):
+            counts["item-name-unavailable"] += 1
+            continue
         if max(a.end, b.end) > RECORD_LIMIT:
             counts["page-span-too-large"] += 1
             continue
@@ -102,7 +106,7 @@ def _ordinary_page_pairs(jp, en, counts):
         yield jp_page, en[target], method
 
 
-def _compare(jp, en, decoder, counts):
+def _compare(jp, en, decoder, counts, known_items=frozenset()):
     if jp.name != en.name:
         raise Unavailable("paired-script-name")
     left, right = (decoder.bind(script.data) for script in (jp, en))
@@ -139,7 +143,7 @@ def _compare(jp, en, decoder, counts):
                     len(en_raw) > PREFIX[en_raw[0]] + RECORD_LIMIT):
                 counts["command-span-too-large"] += 1
                 continue
-            mappings = _page_rows(raw, en_raw, counts)
+            mappings = _page_rows(raw, en_raw, counts, known_items)
             rows[str(pc)] = [len(raw), en_pc, len(en_raw), method, mappings]
     return rows
 
@@ -188,6 +192,11 @@ def prepare(game, index, decoder):
     decoder = SenScriptsDecoder(Path(decoder))
     counts = Counter()
     try:
+        known_items = frozenset(verified_item_names(game))
+    except Unavailable as exc:
+        known_items = frozenset()
+        counts[str(exc)] += 1
+    try:
         for resource, row in resources.items():
             records = []
             for path, size, expected in zip(resource_paths(game, resource), row[0:4:2], row[1:4:2]):
@@ -195,7 +204,7 @@ def prepare(game, index, decoder):
                 if len(data) != size or digest(data) != expected:
                     raise Unavailable("installed-resource-fingerprint")
                 records.append(Script(data))
-            row[4] = _compare(*records, decoder, counts)
+            row[4] = _compare(*records, decoder, counts, known_items)
     finally:
         pages.cache_clear()
     if image_stamp(game) != original_image:

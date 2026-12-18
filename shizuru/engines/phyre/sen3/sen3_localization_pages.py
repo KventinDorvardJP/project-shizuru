@@ -1,23 +1,22 @@
 """Narrow CS3 page parsing and the approved independent page policies."""
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 import re
 
 from .sen3_identity import PREFIX
+from .sen3_localization_items import NO_SPEAKER_TALK, PLAIN_LINE, item_frame
 
 
 # The two single-page system frames use a no-speaker Talk and a trailing 06.
 # The printable color commands are part of the projection and retain their offsets.
-PLAIN_LINE = rb" *[\x21-\x22\x24-\xff][\x20-\x22\x24-\xff]*"
 SYSTEM_FRAME = re.compile(
     rb"\x22\xff\xff(?:\x0b" + PLAIN_LINE + rb"|\x0c(?:"
     + PLAIN_LINE + rb"\x01" + PLAIN_LINE + rb"|"
     + PLAIN_LINE + rb"#1C" + PLAIN_LINE + rb"\x01#3C" + PLAIN_LINE + rb"#1C" + PLAIN_LINE
     + rb"))\x06\x02\x00"
 )
-NO_SPEAKER_TALK = b"\x22\xff\xff"
 QUEST_START_JP = re.compile(NO_SPEAKER_TALK + rb"\x0c(" + PLAIN_LINE + rb"\x07" + PLAIN_LINE + rb")\x06\x02\x00")
 QUEST_START_EN = re.compile(NO_SPEAKER_TALK + rb"\x0c(#3C" + PLAIN_LINE + rb"#0C)\x06\x02\x00")
 
@@ -50,13 +49,20 @@ class Page:
     voices: tuple
     leading_voice: bool
     system_form: str | None = None
+    item_ids: tuple[int, ...] = ()
 
 
 def _system_pages(record, *, project=True, selected_start=None):
-    """Read the complete quest-start or voiced frame before projecting a page."""
+    """Read the complete system frame before projecting a page."""
     prefix = len(NO_SPEAKER_TALK)
     if len(record) <= prefix or record[:prefix] != NO_SPEAKER_TALK:
         return None
+    items = item_frame(record)
+    if items is not None:
+        # Readable framing for command correspondence; no placeholder text.
+        # Only the selected English page may be projected using installed names.
+        form = "item-jp" if items.jp_layout else "item-en"
+        return [Page(0, len(record) - prefix - 1, "", (), False, form, items.ids)]
     if record[prefix] == 0x0c:
         for form, pattern in (("quest-jp", QUEST_START_JP), ("quest-en", QUEST_START_EN)):
             match = pattern.fullmatch(record)
@@ -91,7 +97,10 @@ def system_page_pairs(jp, en):
     """Use conservative page matches only, with a complete JP/EN frame on each side."""
     if not jp or not en or (jp[0].system_form, en[0].system_form) not in (
         ("quest-jp", "quest-en"), ("voiced-jp", "voiced-en"),
+        ("item-jp", "item-jp"), ("item-jp", "item-en"),
     ):
+        return
+    if jp[0].item_ids != en[0].item_ids:
         return
     if [p.voices for p in jp] != [p.voices for p in en]:
         return
@@ -101,13 +110,17 @@ def system_page_pairs(jp, en):
             yield page, en[target], method
 
 
-def selected_system_page(jp_record, en_record, jp_span, en_span, method):
+def selected_system_page(jp_record, en_record, jp_span, en_span, method, *, load_item_names=None):
     jp = _system_pages(jp_record, project=False)
     en = _system_pages(en_record, selected_start=en_span[0])
     if jp is None and en is None:
         return None
     for source, target, expected_method in system_page_pairs(jp, en):
         if (source.start, source.end) == jp_span and (target.start, target.end) == en_span and method == expected_method:
+            if target.item_ids:
+                if load_item_names is None:
+                    raise Unsupported("item-table-unavailable")
+                return replace(target, text=item_frame(en_record).project(load_item_names()))
             return target
     raise Unsupported("system-page-pair")
 
@@ -186,7 +199,7 @@ def selected_page(data, pc, size, start, end, *, project=True):
 def voice_sequence(record):
     try:
         return tuple(v for page in pages(record) for v in page.voices)
-    except (Unsupported, UnicodeDecodeError):
+    except ValueError:
         return None
 
 

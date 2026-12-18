@@ -173,6 +173,147 @@ function preparedTextMatches(bytes, start, text) {
     return preparedText(bytes, start) === text;
 }
 
+// The embedded MsgWindow and PopupMsgWindow share their body renderer. Only
+// the embedded window uses this slot, vtable and system lifetime policy.
+function systemDisplayError({ system, start }, context, dismissal) {
+    const { manager, owner, reading, previousEntry } = system;
+    try {
+        if (!context.rbp.sub(0x20).readPointer().equals(manager)) return "system display manager mismatch";
+        if (reading && ((previousEntry && !system.preceded) || !context.rsi.equals(start) ||
+            !systemPageFrame(system, context.rbp) || !currentSystemEntry(system))) return "unverified system page entry";
+    } catch (_) {
+        return "unreadable system display frame";
+    }
+    // A missing guarded owner at display is provisional. Never discard a
+    // known conflict by applying the popup type test.
+    try {
+        const displayed = dismissal.textboxObject(context.rbp, false);
+        if (displayed && !displayed.equals(owner)) return "system display owner mismatch";
+    } catch (_) { /* A fresh guarded parser bind is still required. */ }
+    return null;
+}
+
+// Both the update and draw callers forward the MsgWindow and its input
+// cursor. An internal layout walk can dispatch the same bytes from offset 0.
+function systemPageFrame({ owner, source }, frame) {
+    return frame.add(0x558).readS32() === 3 && frame.add(0x4f8).readU8() === 0 &&
+        frame.add(0x4b0).readPointer().equals(source) && frame.add(0x528).readPointer().equals(owner) &&
+        frame.add(0x510).readPointer().equals(owner.add(0x7c8));
+}
+
+function currentSystemEntry({ owner, vtable, source, start }) {
+    return owner.readPointer().equals(vtable) && (owner.add(0xb0).readU32() & 5) === 1 &&
+        owner.add(0x7b8).readPointer().equals(source) && owner.add(0x7c8).readU64().toNumber() === start &&
+        (start === 0 || source.add(start - 1).readU8() === 2);
+}
+
+function itemText(bytes, start) {
+    const text = preparedText(bytes, start);
+    if (!text?.trim() || /[#\\\x00-\x1f\x7f-\x9f]/.test(text)) throw new Error("unsupported item notice text");
+    return text;
+}
+
+// The system walker (48cbf0) advances over both operand bytes, even NUL
+// or 02. Keep its exact extent and defer the variable text until display.
+function prepareItemNotice({ r8: source, rsi: limit, rdi: manager }, image, trace) {
+    const length = limit.sub(source).toInt32();
+    if (length < 9 || length > BUFFER_LIMIT || !source.add(length).equals(limit)) {
+        throw new Error("invalid item notice extent");
+    }
+    const snapshot = new Uint8Array(source.readByteArray(length));
+    trace.frontier = length;
+    const bytes = snapshot.subarray(0, -1);
+    const owner = manager.add(0x42870), vtable = image.base.add(0x7f7e90);
+    if (snapshot.length !== length || snapshot.at(-1) !== 0 || bytes.at(-1) !== 2 || bytes.at(-2) !== 6 ||
+        manager.isNull() || !owner.readPointer().equals(vtable) || !owner.add(0x7b8).readPointer().equals(source) ||
+        owner.add(0x7c8).readU64().toNumber() !== 0) throw new Error("unverified item notice preparation");
+    const notice = [];
+    for (let row = 0; ; ) {
+        if (notice.length >= 6 || bytes[row] !== 0x0c || bytes[row + 1] !== 0x10 || bytes[row + 4] !== 7) {
+            throw new Error("unsupported item notice row");
+        }
+        const operand = bytes[row + 2] | (bytes[row + 3] << 8);
+        let end = row + 5;
+        while (bytes[end] >= 0x20) end++;
+        const last = end === bytes.length - 2;
+        if (!last && bytes[end] !== 1) throw new Error("unsupported item notice boundary");
+        notice.push({ start: row + 1, after: row + 4, operand },
+            { start: row + 5, end, after: last ? bytes.length : end + 1,
+                text: itemText(bytes.subarray(0, end + 1), row + 5) });
+        if (last) break;
+        row = end + 1;
+    }
+    return { start: source, end: source.add(bytes.length - 1), sent: false, ordinary: false,
+        sourceSpan: { start: 0, end: bytes.length, boundary: 2, separator: null, sourceControl: "item-name" },
+        system: { manager, owner, vtable, source, start: 0, reading: "item-notice" },
+        preparedEntry: { cursor: source, bytes, notice } };
+}
+
+// 302415 -> 3339e0 -> 277fc0 uses the direct slot (including ID zero),
+// never a search for similar names or an arbitrary duplicate table row.
+function resolveItemNotice(page, frame, image) {
+    const { manager, source } = page.system;
+    const prepared = page.preparedEntry;
+    const { bytes, notice } = prepared;
+    const root = image.base.add(0xc3d290);
+    const app = root.readPointer();
+    if (app.isNull() || !frame.sub(0x30).readPointer().equals(app)) return false;
+    const table = app.add(0x20d920).readPointer();
+    if (table.isNull()) return false;
+    const first = table.add(0x40).readPointer();
+    const count = table.add(0x38).readU32();
+    function currentTable() {
+        return root.readPointer().equals(app) && app.add(0x1ce8).readPointer().equals(manager) &&
+            app.add(0x2452).readU8() === 0 && app.add(0x20d920).readPointer().equals(table) &&
+            table.readPointer().equals(image.base.add(0x7fdbf8)) && !first.isNull() &&
+            table.add(0x40).readPointer().equals(first) && table.add(0x38).readU32() === count;
+    }
+    function item(operand) {
+        const id = operand === 0x270e ? manager.add(0x5a6c0).readU16() : operand;
+        if (id >= 5000) throw new Error("unsupported item ID");
+        const entry = table.add(0x58 + 8 * id).readPointer();
+        const offset = entry.sub(first).toInt32();
+        if (entry.isNull() || offset < 0 || offset % 0xd0 || offset / 0xd0 >= count ||
+            !first.add(offset).equals(entry) || entry.add(0x18).readU16() !== id) {
+            throw new Error("unverified item slot");
+        }
+        const tagged = entry.add(0x28).readPointer();
+        const name = tagged.sub(tagged.toUInt32() & 1);
+        if (name.isNull()) throw new Error("missing item name");
+        return { id, entry, name };
+    }
+    if (!currentTable()) return false;
+    const rows = [], splits = [];
+    for (let i = 0; i < notice.length; i += 2) {
+        const part = notice[i];
+        const value = item(part.operand);
+        // strncpy(..., 0xff) does not guarantee a terminator after truncation.
+        let size = 0;
+        while (size < 0xff && value.name.add(size).readU8() !== 0) size++;
+        if (!size || size === 0xff) return false;
+        const raw = new Uint8Array(value.name.readByteArray(size + 1));
+        if (raw.length !== size + 1 || raw[size] !== 0) return false;
+        const text = itemText(raw, 0);
+        part.item = { ...value, bytes: raw.subarray(0, size) };
+        splits.push(Array.from(text).length);
+        rows.push(text + notice[i + 1].text);
+    }
+    prepared.currentItems = () => currentTable() && source.add(bytes.length).readU8() === 0 &&
+        notice.every(({ operand, item: saved }) => {
+            if (!saved) return true;
+            const { id, entry, name } = item(operand);
+            if (id !== saved.id || !entry.equals(saved.entry) || !name.equals(saved.name)) return false;
+            const raw = new Uint8Array(name.readByteArray(saved.bytes.length + 1));
+            return raw[saved.bytes.length] === 0 && saved.bytes.every((b, i) => raw[i] === b);
+        });
+    const current = new Uint8Array(source.readByteArray(bytes.length));
+    if (!bytes.every((b, i) => current[i] === b) || !prepared.currentItems()) return false;
+    page.system.app = app;
+    page.text = rows.join("\n");
+    prepared.presentation = { family: "system-notice", form: page.system.reading, splits };
+    return true;
+}
+
 function prepareSystemColor(page, source, manager, image) {
     const { start, end, boundary, separator, sourceControl } = page.sourceSpan;
     if (separator !== null || boundary !== 2 || sourceControl !== "unsupported" || page.geometryDetail ||
@@ -491,12 +632,15 @@ function decodePages(address, shadow = false, trace = null, popup = true) {
             case 0x08:
             case 0x0b:
             case 0x0c:
-            case 0x10:
             case 0x18:
             case 0x19:
                 sourceControl = "unsupported";
                 offset++;
                 break;
+            case 0x10:
+                // A generic decode has neither the system walker bound nor
+                // the game's current item table. Never emit a literal fragment.
+                throw new Error("unsupported item substitution at byte " + offset);
             case 0x0e:
                 sourceControl = "unsupported";
                 offset += 3;
@@ -1168,7 +1312,7 @@ function installHooks() {
         preparedIdentity = null;
         pendingIdentity = null;
         const preparation = specimens?.prepare(this.context.r8, this.context.rip, this.threadId);
-        const system = positioning && this.context.rip?.equals(image.base.add(0x3d96e1)) &&
+        const system = this.context.rip?.equals(image.base.add(0x3d96e1)) &&
             this.context.rip.equals(systemPrepare);
         const trace = preparation ?? (identity || system ? {} : null);
         const popupSite = this.context.rip?.equals(prepare) &&
@@ -1176,8 +1320,11 @@ function installHooks() {
         pages = [];
         let failure = null;
         try {
-            pages = decodePages(this.context.r8, typeof SHIZURU_NATIVE_SHADOW !== "undefined" && SHIZURU_NATIVE_SHADOW,
-                trace, Boolean(positioning && popupSite));
+            const item = system && display.equals(image.base.add(0x301e76)) &&
+                this.context.r8.readU8() === 0x0c && this.context.r8.add(1).readU8() === 0x10;
+            pages = item ? [prepareItemNotice(this.context, image, trace)] :
+                decodePages(this.context.r8, typeof SHIZURU_NATIVE_SHADOW !== "undefined" && SHIZURU_NATIVE_SHADOW,
+                    trace, Boolean(positioning && popupSite));
             // ChrTalk supplies its popup in RDI. A later window can point at
             // the very same operand, so a fresh typed draw alone is insufficient.
             if (pages.some(page => page.preparedEntry?.popupSource)) {
@@ -1192,7 +1339,7 @@ function installHooks() {
                     preparedEntry.popupVerified = verified;
                 }
             }
-            if (system) {
+            if (system && positioning && !item) {
                 for (const page of pages) prepareSystemColor(page, this.context.r8, this.context.rdi, image);
                 if (display.equals(image.base.add(0x301e76))) {
                     prepareSystemReading(pages, this.context.r8, this.context.rdi, image, trace.frontier);
@@ -1251,11 +1398,22 @@ function installHooks() {
             positioning?.observeCursor(this.threadId, this.context);
             const page = takeDisplayedPage(pages, cursor, continuation, this.context.rbp, popup, invocation);
             if (page !== null) {
+                if (page.system) page.system.displayError = systemDisplayError(page, this.context, dismissal);
+                if (page.system?.reading === "item-notice") {
+                    let resolved = false;
+                    try {
+                        resolved = !page.system.displayError && resolveItemNotice(page, this.context.rbp, image);
+                    } catch (_) { /* A missing or unreadable name withholds the entire occurrence. */ }
+                    if (!resolved) {
+                        send({ type: "decode-error", detail: "unverified item notice at display" });
+                        specimens?.cursor(this.threadId, this.context);
+                        return;
+                    }
+                }
                 positioning?.replaceShadow();
                 const id = ++pageId;
                 popup?.published(page, id);
                 const capturedNs = positioning?.captureTime();
-                if (page.system) page.system.displayError = systemDisplayError(page, this.context, dismissal);
                 const scriptEvidence = identity?.displayed(preparedIdentity, page, this.context);
                 const pending = scriptEvidence?.status === "awaiting-textbox";
                 // System identity can only be completed by a fresh typed parser

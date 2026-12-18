@@ -13,12 +13,13 @@ import zlib
 
 from .sen3 import IMAGE_NAME, IMAGE_SHA256
 from .sen3_identity import FILENAME, PREFIX, RECORD_LIMIT, RESOURCE_LIMIT, SHA256
+from .sen3_localization_items import ITEM_TABLE_LIMIT, ITEM_TABLE_SHA256, item_names
 from .sen3_localization_pages import selected_page, selected_system_page
 
 
 VERSION = 1
-READER_REVISION = "cs3-narrow-page-3"
-SUPPORTED_READER_REVISIONS = ("cs3-narrow-page-1", "cs3-narrow-page-2", READER_REVISION)
+READER_REVISION = "cs3-narrow-page-4"
+SUPPORTED_READER_REVISIONS = ("cs3-narrow-page-1", "cs3-narrow-page-2", "cs3-narrow-page-3", READER_REVISION)
 DECODER_REVISION = "twnkey-0e841a9ee1a759c9556d38ed1593630540aedf2f-shizuru-1"
 POLICY_REVISION = "independent-17-guarded-equal-count-1"
 MANIFESTS = {
@@ -104,6 +105,16 @@ def image_stamp(game):
     if sha256(data).hexdigest() != IMAGE_SHA256:
         raise Unavailable("executable-fingerprint")
     return stamp
+
+
+def verified_item_names(game):
+    data, _ = read_snapshot(game / "data" / "text" / "dat_en" / "t_item_en.tbl", ITEM_TABLE_LIMIT, "item-table")
+    if sha256(data).hexdigest() != ITEM_TABLE_SHA256:
+        raise Unavailable("item-table-fingerprint")
+    try:
+        return item_names(data)
+    except ValueError as exc:
+        raise Unavailable("item-table-malformed") from exc
 
 
 def metadata(resources):
@@ -264,7 +275,8 @@ class OfficialEnglishReader:
             if jp[pc] != opcode or en[en_pc] not in PREFIX:
                 return UnavailablePage("opcode-mismatch")
             page = selected_system_page(memoryview(jp)[pc:pc + jp_length], memoryview(en)[en_pc:en_pc + en_length],
-                                        (start, end), (en_start, en_end), page_method)
+                                        (start, end), (en_start, en_end), page_method,
+                                        load_item_names=lambda: verified_item_names(self.game))
             if page is None:
                 selected_page(jp, pc, jp_length, start, end, project=False)
                 page = selected_page(en, en_pc, en_length, en_start, en_end)

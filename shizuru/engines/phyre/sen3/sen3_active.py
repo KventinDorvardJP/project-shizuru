@@ -10,8 +10,8 @@ from uuid import uuid4
 
 from . import sen3
 from shizuru.capture import status
-from .sen3_positioning import (bind_reading_rows, map_page, map_quest_notice, map_reading_block, map_ruby_page,
-                               map_trailing_empty_page)
+from .sen3_positioning import (bind_reading_rows, map_item_notice, map_notice_row, map_page, map_reading_block,
+                               map_ruby_page, map_trailing_empty_page)
 
 
 SYSTEM_COLOR = {"family": "system-color", "entry": "exact-start"}
@@ -78,7 +78,7 @@ def lookup_projection(text, invisible_spans=()):
     return "".join(text[index] for index in keep), keep
 
 
-def system_reading_projection(text, form):
+def system_reading_projection(text, form, plan=None):
     """Project retained commands only after the guarded parser consumed them."""
     if form == "separator-1C" and re.fullmatch(r"#1C[^#]+", text):
         spans = [(0, 3)]
@@ -87,6 +87,18 @@ def system_reading_projection(text, form):
     elif form == "paired-colors" and re.fullmatch(r"(?:[^#\n]+#3C[^#\n]+#1C[^#\n]+\n){2}[^#\n]+", text):
         spans = [match.span() for match in re.finditer(r"#[13]C", text)]
     elif form == "quest-notice" and "#" not in text and "\n" not in text:
+        spans = []
+    elif form == "item-notice" and "#" not in text:
+        rows = text.split("\n")
+        splits = plan.get("splits") if isinstance(plan, dict) else None
+        if (not isinstance(splits, list) or not 1 <= len(rows) <= 3 or len(splits) != len(rows)
+                or plan != {"family": "system-notice", "form": form, "splits": splits}):
+            return None
+        for row, split in zip(rows, splits):
+            if (type(split) is not int or not 0 < split < len(row) or not row[:split].strip()
+                    or not row[split:].strip() or any(category(c) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for c in row)
+                    or len(row[:split].encode("utf-8")) >= 255):
+                return None
         spans = []
     elif isinstance(form, str) and form in VOICED_NOTICE:
         prefix = VOICED_NOTICE[form]
@@ -105,14 +117,16 @@ def system_reading_projection(text, form):
 
 
 def map_system_notice(capture, form, plan, runs):
-    projection = system_reading_projection(capture, form)
-    if (projection is None or form not in ("quest-notice", "trailing-color", *VOICED_NOTICE)
+    projection = system_reading_projection(capture, form, plan)
+    if (projection is None or form not in ("quest-notice", "item-notice", "trailing-color", *VOICED_NOTICE)
             or not isinstance(runs, list) or any("role" in run or "charIndex" in run for run in runs)):
         raise ValueError("invalid system notice projection")
     text, indices = projection
     detail = {"lookup_text": text, "presentation": plan}
     if form == "quest-notice":
-        cells, detail["notice_boundary"] = map_quest_notice(text, runs, plan.get("split"))
+        cells, detail["notice_boundary"] = map_notice_row(text, runs, plan.get("split"))
+    elif form == "item-notice":
+        cells, detail["notice_boundaries"] = map_item_notice(text, runs, plan["splits"])
     else:
         if "split" in plan or (form == "trailing-color" and "\n" in text):
             raise ValueError("invalid system notice segments")
@@ -660,7 +674,7 @@ class ActivePageDiagnostics:
                     if self.system_reading != payload.get("systemReading"):
                         return
                     if self.system_reading is not None:
-                        projection = system_reading_projection(self.text, self.system_reading)
+                        projection = system_reading_projection(self.text, self.system_reading, self.notice_plan)
                         if projection is None:
                             return
                         self.projection = projection

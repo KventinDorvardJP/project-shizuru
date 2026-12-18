@@ -82,42 +82,9 @@ function rubyDrawRoles(image) {
     };
 }
 
-// The embedded MsgWindow and PopupMsgWindow share their body renderer. Only
-// the embedded window uses this slot, vtable and system lifetime policy.
-function systemDisplayError({ system, start }, context, dismissal) {
-    const { manager, owner, reading, previousEntry } = system;
-    try {
-        if (!context.rbp.sub(0x20).readPointer().equals(manager)) return "system display manager mismatch";
-        if (reading && ((previousEntry && !system.preceded) || !context.rsi.equals(start) ||
-            !systemPageFrame(system, context.rbp) || !currentSystemEntry(system))) return "unverified system page entry";
-    } catch (_) {
-        return "unreadable system display frame";
-    }
-    // A missing guarded owner at display is provisional. Never discard a
-    // known conflict by applying the popup type test.
-    try {
-        const displayed = dismissal.textboxObject(context.rbp, false);
-        if (displayed && !displayed.equals(owner)) return "system display owner mismatch";
-    } catch (_) { /* A fresh guarded parser bind is still required. */ }
-    return null;
-}
-
-// Both the update and draw callers forward the MsgWindow and its input
-// cursor. An internal layout walk can dispatch the same bytes from offset 0.
-function systemPageFrame({ owner, source }, frame) {
-    return frame.add(0x558).readS32() === 3 && frame.add(0x4f8).readU8() === 0 &&
-        frame.add(0x4b0).readPointer().equals(source) && frame.add(0x528).readPointer().equals(owner) &&
-        frame.add(0x510).readPointer().equals(owner.add(0x7c8));
-}
-
-function currentSystemEntry({ owner, vtable, source, start }) {
-    return owner.readPointer().equals(vtable) && (owner.add(0xb0).readU32() & 5) === 1 &&
-        owner.add(0x7b8).readPointer().equals(source) && owner.add(0x7c8).readU64().toNumber() === start &&
-        (start === 0 || source.add(start - 1).readU8() === 2);
-}
-
 function currentSystemWindow(system, commandOwner) {
-    return !commandOwner.isNull() && commandOwner.add(0x1ce8).readPointer().equals(system.manager) &&
+    return !commandOwner.isNull() && (!system.app || system.app.equals(commandOwner)) &&
+        commandOwner.add(0x1ce8).readPointer().equals(system.manager) &&
         currentSystemEntry(system);
 }
 
@@ -195,15 +162,21 @@ function measuredParserEntry({ rsp, rcx, rbx }, sample, frame, qualifiedCaller) 
 
 function readMeasuredBodyRun(context, text, frame, sample, sites) {
     const entry = sample.page.preparedEntry;
-    const flush = nativeFlush(context, frame.parserFrame, entry, sites);
     const part = entry.notice?.[frame.runs.length];
+    const flush = nativeFlush(context, frame.parserFrame, entry, part?.item ? sites.item : sites);
     if (entry.notice) {
         if (!part || !frame.wrapperStack?.equals(flush.wrapperStack) || frame.prefixStep !== part.after ||
-            flush.end + 1 !== part.after || flush.terminal !== (part.after === entry.bytes.length) ||
-            flush.bytes.length !== part.end - part.start ||
-            !flush.bytes.every((byte, i) => byte === entry.bytes[part.start + i])) {
+            flush.end + 1 !== part.after || flush.terminal !== (part.after === entry.bytes.length)) {
             throw new Error("incomplete system notice draw");
         }
+        const expected = part.item?.bytes ?? entry.bytes.subarray(part.start, part.end);
+        if (!flush.bytes.every((byte, i) => byte === expected[i])) {
+            // A shorter matching reveal can retry. A different name in this
+            // exact generated slot contradicts the selected item itself.
+            if (part.item) frame.itemConflict = true;
+            throw new Error("conflicting system notice draw");
+        }
+        if (flush.bytes.length !== expected.length) throw new Error("partial system notice draw");
         frame.wrapperStack = null;
         return readNativeRun(context, text, true, 0, true);
     }
@@ -391,10 +364,13 @@ function samplePageWindow(image, sites, sample, bind, bindMeasured, currentMeasu
                 const byte = bytes[offset];
                 if (notice) {
                     if (offset === 0) frame.matches = drawing && !frame.error;
-                    if ((offset <= notice[0].start || offset === notice[1]?.start) &&
-                        !emptyBodyScratch(frame)) frame.matches = false;
+                    const empty = reading === "item-notice"
+                        ? byte === 0x0c || byte === 0x10 || byte === 7 || bytes[offset - 1] === 7
+                        : offset <= notice[0].start || offset === notice[1]?.start;
+                    if (empty && !emptyBodyScratch(frame)) frame.matches = false;
                 }
-                if (byte === VOICE_CONTROL) frame.prefixStep += 1 + VOICE_OPERAND_SIZE;
+                if (byte === 0x10 && reading === "item-notice") frame.prefixStep += 3;
+                else if (byte === VOICE_CONTROL) frame.prefixStep += 1 + VOICE_OPERAND_SIZE;
                 else if (byte === 0x23) {
                     // Only the exact #T, #800W and three-byte colors admitted above.
                     frame.prefixStep += bytes[offset + 1] === 0x54 ? 2 : bytes[offset + 2] === 0x30 ? 5 : 3;
@@ -447,6 +423,7 @@ function samplePageWindow(image, sites, sample, bind, bindMeasured, currentMeasu
                         frame.runs.push(readMeasuredBodyRun(context, text, frame, sample, flushSites));
                         frame.lastVisit = visits;
                     } catch (error) {
+                        if (frame.itemConflict) return clear("textbox-binding-changed");
                         frame.error = error.message;
                         frame.matches = false;
                         if (!reading) frame.valid = false;
@@ -644,10 +621,11 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
         if (previous && !previous.advanced) invalidatePage(previous.id, reason, ocr ? captureTime() : undefined);
     }
 
-    function stillPrepared({ cursor, bytes }) {
+    function stillPrepared({ cursor, bytes, currentItems }) {
         try {
             const current = new Uint8Array(cursor.readByteArray(bytes.length));
-            return current.length === bytes.length && bytes.every((byte, index) => current[index] === byte);
+            return current.length === bytes.length && bytes.every((byte, index) => current[index] === byte) &&
+                (!currentItems || currentItems());
         } catch (_) {
             return false;
         }
@@ -860,6 +838,11 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
         specimens,
         captureTime,
         observeCursor(threadId, context) {
+            // The mutable item ID may change on redraw even after the last
+            // sampling window. Check again at entry as well as on the lifetime poll.
+            if (active?.page.preparedEntry?.currentItems && context.rsi.equals(active.page.start)) {
+                currentMeasured(active);
+            }
             observeCursor?.(threadId, context);
         },
         replaceShadow() {
@@ -941,14 +924,19 @@ function createActiveSampler(image, dismissal, dismissalError, invalidatePage) {
                 sample.onSystemBound = onSystemBound;
                 if (page.system.reading) {
                     const notice = page.preparedEntry.notice;
-                    if (notice?.every(({ start, end }) => end > start && end - start <= NATIVE_MAX_RUN_BYTES)) {
+                    if (notice?.every(({ start, end, item }) => item ? item.bytes.length <= NATIVE_MAX_RUN_BYTES :
+                        end > start && end - start <= NATIVE_MAX_RUN_BYTES)) {
                         try {
                             measuredSites ??= nativeFlushSites(image, sites);
-                            if (page.system.reading === "quest-notice") {
-                                // 07 flushes the first segment on the same row.
-                                const seam = image.base.add(0x30274b);
-                                if (seam.sub(5).readU8() === 0xe8 && 0x30274b + seam.sub(4).readS32() === 0x304ef0) {
-                                    sample.measuredSites = { ...measuredSites, newline: seam };
+                            const item = page.system.reading === "item-notice";
+                            if (item || page.system.reading === "quest-notice") {
+                                // Same-row flush via the generated name or the
+                                // quest color change. Item suffixes retain LF/02.
+                                const rva = item ? 0x302606 : 0x30274b;
+                                const seam = image.base.add(rva);
+                                if (seam.sub(5).readU8() === 0xe8 && rva + seam.sub(4).readS32() === 0x304ef0) {
+                                    const join = { ...measuredSites, newline: seam };
+                                    sample.measuredSites = item ? { ...measuredSites, item: join } : join;
                                 }
                             } else sample.measuredSites = measuredSites;
                         } catch (_) { /* Optional draws cannot veto a guarded reading pass. */ }
