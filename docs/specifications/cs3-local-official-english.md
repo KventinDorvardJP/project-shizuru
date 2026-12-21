@@ -29,21 +29,31 @@ $game = 'C:/Program Files (x86)/Steam/steamapps/common/The Legend of Heroes Trai
 For an upgrade, keep the old index and use a fresh destination **instead of running the last command above**. With the same bridge and `$game`, prepare the current reader metadata once. If the destination already exists, check which index you have before replacing it.
 
 ```powershell
-$index = '.local/i67/reading.json.gz'
+$index = '.local/i71/reading.json.gz'
 if (-not (Test-Path -LiteralPath $index)) {
-    New-Item -ItemType Directory -Force -Path .local/i67 | Out-Null
+    New-Item -ItemType Directory -Force -Path .local/i71 | Out-Null
     .\.venv\Scripts\python.exe -m shizuru.sen3_localization prepare $game $index `
         --decoder .local/cs3-decoder/cs3_decoder.dll
 }
 ```
 
-Select the new file with `--official-index .local/i67/reading.json.gz` or supply its actual path. The owner-assisted #67 run used v4 at `.local/i42/reading.json.gz` with the previous file retained at `.local/i42/reading-v3-before-67.json.gz`. A path alone cannot identify the reader revision. Check the metadata with the following command.
+Pass `--official-index .local/i71/reading.json.gz` or substitute your own file. The [PowerShell launcher](../../README.md#everyday-powershell-launcher) selects `.local/i42/reading.json.gz` separately from the overlay default. A filename alone cannot identify a revision. Check the metadata of the file you intend to use.
 
 ```powershell
 .\.venv\Scripts\python.exe -B -c "import gzip,json,sys; print(json.load(gzip.open(sys.argv[1]))['reader'])" $index
 ```
 
-All four reader revisions use the same decoder, script manifests and command comparison. On the qualified installation `cs3-narrow-page-1` includes both #42 continuations among 72,491 page mappings. Revision 2 adds 61 single-page candidates with trailing controls. Revision 3 adds 129 quest-start and six voiced pages. **`cs3-narrow-page-4`** retains those 72,687 mappings and adds 248 [item pages](#item-notices) for a total of 72,935 with the qualified item table. Existing indexes keep their coverage until rebuilt.
+The current reader opens schema 1 indexes v1–v4 with `independent-17-guarded-equal-count-1` and v5 with `independent-17-guarded-equal-count-2`. All five use the same decoder and script manifests. Existing indexes keep their original coverage. Rebuild to get new mappings. Older readers cannot open v5.
+
+| Reader | Addition on the qualified installation | Total pages |
+| --- | --- | ---: |
+| `cs3-narrow-page-1` | Original #20 mappings, including both #42 continuations | 72,491 |
+| `cs3-narrow-page-2` | 61 single pages with trailing controls | 72,552 |
+| `cs3-narrow-page-3` | 129 quest-start and six voiced pages | 72,687 |
+| `cs3-narrow-page-4` | 248 [item pages](#item-notices) with the qualified item table | 72,935 |
+| `cs3-narrow-page-5` | 35 [function 150 pages](#t0010dat-function-150) | 72,970 |
+
+For an upgrade from v4, [check both indexes](../investigations/cs3-correspondence/function-150.md#reproduction) before replacing the configured file. Keep a byte-for-byte copy of the previous file at a separate path. Replace the index at the existing path and reopen the reader. To roll back, restore that copy at the same path and reopen the reader. The #71 launcher upgrade retains v4 at `.local/i42/reading-v4-before-71.json.gz`. The default and other custom files are independent.
 
 The build verifies the two upstream headers by SHA-256. Preparation checks the Japanese executable and the full 460-pair corpus digests before decoding. It reads the installed files under `data/scripts/<family>/dat` and `data/scripts/<family>/dat_en`. It prints candidate counts and atomically writes a compressed JSON index of metadata. It exits unavailable if either language is missing from the qualified corpus or the installation differs. Keep the index, downloaded source, compiled bridge, receipts and game files local. A different corpus requires decoder qualification against that corpus.
 
@@ -76,8 +86,16 @@ Keep one reader per installation and index generation. A lookup consumes the alr
 
 - **Input.** The reader requires the exact executable SHA-256, family, filename, loaded Japanese resource SHA-256 and size, instruction PC and opcode, and displayed page span and boundary. The #17 and #19 offsets agree for the narrow reader's supported `0x02` pages. The PC is an absolute, zero-based resource offset. Each page span is half-open relative to the text operand, which starts at `pc + 3` for `0x22` or `pc + 7` for `0x24`. The span includes its final `0x02` and excludes the preceding `0x03` continuation separator and final `0x00` operand terminator. #19 can capture additional boundary and control forms. The reader abstains on those forms.
 - **Result.** `OfficialPage` includes `text`, `method` (`conservative` or `inferred`), `command_method`, `page_method` and an English `source`. The source gives the installation-relative path, Japanese executable fingerprint under which correspondence was qualified, English resource digest and size, and English PC, opcode, page span and boundary using the same conventions. The text preserves authored UTF-8 and line breaks. Recognized binary voice and presentation controls are consumed and printable inline markup is preserved, matching the #17 projection. The selection uses structural and page evidence and reproduces the official wording, including localized omissions and rewrites.
-- **Method.** The #17 independent structural rules qualify the enclosing command. For readable pairs, a single page, an ordered unique leading voice anchor or a shared exact projection can supply a conservative page result. The inferred fallback requires equal readable page counts, equal ordered page voice sequences and agreement with distinctive shared exact page anchors. A split, merge, contradictory evidence or unsupported page leaves that mapping unavailable. Equal counts can still mask a clause moved between pages.
+- **Method.** The #17 independent structural rules or the [v5 function 150 check](#t0010dat-function-150) qualify the enclosing command. For readable pairs, a single page, an ordered unique leading voice anchor or a shared exact projection can supply a conservative page result. The inferred fallback requires equal readable page counts, equal ordered page voice sequences and agreement with distinctive shared exact page anchors. A split, merge, contradictory evidence or unsupported page leaves that mapping unavailable. Equal counts can still mask a clause moved between pages.
 - **Index and cache.** Schema, reader, decoder and correspondence policy revisions and pair manifests are checked on open. Index lengths, paths, digests, PCs, non-overlapping spans and method values are validated. Treat the index as locally generated trusted metadata. A new reader hashes the installed Japanese executable. First use or a changed file stamp hashes the full original JP and EN snapshots for that pair. Warm lookup uses up to eight read-only pairs and checks the executable and pair file stamps (identity, size and timestamps). Reopen the reader after replacing the index or installation or restoring file timestamps. The cache relies on ordinary filesystem change metadata between lookups. It is not a monitor for concurrent mutation or deliberate timestamp-preserving edits. Page verification walks encoded boundaries through the selected page, and only its EN text is decoded for return.
+
+### t0010.dat function 150
+
+During preparation only, [#71](https://github.com/KventinDorvardJP/project-shizuru/issues/71) checks the reviewed `scena/dat/t0010.dat` and `scena/dat_en/t0010.dat` pair on Japanese Steam build 16668702. Both full file fingerprints and the unique function at zero-based index 150 must agree. The four extra English language tests select popup X positions. At the second site both English X values differ from Japanese. Each branch must have the reviewed predicate, operands, edges, join and reset, with no outside entry.
+
+The entire function must agree after accounting for those four selectors and localized fields. Each talk must also have unique, ordered context on both sides. The reviewed command PCs, page controls and exact byte spans must all match. A discrepancy withholds the whole addition. The [accepted analysis and locator table](https://github.com/KventinDorvardJP/project-shizuru/issues/70#issuecomment-7915358984) explain why similar headers or page counts alone cannot identify a source.
+
+The 25 commands carry `command_method=verified-position-selector`. Fifteen single pages use `single` (conservative). Ten two-page commands have matching opening and continuation controls and use `equal-count` (20 inferred pages). Each continuation requires its own current Japanese span. The reader returns the corresponding official span with its own text and line breaks. No prior page request is required.
 
 ## Live overlay
 
