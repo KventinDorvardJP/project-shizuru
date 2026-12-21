@@ -4,6 +4,13 @@ const NATIVE_FAILURE_NOTICE_MS = 2500;
 const DESCRIPTION_LABELS = { notebook: 'Notebook', battle: 'Battle', book: 'Book', profile: 'Profile', quest: 'Quest' };
 const prefixCompositions = require('../shizuru/engines/phyre/sen3/sen3_prefix_compositions.json');
 
+function pendingTier(total) {
+  if (total >= 200) return 'orange';
+  if (total >= 100) return 'yellow';
+  if (total >= 50) return 'green';
+  return 'neutral';
+}
+
 function viewportStatus(view, fullClient) {
   if (!view) return 'waiting for window';
   if (view.State !== 'windowed' && view.State !== 'fullscreen-window') return view.State;
@@ -82,6 +89,7 @@ class OverlayState {
     this.activeVoice = null;
     this.subtitleArea = null;
     this.notice = null;
+    this.collection = null;
     this.positionRevision = 0;
   }
 
@@ -102,6 +110,14 @@ class OverlayState {
   }
 
   backend(event, now = performance.now()) {
+    // Collection spans attachments. The first snapshot can precede session-start.
+    if (event.type === 'collection-counts') {
+      if (this.options.collection) {
+        const { session, pending, gaps, unavailable } = event;
+        this.collection = { session, pending, gaps, unavailable, tier: pendingTier(unavailable ? 0 : pending.total) };
+      }
+      return;
+    }
     if (event.type === 'session-start') {
       if (this.session?.session_id === event.session_id) return;
       this.end();
@@ -242,7 +258,7 @@ class OverlayState {
   }
 
   nativeFailure(event, now) {
-    if (!this.options.gameplay || this.notice || !this.page || event.page_id !== this.page.page_id ||
+    if (!(this.options.gameplay || this.options.collection) || this.notice || !this.page || event.page_id !== this.page.page_id ||
         this.page.state === 'invalidated' || event.state !== 'unavailable' ||
         (event.position_source ?? 'native-qualified') !== 'native-qualified' ||
         ['prepared page changed during sampling', 'bound textbox changed during sampling'].includes(event.detail) ||
@@ -345,6 +361,16 @@ class OverlayState {
     return form;
   }
 
+  usesNativeSubtitleArea() {
+    const { page } = this;
+    return page.state === 'sampled' && page.dismissal_bound === true &&
+      (page.position_source ?? 'native-qualified') === 'native-qualified' && !this.presentation(page);
+  }
+
+  hasFallbackArea() {
+    return this.subtitleArea?.viewport_epoch === this.view.epoch && validArea(this.subtitleArea.area);
+  }
+
   subtitle() {
     const { official, page, view, options } = this;
     const position = options.subtitlePosition;
@@ -353,10 +379,9 @@ class OverlayState {
     if (position !== 'auto') return { text: official.text, position };
 
     let area;
-    if (page.state === 'sampled' && page.dismissal_bound === true &&
-        (page.position_source ?? 'native-qualified') === 'native-qualified' && !this.presentation(page)) {
+    if (this.usesNativeSubtitleArea()) {
       area = nativeTextArea(page.cells);
-    } else if (this.subtitleArea?.viewport_epoch === view.epoch && validArea(this.subtitleArea.area)) {
+    } else if (this.hasFallbackArea()) {
       area = this.subtitleArea.area;
     }
     if (!area) return null;
@@ -375,7 +400,7 @@ class OverlayState {
     return { text: result.text, position: 'top' };
   }
 
-  scene(selection = null, now = performance.now(), { lookupHeld = false, lookupBlocked = false } = {}) {
+  scene(selection = null, now = performance.now(), { lookupHeld = false, lookupBlocked = false, logInterrupted = false } = {}) {
     const { view, reading: page, session, options } = this;
     if (!session || !view) return null;
     // A debug panel can explain a missing operator confirmation in an otherwise suitable window.
@@ -401,8 +426,10 @@ class OverlayState {
     const subtitle = this.quest ? this.fixedSubtitle(this.quest) : ordinary ?? voice ?? this.fixedSubtitle(this.battle);
     const target = lookupBlocked ? null : this.testTarget();
     const targetBanner = target && !lookupHeld && !selection ? `${target} · Page ${page.page_id}` : null;
-    if (!options.status && !cells.length && !selection && !notice && !subtitle) return null;
-    const overlayIdentity = [this.revision, view.epoch, selection?.id, notice?.expires];
+    const collection = this.collection && logInterrupted ? { ...this.collection, logInterrupted } : this.collection;
+    if (!options.status && !cells.length && !selection && !notice && !subtitle && !collection) return null;
+    const overlayIdentity = [this.revision, view.epoch, selection?.id];
+    if (!collection) overlayIdentity.push(notice?.expires);
     const subtitleKey = subtitle && JSON.stringify([this.revision, view.epoch,
       this.quest ? this.readingId : ordinary ? this.page.page_id :
         voice ? `active-voice:${this.activeVoice.id}` : `battle:${this.battle.occurrence_id}`,
@@ -410,7 +437,8 @@ class OverlayState {
     if (!options.gameplay) overlayIdentity.push(this.readingId, this.readingRevision, outcome, binding, detail,
       page?.visits, suppression);
     if (options.testTarget) overlayIdentity.push(target, targetBanner, page?.position_source);
-    const overlayKey = options.status || cells.length || selection || notice ? JSON.stringify(overlayIdentity) : null;
+    const overlayKey = collection ? JSON.stringify([overlayIdentity, collection, notice?.expires])
+      : options.status || cells.length || selection || notice ? JSON.stringify(overlayIdentity) : null;
     const contentKey = JSON.stringify([overlayKey, subtitleKey]);
     return {
       key: subtitle?.area ? JSON.stringify([contentKey, subtitle.area]) : contentKey,
@@ -427,6 +455,8 @@ class OverlayState {
       target,
       targetBanner,
       notice,
+      ...(collection ? { collection, overlayIdentity: JSON.stringify(overlayIdentity) } : {}),
+      ...(options.collection && ordinary ? { subtitlePage: this.page.page_id } : {}),
       subtitle,
       status: options.status ? [
         `Session ${session.session_id}   ${this.description

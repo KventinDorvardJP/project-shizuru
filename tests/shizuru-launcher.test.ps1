@@ -115,7 +115,7 @@ exit /b 0
                 $command = '--prefix overlay start -- --full-client --gameplay --yomitan --mouse-lookup --hybrid-ocr'
                 $subtitles = '--official-english --official-index .local/i42/reading.json.gz'
                 $tail = '--specimens --log'
-                $limits = '[512][4096][16]'
+                $limits = '[1024][8192][16]'
             }
             $gameplay = "$command $subtitles $tail"
             $gameplayWithoutSubtitles = "$command $tail"

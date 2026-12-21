@@ -71,8 +71,8 @@ try {
             $previousMiB = $env:SHIZURU_SPECIMEN_MIB
             $previousControls = $env:SHIZURU_SPECIMEN_CONTROLS
             try {
-                $env:SHIZURU_SPECIMEN_FILES = '512'
-                $env:SHIZURU_SPECIMEN_MIB = '4096'
+                $env:SHIZURU_SPECIMEN_FILES = '1024'
+                $env:SHIZURU_SPECIMEN_MIB = '8192'
                 $env:SHIZURU_SPECIMEN_CONTROLS = '16'
                 & $npm.Source --prefix overlay start -- --full-client $mode --yomitan --mouse-lookup --hybrid-ocr @subtitleArgs --specimens --log
                 $exitCode = $LASTEXITCODE

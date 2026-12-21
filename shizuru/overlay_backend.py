@@ -94,13 +94,26 @@ def run_rewrite_overlay_backend(frida, *, logging=False, lookup=False, english=N
 def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, specimens=None, ocr=False,
                         hybrid_ocr=False, official_index=None, auto_subtitles=False, mouse_lookup=None):
     collector_options = {}
+    collection = None
     viewport = None
     if specimens is not None or ocr or auto_subtitles:
         from .engines.phyre.sen3.sen3_specimens import ViewportHistory
         viewport = ViewportHistory()
     if specimens is not None:
         from .engines.phyre.sen3.sen3_specimens import SpecimenWriter
-        collector_options["specimen_factory"] = lambda *args: SpecimenWriter(specimens, *args, viewport=viewport, ocr=ocr)
+        collector_options["specimen_factory"] = lambda *args: SpecimenWriter(
+            specimens, *args, viewport=viewport, ocr=ocr, collection=collection)
+
+    def parent_event(event):
+        if event.get("type") == "subtitle-placement" and collection is not None:
+            collection.observe(event)
+        else:
+            viewport.add(event)
+
+    def emit_translation(event):
+        if collection is not None:
+            collection.observe(event)
+        emit(event)
 
     def emit_occurrence(event):
         if event["type"] == "translation-page":
@@ -111,6 +124,8 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
     @contextmanager
     def session(pid, image):
         def publish(event):
+            if collection is not None:
+                collection.observe(event)
             if event["type"] in ("position-ocr", "subtitle-area", "mouse-lookup", "active-voice-hook",
                                   "notebook", "notebook-hook", "notebook-native", "notebook-ocr",
                                   "book", "book-hook", "book-native", "book-ocr",
@@ -174,6 +189,9 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
             diagnostic.ocr = OcrFallback(diagnostic, pid, viewport, lookup, specimens.controls if specimens else 0,
                                          hybrid=hybrid_ocr, dictionary_ocr=ocr, subtitle_placement=auto_subtitles)
         identity = {"session_id": diagnostic.session_id, "pid": pid}
+        if collection is not None:
+            collection.attach({**identity, "game": sen3.GAME_ID, "executable": sen3.IMAGE_NAME,
+                               "executable_sha256": sen3.IMAGE_SHA256, "ocr": ocr, "hybrid_ocr": hybrid_ocr})
         if logging:
             identity.update(game=sen3.GAME_ID, executable=sen3.IMAGE_NAME, executable_sha256=sen3.IMAGE_SHA256)
         emit({"type": "session-start", **identity})
@@ -190,6 +208,8 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
                 translations.retire(diagnostic.session_id)
                 for provider in providers.values():
                     provider.retire(diagnostic.session_id)
+            if collection is not None:
+                collection.detach()
             emit({"type": "session-end", **identity})
 
     official = official_index is not None
@@ -205,13 +225,18 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
         source = positioning_source(**flags)
         mouse_source_error = f"could not load the optional CS3 mouse adapter ({error})"
 
-    with _transport(logging, viewport.add if viewport else None, acknowledge=lookup or official) as (emit, stop):
+    with _transport(logging, parent_event if viewport else None,
+                    acknowledge=lookup or official or specimens is not None) as (emit, stop):
+        if specimens is not None:
+            from .engines.phyre.sen3.sen3_collection import Collection
+            collection = Collection(partial(emit, final=True), official_index=official_index,
+                                    auto_subtitles=auto_subtitles)
         # Each surface has its own installation checks, latest request and lifetime.
         translations = None
         readers = {"active-voice": open_active_voice, "battle": open_battle, "quest": open_quest}
         providers = {}
         if official:
-            translations = PageTranslations(emit, output="official-en", provider="cs3-local")
+            translations = PageTranslations(emit_translation, output="official-en", provider="cs3-local")
             for surface in readers:
                 providers[surface] = PageTranslations(emit_occurrence, output="official-en", provider=f"cs3-{surface}")
         try:
@@ -222,3 +247,5 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
                 translations.close()
                 for provider in providers.values():
                     provider.close()
+            if collection is not None:
+                collection.close()

@@ -14,17 +14,26 @@ const { configureSurface, createSurface } = require('./surface.cjs');
 const { LookupState, popupRect } = require('./lookup-state.cjs');
 const { RewriteState, RewriteLookup } = require('./rewrite.cjs');
 const { sameVisibleSubtitle } = require('./subtitle-placement.js');
+const { collectionSettings, collectionEnvironment, finalizeCollection, PlacementRecorder } = require('./collection.cjs');
 
 const root = resolve(__dirname, '..');
 const python = join(root, '.venv', 'Scripts', 'python.exe');
 const presenter = join(__dirname, 'native', 'bin', 'Release', 'net10.0-windows', 'Presenter.exe');
 const controlPipe = process.argv.slice(2).find(arg => arg.startsWith('--control-pipe='))?.slice(15);
 const values = parseOptions(process.argv.slice(2).filter(arg => !arg.startsWith('--control-pipe=')));
-const { log: logMode } = values;
+let collection;
+try {
+  collection = collectionSettings(values, root);
+} catch (error) {
+  console.error(error.message);
+  app.exit(1);
+}
+const logMode = collection?.logMode ?? values.log;
 const rewrite = values.game === 'rewrite';
 const State = rewrite ? RewriteState : OverlayState;
 const state = new State({
   ...(rewrite ? { game: 'rewrite' } : {}),
+  ...(collection ? { collection: true } : {}),
   fullClient: Boolean(values['full-client']),
   gameplay: Boolean(values.gameplay),
   boundaries: !values.gameplay && !values['no-boundaries'],
@@ -36,6 +45,7 @@ const state = new State({
     : values['official-english'] ? { subtitlePosition: values['subtitle-position'] ?? 'auto' } : {}),
 });
 const autoSubtitles = state.options.subtitlePosition === 'auto';
+const placements = collection && state.options.subtitlePosition ? new PlacementRecorder(sendPlacement) : null;
 const lookup = rewrite ? new RewriteLookup() : new LookupState();
 const profile = join(root, '.local', 'overlay-electron');
 mkdirSync(profile, { recursive: true });
@@ -46,6 +56,7 @@ const overlayLayer = { concealCommand: 0, concealed: true };
 const subtitleLayer = { concealCommand: 7, concealed: true };
 const layers = [overlayLayer, subtitleLayer];
 let backendChild;
+let collectionEnv;
 let tracker;
 let stopping = false;
 let token = 0;
@@ -96,9 +107,19 @@ function overlayMessage(message, fullOnly = false) {
   log?.console('overlay', 'stderr', `${message}\n`, fullOnly);
 }
 
-function spawnChild(executable, parameters, label, source) {
+function sendPlacement(event) {
+  log.record(event.type, event);
+  const line = JSON.stringify(event) + '\n';
+  if (Buffer.byteLength(line) > 2048 || !backendChild?.stdin.writable) {
+    overlayMessage(`Placement evidence could not be forwarded for session ${event.session_id} page ${event.page_id}.`);
+    return;
+  }
+  backendChild.stdin.write(line);
+}
+
+function spawnChild(executable, parameters, label, source, env) {
   const child = spawn(executable, parameters, {
-    cwd: root, windowsHide: true, stdio: ['pipe', 'pipe', log ? 'pipe' : 'inherit'],
+    cwd: root, env, windowsHide: true, stdio: ['pipe', 'pipe', log ? 'pipe' : 'inherit'],
   });
   if (log) {
     forwardStream(child.stderr, process.stderr, message => log.console(source, 'stderr', message));
@@ -176,7 +197,11 @@ function conceal(layer) {
 }
 
 function renderLayer(layer, next, key) {
-  conceal(layer);
+  // Acknowledgements can arrive during a lookup. Keep the same page and
+  // popup on screen while replacing only its counters or notice.
+  if (!next?.collection || next.overlayIdentity !== layer.presented?.overlayIdentity || key === layer.presented?.key) {
+    conceal(layer);
+  }
   clearTimeout(layer.timeout);
   const { webContents } = layer.surface;
   layer.waiting = Boolean(key);
@@ -206,10 +231,12 @@ function updateSubtitle(next) {
   if ((subtitleLayer.scene?.key ?? null) === key) return;
   if (sameVisibleSubtitle(subtitleLayer.presented, next)) {
     subtitleLayer.scene.key = key;
+    if (next.subtitlePage) subtitleLayer.scene.evidenceArea = next.subtitle.area;
     frameTiming.equivalent_updates_skipped++;
     return;
   }
   renderLayer(subtitleLayer, next && { subtitle: next.subtitle, subtitleKey: next.subtitleKey,
+    ...(next.subtitlePage ? { subtitlePage: next.subtitlePage } : {}),
     ...(rewrite && next.subtitle ? { lookupGate: lookup.gate, sessionId: state.map.session_id, pageId: state.map.page_id } : {}),
     subtitleStatus: Boolean(next.status), width: next.width, height: next.height, epoch: next.epoch }, key);
 }
@@ -252,7 +279,8 @@ function update() {
     command(3, lookup.page ? lookup.gate : 0, state.view?.epoch ?? 0);
   }
   const selection = lookup.selection();
-  const next = state.scene(selection, undefined, { lookupHeld: targetLookupHeld, lookupBlocked: !lookup.page });
+  const next = state.scene(selection, undefined, { lookupHeld: targetLookupHeld, lookupBlocked: !lookup.page,
+    logInterrupted: collection && log.fd === undefined });
   const key = next?.overlayKey ?? null;
   if ((overlayLayer.scene?.key ?? null) !== key) {
     const targetKey = next?.target ? lookup.page.key : undefined;
@@ -272,6 +300,7 @@ function update() {
       wheel: Boolean(wheel), popupRect: rect }, key);
   }
   updateSubtitle(next);
+  placements?.observe(state, subtitleLayer.scene);
   clearTimeout(noticeTimeout);
   if (next?.notice) noticeTimeout = setTimeout(update, Math.max(1, Math.ceil(next.notice.expires - performance.now()) + 1));
 }
@@ -286,6 +315,10 @@ function suppressFrame(layer, reason) {
   clearTimeout(layer.timeout);
   layer.surface.webContents.stopPainting();
   conceal(layer);
+  if (layer.scene?.subtitlePage) {
+    layer.scene.frameError = reason;
+    placements.observe(state, layer.scene);
+  }
   if (rewrite && state.map) {
     if (layer === subtitleLayer) state.official = { state: 'unavailable', reason };
     else state.retire(reason);
@@ -358,6 +391,11 @@ function paint(layer, image) {
   }
   tracker.stdin.write(bitmap, error => {
     writingFrame = false;
+    if (!stopping && layer === subtitleLayer && scene.subtitlePage && layer.scene === scene) {
+      if (error) scene.frameError = 'presenter-write-failed';
+      else scene.submitted = true;
+      placements.observe(state, scene);
+    }
     if (error) {
       fail(error);
     } else {
@@ -379,6 +417,7 @@ function paint(layer, image) {
 async function stop(code) {
   if (stopping) return;
   stopping = true;
+  placements?.clear('shutdown');
   log?.record('overlay-stopping', { exit_code: code });
   const { surface } = overlayLayer;
   clearTimeout(mapTimeout);
@@ -416,18 +455,35 @@ async function stop(code) {
       child.kill();
       child.stderr?.destroy();
       finish();
-    }, 5000);
+    }, collection && child === backendChild ? 60000 : 5000);
     child.once(event, finish);
-    if (log && child === backendChild && (rewrite || state.options.lookup || state.options.subtitlePosition)) {
+    if (log && child === backendChild && (collection || rewrite || state.options.lookup || state.options.subtitlePosition)) {
       child.once('overlay-capture-stopped', finishAcknowledged);
       child.once('exit', finishAcknowledged);
       finishAcknowledged();
     }
     if (child.exitCode === null && child.signalCode === null) child.stdin.end();
   })));
+  if (collection && backendChild && backendChild.exitCode !== 0) {
+    overlayMessage('Collection backend did not exit cleanly. Some evidence may be incomplete.');
+    code = 1;
+  }
   log?.record('presentation-timing', frameTiming);
   log?.finish(code);
   for (const layer of layers) layer.surface?.destroy();
+  if (collection && backendChild?.pid) {
+    try {
+      if (backendChild.exitCode === null && backendChild.signalCode === null) {
+        throw new Error('Backend exit unconfirmed. Archive finalization deferred.');
+      }
+      console.error(`Finalizing private CS3 archives for collection ${collection.launch}.`);
+      await finalizeCollection(python, root, collectionEnv);
+    } catch (error) {
+      console.error(`Collection ${collection.launch} could not finish. ${error.message}`);
+      console.error('After exit, run .\\.venv\\Scripts\\python.exe -m shizuru.sen3_archive recover from the repository with the same collection root.');
+      code = 1;
+    }
+  }
   app.exit(code);
 }
 
@@ -510,9 +566,13 @@ async function start() {
   if (state.options.subtitlePosition) subtitleLayer.surface = createSurface();
   await Promise.all(layers.filter(layer => layer.surface).map(layer => {
     const renderer = layer.surface.webContents;
-    if (layer === subtitleLayer) renderer.ipc.on('subtitle-bounds', (event, id, bounds) => {
+    if (layer === subtitleLayer) renderer.ipc.on('subtitle-bounds', (event, id, bounds, decision) => {
       if (!stopping && event.senderFrame === renderer.mainFrame && layer.scene?.token === id) {
         layer.scene.subtitleBounds = bounds;
+        if (layer.scene.subtitlePage) {
+          layer.scene.subtitleDecision = decision;
+          placements.observe(state, layer.scene);
+        }
       }
     });
     renderer.on('paint', (_event, _dirty, image) => paint(layer, image));
@@ -657,9 +717,19 @@ async function start() {
       resolve(root, values['official-index'] ?? '.local/cs3-localization.json.gz'));
   }
   if (autoSubtitles) parameters.push('--overlay-auto-subtitles');
-  backendChild = spawnChild(python, parameters, 'Capture backend', 'backend');
+  if (collection) collectionEnv = collectionEnvironment(collection, log, state.options.subtitlePosition);
+  backendChild = spawnChild(python, parameters, 'Capture backend', 'backend', collectionEnv);
   sendViewport();
   readEvents(backendChild, event => {
+    if (event.type === 'collection-counts') {
+      if (!collection) return;
+      log.record(event.type, event);
+      if (!stopping) {
+        state.backend(event);
+        update();
+      }
+      return;
+    }
     if (event.type === 'overlay-capture-stopped') {
       backendChild.captureStopped = true;
       backendChild.emit('overlay-capture-stopped');
@@ -785,7 +855,9 @@ if (!controlPipe) {
     const revision = spawnSync('git', ['rev-parse', 'HEAD'], {
       cwd: root, encoding: 'utf8', windowsHide: true, timeout: 2000,
     });
-    log = new DiagnosticLog(join(root, '.local', 'logs'), logMode, {
+    if (collection && !values.log) console.error('CS3 specimen collection includes a private failure log (--log=failed).');
+    log = new DiagnosticLog(collection?.logs ?? join(root, '.local', 'logs'), logMode, {
+      ...(collection ? { collection_launch: collection.launch } : {}),
       git_head: revision.status === 0 ? revision.stdout.trim() : 'unknown',
       electron: process.versions.electron ?? 'unknown',
       shadow_native: Boolean(values['shadow-native']),

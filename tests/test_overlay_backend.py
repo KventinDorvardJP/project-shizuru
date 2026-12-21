@@ -1,7 +1,9 @@
 import io
 import json
+import os
 from pathlib import Path
 from queue import Queue
+from tempfile import TemporaryDirectory, TemporaryFile
 from threading import Event
 import unittest
 from unittest.mock import Mock, patch
@@ -11,6 +13,105 @@ from shizuru import overlay_backend
 
 
 class OverlayBackendTests(unittest.TestCase):
+    def test_collection_receives_dialogue_translation_placement_and_final_writer_receipt_before_ack(self):
+        from shizuru.engines.phyre.sen3.sen3_collection import session_evidence
+        from shizuru.engines.phyre.sen3.sen3_specimens import SpecimenLimits
+
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        index = root / "fixture-index"
+        index.write_bytes(b"fixture")
+        stdin = self.enterContext(TemporaryFile())
+        protocol = io.StringIO()
+        thread = Mock()
+        translated = Queue()
+        write = protocol.write
+
+        def record(line):
+            write(line)
+            event = json.loads(line)
+            if event["type"] == "translation-page":
+                translated.put(event)
+            return len(line)
+
+        protocol.write = record
+        launch = "d" * 32
+        writer = Mock()
+
+        def capture(frida, adapter, *, source, overlay, stop, specimen_factory):
+            with overlay(123, root / "game.exe") as diagnostic:
+                session = diagnostic.session_id
+                specimen_factory(session, 123, source)
+                collection = writer.call_args.kwargs["collection"]
+                self.assertEqual(collection.launch, launch)
+                for page in (1, 2):
+                    diagnostic.handle({"type": "dialogue", "game": adapter.GAME_ID, "text": "文",
+                                       "pageId": page, "script_identity": {"pc": page}})
+                    self.assertEqual(translated.get(timeout=3)["page_id"], page)
+                    diagnostic.handle({"type": "page-runs", "pageId": page, "dismissalBound": True,
+                                       "runs": [{"text": "文", "x": 10, "y": 10, "height": 30, "advances": [20]}]})
+                # The parent can send a presentation decision immediately before closing stdin.
+                stdin.write(json.dumps({"type": "subtitle-placement", "session_id": session, "page_id": 2,
+                                        "state": "unavailable", "reason": "no-safe-edge", "eligible": True,
+                                        "position": "auto"}).encode() + b"\n")
+                stdin.seek(0)
+                thread.call_args.kwargs["target"]()
+                self.assertTrue(stop.is_set())
+                diagnostic.clear()
+                # The specimen drain runs after EOF. These are durable control receipts.
+                for page in (1, 2):
+                    collection.saved({"session": {"session_id": session, "collection_launch": launch},
+                                      "native": {"page_id": page, "record_id": page, "final": True, "kind": "control"}})
+
+        def lookup(identity):
+            if identity["pc"] == 1:
+                return {"state": "unavailable", "reason": "command-unmapped"}
+            return {"state": "available", "text": "fixture"}
+
+        with (
+            patch.dict(os.environ, {"SHIZURU_COLLECTION_ROOT": str(root), "SHIZURU_COLLECTION_LAUNCH": launch}),
+            patch.object(overlay_backend.sys, "stdout", protocol),
+            patch.object(overlay_backend.sys, "stdin", stdin),
+            patch.object(overlay_backend.sys, "stderr", io.StringIO()),
+            patch.object(overlay_backend, "Thread", thread),
+            patch.object(overlay_backend, "run_capture", side_effect=capture),
+            patch.object(overlay_backend, "open_official_english", return_value=lookup),
+            patch("shizuru.engines.phyre.sen3.sen3_specimens.SpecimenWriter", writer),
+            patch("shizuru.engines.phyre.sen3.sen3_ocr.OcrFallback"),
+        ):
+            overlay_backend.run_overlay_backend(Mock(), logging=True, specimens=SpecimenLimits(),
+                                                official_index=index, auto_subtitles=True)
+
+        rows = list(map(json.loads, protocol.getvalue().splitlines()))
+        reports = [r for r in rows if r["type"] == "collection-counts"]
+        self.assertEqual(reports[0]["pending"]["total"], 0)
+        self.assertEqual(reports[-1]["session"], {"total": 2, "native": 0, "english": 1, "placement": 1})
+        self.assertEqual(reports[-1]["gaps"], 0)
+        self.assertEqual(rows[-1], {"type": "overlay-capture-stopped"})
+        session = next(r["session_id"] for r in rows if r["type"] == "session-start")
+        evidence = session_evidence(root, session)
+        self.assertEqual(evidence["metadata"]["index"]["path"], str(index))
+        self.assertEqual(evidence["occurrences"][1]["reasons"], {"placement": "no-safe-edge"})
+
+    def test_collector_off_does_not_initialize_accounting_or_open_collection_root(self):
+        protocol = io.StringIO()
+
+        def capture(frida, adapter, *, source, overlay, stop):
+            with overlay(123, None) as diagnostic:
+                diagnostic.handle({"type": "dialogue", "game": adapter.GAME_ID, "text": "試験", "pageId": 1})
+
+        with (
+            patch.object(overlay_backend.sys, "stdout", protocol),
+            patch.object(overlay_backend.sys, "stderr", io.StringIO()),
+            patch.object(overlay_backend, "Thread"),
+            patch.object(overlay_backend, "run_capture", side_effect=capture),
+            patch("shizuru.engines.phyre.sen3.sen3_collection.Collection") as collection,
+            patch("shizuru.engines.phyre.sen3.sen3_archive.collection_root") as root,
+        ):
+            overlay_backend.run_overlay_backend(Mock())
+        collection.assert_not_called()
+        root.assert_not_called()
+        self.assertNotIn("collection-counts", protocol.getvalue())
+
     def test_optional_mouse_source_failure_preserves_capture_and_keyboard_events(self):
         protocol = io.StringIO()
         mouse = UUID("11e78a42-e305-4189-840e-241c6b92ce5b")

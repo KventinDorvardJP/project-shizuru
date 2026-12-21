@@ -236,7 +236,7 @@ The overlay requires a rebuilt native presenter after updating to issue #11. [Po
 
 ### Automatic native failure specimens
 
-Enable the private recorder before playing. It captures prepared source, timed parser and draw samples, and the existing positioning decisions. It saves failures automatically and keeps a few successful comparisons. `--shadow-native` also records shadow mapper decisions when enabled.
+Enable the private recorder before playing. It captures prepared source, timed parser and draw samples, and positioning decisions. In the CS3 overlay it also tracks [native mapping, official English and subtitle placement failures](docs/specifications/cs3-native-specimens.md#session-and-pending). `--shadow-native` adds shadow mapper decisions for inspection.
 
 ```powershell
 .\.venv\Scripts\python.exe -m shizuru --native-positioning --specimens
@@ -244,7 +244,7 @@ npm.cmd --prefix overlay run build:native
 npm.cmd --prefix overlay start -- --full-client --yomitan --specimens
 ```
 
-Files go to the Git-ignored `.local/cs3-specimens/` directory. They can contain original dialogue and native memory excerpts. The recorder defaults to 24 files and 16 MiB of completed specimens, with up to four successful comparisons. Set `SHIZURU_SPECIMEN_FILES`, `SHIZURU_SPECIMEN_MIB` or `SHIZURU_SPECIMEN_CONTROLS` before launching to change the limits. The terminal reports the directory, write errors and shutdown totals.
+The rolling store at `.local/cs3-specimens/` defaults to 24 records and 16 MiB with up to four successful comparisons. Set `SHIZURU_SPECIMEN_FILES`, `SHIZURU_SPECIMEN_MIB` or `SHIZURU_SPECIMEN_CONTROLS` before a direct launch to change the limits. Private [session archives](docs/specifications/cs3-native-specimens.md#archives-and-recovery) at `.local/cs3-collection/archives/` are separate and grow with play. They can contain original dialogue, native memory excerpts, logs and game images. Keep these directories local. The native console command saves diagnostic packets without contributing to overlay failure counts.
 
 Add `--ocr` to an overlay launch with `--specimens` to save the first eligible game-window frame for an occurrence, even when localization fails. The resulting private `.bgra.gz` sidecars share a 64 MiB default retention budget with their metadata. The offline reader can extract verified original pixels with `--extract-bgra`. [Build the OCR helper](#optional-cs3-ocr-fallback) · [Specimen format and replay](docs/specifications/cs3-native-specimens.md#version-2-with-ocr)
 
@@ -445,13 +445,13 @@ Set the CS3 launcher to **Fullscreen**, with a 1920 × 1080 resolution on a 1920
 After building both Windows components and setting up Yomitan and Japanese OCR, launch from the repository root:
 
 ```powershell
-$env:SHIZURU_SPECIMEN_FILES = '512'
-$env:SHIZURU_SPECIMEN_MIB = '4096'
+$env:SHIZURU_SPECIMEN_FILES = '1024'
+$env:SHIZURU_SPECIMEN_MIB = '8192'
 $env:SHIZURU_SPECIMEN_CONTROLS = '16'
 npm.cmd --prefix overlay start -- --full-client --gameplay --yomitan --ocr --specimens
 ```
 
-`--gameplay` keeps the idle view clear. Hold **Shift** for the selected character border and Yomitan, and release it to dismiss them. A current native positioning failure briefly shows a small notice at the top right, including when OCR can still provide lookup. Use the diagnostic launch above for all-cell outlines, indices and a persistent status panel. The specimens command uses session-local environment settings and keeps evidence in `.local/cs3-specimens/`. The byte limit covers both compressed metadata and original pixel sidecars. Omit `--specimens` to play without recording evidence. [Retention limits and replay](docs/specifications/cs3-native-specimens.md#operational-limits)
+Hold **Shift** for the selected character border and Yomitan, and release it to dismiss them. A native positioning failure briefly shows a notice at the top right, including when OCR supplies lookup. Collection keeps the failure counts in that corner between pages. Use `--indices` for all-cell outlines, indices and a persistent status panel. Omit `--specimens` to play without the recorder, its counters or session archives. [Retention limits and replay](docs/specifications/cs3-native-specimens.md#operational-limits)
 
 In OBS, Display Capture can include the desktop overlay in the stream. Game Capture and Window Capture targeting CS3 alone capture the game source separately from Shizuru's desktop window. Use local preview to check what your scene includes. [OBS Display Capture](https://obsproject.com/kb/display-capture-sources) · [Game Capture](https://obsproject.com/kb/game-capture-source) · [Window Capture](https://obsproject.com/kb/window-capture-sources)
 
@@ -489,7 +489,11 @@ npm.cmd --prefix overlay start -- --game rewrite --full-client --yomitan --gamep
 npm.cmd --prefix overlay start -- --full-client --gameplay --yomitan --mouse-lookup --hybrid-ocr --official-english --official-index .local/i42/reading.json.gz --specimens --log
 ```
 
-All CS3 presets save [private specimens](docs/specifications/cs3-native-specimens.md#operational-limits) in `.local/cs3-specimens/`. The recorder keeps up to 512 specimens and 4096 MiB including image sidecars. Failures take priority, with at most 16 successful comparisons. Use the explicit npm command for other options, including [agent-assisted tests](#agent-assisted-live-validation) without collection.
+All CS3 presets enable collection. From the repository root, `.\tools\shizuru.ps1 -sen3` works without an alias. The active limits are **1,024 records, 8,192 MiB including images and 16 native comparison records**. Use the explicit npm command for custom options, including [agent-assisted tests](#agent-assisted-live-validation) without collection.
+
+**Reading the counters.** Session counts saved failures since launch. Pending includes all unassessed failures across launches. A page can contribute to several rows and only once to the unique total. A count can arrive after you advance, and a later recovery can revise it. Green at 50, yellow at 100 and orange at 200 are reminders only. Keep playing as usual. If the panel reports gaps, keep the files and note the session and page if available.
+
+**Ending play.** Press **Ctrl+C** once and let the terminal finish verifying each session archive. It reports archive size, remaining free space and any problems. Archives have no automatic deletion. Restarting preserves Pending. Kagari can [freeze a batch, preview it and mark only owner-accepted results processed](docs/specifications/cs3-native-specimens.md#assessment-workflow). See [recovery](docs/specifications/cs3-native-specimens.md#archives-and-recovery) if a write or shutdown was interrupted.
 
 **One-time CS3 setup.** Install the [overlay and presenter](#live-diagnostic-character-boundaries), configure [Yomitan and a dictionary](#in-game-yomitan-lookup) and set up [Windows OCR](#optional-cs3-ocr-fallback) and [hybrid OCR](#opt-in-hybrid-ocr-trial). For subtitles, the launcher selects `.local/i42/reading.json.gz` even if a default index exists. [Prepare or upgrade that file](docs/specifications/cs3-local-official-english.md#prepare-and-check-an-installation) to v5 for the full set of supported pages. With `-nosubs`, the launcher omits both `--official-english` and `--official-index <path>`.
 
@@ -564,7 +568,7 @@ npm.cmd --prefix overlay start -- --full-client --indices --log
 npm.cmd --prefix overlay start -- --full-client --indices --log=failed
 ```
 
-Omit the logging option to run without a log. Both modes keep the usual terminal output and print the exact path of the new log. Files are UTF-8 JSON Lines under the repository's git-ignored `.local/logs/` directory. Names use the local start time and mode, such as `2026-12-05_08-50-41_full.log`. Launches in the same second get a numeric suffix when needed. Shizuru retains files locally until you remove them.
+Omit both the logging option and `--specimens` to run without a log. CS3 overlay collection defaults to `--log=failed` when no mode is given. The everyday launcher selects `--log`. Both modes keep the usual terminal output and print the exact path of the new log. Files are UTF-8 JSON Lines under the repository's git-ignored `.local/logs/` directory. Names use the local start time and mode, such as `2026-12-05_08-50-41_full.log`. Launches in the same second get a numeric suffix when needed. Shizuru retains files locally until you remove them.
 
 - `--log` saves application-forwarded dialogue, backend and presenter diagnostics, overlay messages, geometry failures and the session summary. Console records identify the source and stream. A forwarded stream can span records. Concatenate its `message` strings in file order to recover the text, including original line breaks.
 - `--log=failed` saves lifecycle and overlay diagnostics, final geometry failure records and the same session totals. Each failure has the capture session and page ID, the Japanese page, outcome, reason and available diagnostic details. JSON `null` means a field was unavailable. A visit count of `0` is an explicit measurement. Successful dialogue still goes to the terminal.
@@ -576,7 +580,7 @@ The final `session-summary` record includes numeric fields and a readable messag
 - **Retired or interrupted** counts pages that close, are replaced or lose their capture session before a conclusive result.
 - **Unresolved at shutdown** counts a page still pending when the overlay shuts down.
 
-The summary reports sampled/observed and sampled/conclusive as counts, including on zero-page runs. Conclusive is sampled plus failed. Presentation suppression has its own totals for unique occurrences and for each observed reason, so one page can contribute to several suppression reasons. Focus loss, minimize and unsupported viewports alone leave the backend geometry outcome unchanged. The counts describe the logged run.
+The summary reports sampled/observed and sampled/conclusive as counts, including on zero-page runs. Conclusive is sampled plus failed. Presentation suppression has its own totals for unique occurrences and for each observed reason, so one page can contribute to several suppression reasons. Focus loss, minimize and unsupported viewports alone leave the backend geometry outcome unchanged. This summary describes the logged geometry outcomes. With collection enabled, `collection-counts` records the separate Session and Pending totals, which also include native misses recovered by OCR and failures specific to English or its placement.
 
 The header records overlay settings, Electron version and Git HEAD when available. Capture starts identify the verified game executable by SHA-256. Git HEAD identifies the checked-out commit and excludes local edits. The file covers application-owned forwarding after logging starts. npm and launcher output, operating-system messages, Chromium diagnostics written directly to stderr and failures before the logger starts can appear outside the file. Normal shutdown and Ctrl+C drain the owned streams and close the file. A crash, forced termination, drain timeout or I/O failure can leave an incomplete log. File errors appear in the terminal while capture can continue.
 

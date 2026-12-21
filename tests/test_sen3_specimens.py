@@ -1,4 +1,6 @@
+import hashlib
 import io
+import json
 import os
 import random
 import struct
@@ -77,28 +79,40 @@ class SpecimenWriterTest(unittest.TestCase):
     def writer(self, directory, limits=None):
         return SpecimenWriter(limits or SpecimenLimits(), "a" * 32, 123, "bundle", directory=directory)
 
+    @staticmethod
+    def migrated(directory):
+        backup = directory / ".collection" / "legacy" / "specimens"
+        backup.mkdir(parents=True)
+        files = {}
+        for path in directory.glob("*.gz"):
+            data = path.read_bytes()
+            (backup / path.name).write_bytes(data)
+            files["specimens/" + path.name] = {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+        (backup.parent / "inventory.json").write_text(json.dumps({"version": 1, "files": files}))
+
     def test_gameplay_retention_caps_and_failure_priority_in_a_large_directory(self):
-        with patch.dict(os.environ, {"SHIZURU_SPECIMEN_FILES": "512", "SHIZURU_SPECIMEN_MIB": "4096",
+        with patch.dict(os.environ, {"SHIZURU_SPECIMEN_FILES": "1024", "SHIZURU_SPECIMEN_MIB": "8192",
                                      "SHIZURU_SPECIMEN_CONTROLS": "16"}):
             limits = SpecimenLimits.from_environment(ocr=True)
-        self.assertEqual(limits, SpecimenLimits(512, 4 * 1024**3, 16))
+        self.assertEqual(limits, SpecimenLimits(1024, 8 * 1024**3, 16))
         with TemporaryDirectory() as temporary, redirect_stderr(io.StringIO()):
             directory = Path(temporary)
             old = f"cs3-100-{'b' * 32}"
-            for index in range(512):
+            for index in range(1024):
                 stem = f"{old}-{index:06d}"
-                kind = "control" if index >= 496 else "failure"
+                kind = "control" if index >= 1008 else "failure"
                 (directory / f"{stem}-{kind}.json.gz").write_bytes(b"metadata")
                 (directory / f"{stem}.bgra.gz").write_bytes(b"pixels")
             orphan = directory / f"{old}-999999.bgra.gz"
             orphan.touch()
+            self.migrated(directory)
             writer = self.writer(directory, limits)
             writer.submit(packet(1))
             writer.close()
-            self.assertEqual(len(list(directory.glob("*.json.gz"))), 512)
+            self.assertEqual(len(list(directory.glob("*.json.gz"))), 1024)
             self.assertEqual(len(list(directory.glob("*-control.json.gz"))), 15)
-            self.assertEqual(len(list(directory.glob("*-failure.json.gz"))), 497)
-            self.assertFalse((directory / f"{old}-000496.bgra.gz").exists())
+            self.assertEqual(len(list(directory.glob("*-failure.json.gz"))), 1009)
+            self.assertFalse((directory / f"{old}-001008.bgra.gz").exists())
             self.assertTrue((directory / f"{old}-000000.bgra.gz").exists())
             self.assertFalse(orphan.exists())
             self.assertEqual(writer.stats["pruned"], 1)
@@ -152,6 +166,7 @@ class SpecimenWriterTest(unittest.TestCase):
             control_image.write_bytes(bytes(1000))
             (directory / f"{old}-000001-failure.json.gz").write_bytes(b"metadata")
             (directory / f"{old}-000002-control.json.gz").write_bytes(b"metadata")
+            self.migrated(directory)
             writer = self.writer(directory, SpecimenLimits(files=512, bytes=2400, controls=16))
             writer.submit(packet(1))
             writer.close()

@@ -6,13 +6,14 @@ import json
 import os
 import re
 from collections import OrderedDict, deque
-from contextlib import contextmanager
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from threading import Condition, Lock, Thread
 from time import perf_counter_ns, time_ns
 
 from . import sen3
+from .sen3_archive import ERRORS, SessionArchive, collection_root, directory_lock
 from shizuru.capture import status
 
 SCHEMA = "shizuru.cs3-native-specimen"
@@ -104,33 +105,34 @@ class ViewportHistory:
                 "changes": during, "history_evicted": evicted}
 
 
-@contextmanager
-def directory_lock(directory):
-    # One short cross-process lock protects pruning and atomic replacement.
-    import msvcrt
-
-    with (directory / ".write-lock").open("a+b") as lock:
-        lock.seek(0)
-        msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-        try:
-            yield
-        finally:
-            lock.seek(0)
-            msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
-
-
 class SpecimenWriter:
     """The Frida receiver enqueues snapshots. Only this worker compresses or touches disk."""
 
-    def __init__(self, limits, session_id, pid, source, viewport=None, *, directory=SPECIMEN_DIRECTORY, ocr=False):
+    def __init__(self, limits, session_id, pid, source, viewport=None, *, directory=None, ocr=False, collection=None):
+        # Keep callers supplying a standalone diagnostic directory completely isolated.
+        if isinstance(getattr(collection, "root", None), Path):
+            root = collection.root
+            directory = directory or root / "active"
+        elif directory is not None and directory != SPECIMEN_DIRECTORY:
+            root = directory / ".collection"
+        else:
+            root = collection_root()
+        if directory is None:
+            directory = root / "active" if "SHIZURU_COLLECTION_ROOT" in os.environ else SPECIMEN_DIRECTORY
         self.directory = directory
+        self.collection = collection
         self.limits = limits
         self.viewport = viewport
         self.pixel_enabled = ocr
         self.identity = {"session_id": session_id, "pid": pid, "started_unix_ns": str(time_ns()),
                          "executable": sen3.IMAGE_NAME, "executable_sha256": sen3.IMAGE_SHA256,
                          "observer_bundle_sha256": hashlib.sha256(source.encode("utf-8")).hexdigest()}
+        if collection is not None:
+            self.identity["collection_launch"] = collection.launch
+        self.archive = SessionArchive(root, self.identity, accounting=collection is not None)
         self.pending = OrderedDict()
+        self.finalized = set()
+        self.archived_images = {}
         self.condition = Condition()
         self.closing = False
         self.positions = OrderedDict()
@@ -146,6 +148,10 @@ class SpecimenWriter:
         self.worker.start()
         status(f"CS3 specimens enabled. Local directory {directory}")
 
+    def _gap(self, reason):
+        if self.collection is not None:
+            self.collection.gap(reason)
+
     def position(self, event):
         page = event.get("page_id")
         if page is None:
@@ -156,6 +162,9 @@ class SpecimenWriter:
         summary = {key: value for key, value in event.items()
                    if key not in {"cells", "text", "lookup_text", "lookup_indices", "native_lines"}}
         summary.update(cell_count=len(event.get("cells", ())), received_qpc_ns=str(perf_counter_ns()))
+        if event.get("state") == "sampled" and event.get("position_source") == "native-qualified" and event.get("cells"):
+            summary["in_bounds"] = all(0 <= cell["left"] < cell["right"] <= 1920
+                                       and 0 <= cell["top"] < cell["bottom"] <= 1080 for cell in event["cells"])
         if len(history) == 12:
             obsolete = next((i for i, item in enumerate(history) if item.get("position_source") == "ocr"), 0)
             del history[obsolete]
@@ -180,9 +189,13 @@ class SpecimenWriter:
             self.submit(packet)
 
     def submit(self, packet):
+        if packet["transport"]["dropped"] > self.transport["dropped"]:
+            self._gap("transport-dropped")
         self.transport = {key: max(self.transport[key], packet["transport"][key]) for key in self.transport}
         page = packet["page_id"]
         if self.pixel_enabled and page is not None:
+            if self.packets.get(page, {}).get("final") and not packet["final"]:
+                return
             self.packets[page] = packet
             self.packets.move_to_end(page)
             if len(self.packets) > 12:
@@ -225,12 +238,16 @@ class SpecimenWriter:
         key = packet["record_id"]
         with self.condition:
             if self.closing:
+                self._gap("writer-closed")
                 return
             if key in self.pending:
                 self.stats["queue_coalesced"] += 1
+                if self.pending[key]["native"]["final"] and not packet["final"]:
+                    return
             elif len(self.pending) >= 4:
                 control = next((other for other, item in self.pending.items() if item["native"]["kind"] == "control"), None)
                 self.stats["queue_dropped"] += 1
+                self._gap("writer-queue-dropped")
                 if control is None and packet["kind"] == "control":
                     return
                 self.pending.pop(control if control is not None else next(iter(self.pending)))
@@ -247,6 +264,33 @@ class SpecimenWriter:
                 "frame": {"compositor_ns": stamp}, "image_candidate": False}
 
     def _consume(self):
+        self.archive_error = None
+        with ExitStack() as stack:
+            try:
+                if stack.enter_context(self.archive.open(self.directory)):
+                    self._gap("migration-required")
+                    status("CS3 specimens include unarchived files. Verify legacy migration before pruning.")
+            except ERRORS as error:
+                # Never retain or re-raise a worker exception. Its traceback can keep
+                # every queued artifact and the original BGRA buffers alive.
+                self.archive_error = str(error)
+                self._gap("archive-unavailable")
+                status(f"CS3 archive unavailable: {error}. Rolling files will be preserved.")
+            self._drain()
+            if self.archive_error is None:
+                try:
+                    self.archive.finish(self._summary())
+                except ERRORS as error:
+                    self._failed(error)
+                    status("CS3 archive unfinished. Check disk and retry -m shizuru.sen3_archive recover after shutdown.")
+
+    def _failed(self, error):
+        self.stats["disk_errors"] += 1
+        self._gap("specimen-write-failed")
+        if self.stats["disk_errors"] == 1:
+            status(f"CS3 specimen write failed ({type(error).__name__}): {error}")
+
+    def _drain(self):
         while True:
             with self.condition:
                 self.condition.wait_for(lambda: self.pending or self.closing)
@@ -257,10 +301,8 @@ class SpecimenWriter:
             started = perf_counter_ns()
             try:
                 self._save(artifact)
-            except (OSError, ValueError, OverflowError) as error:
-                self.stats["disk_errors"] += 1
-                if self.stats["disk_errors"] == 1:
-                    status(f"CS3 specimen write failed ({type(error).__name__}): {error}")
+            except ERRORS as error:
+                self._failed(error)
             finally:
                 elapsed = perf_counter_ns() - started
                 self.stats["save_attempts"] += 1
@@ -279,11 +321,10 @@ class SpecimenWriter:
                     metadata.setdefault(stem, []).append((filename, match[1], entry.stat()))
                 elif match := PIXEL_NAME.fullmatch(filename):
                     images[match[1]] = entry.stat().st_size
-                elif filename.endswith(".partial") and (FILE_NAME.fullmatch(filename[:-8]) or
-                                                        PIXEL_NAME.fullmatch(filename[:-8])):
-                    (self.directory / filename).unlink()
         for stem in images.keys() - metadata.keys():
-            (self.directory / f"{stem}.bgra.gz").unlink()
+            path = self.directory / f"{stem}.bgra.gz"
+            self.archive.require_backup(path)
+            path.unlink()
         files = []
         for stem, checkpoints in metadata.items():
             # An interrupted change of classification can leave both metadata names.
@@ -291,36 +332,50 @@ class SpecimenWriter:
             checkpoints.sort(key=lambda entry: entry[2].st_mtime_ns, reverse=True)
             filename, kind, info = checkpoints[0]
             for duplicate, _, _ in checkpoints[1:]:
-                (self.directory / duplicate).unlink()
+                path = self.directory / duplicate
+                self.archive.require_backup(path)
+                path.unlink()
             files.append((stem, self.directory / filename, kind, info.st_size + images.get(stem, 0)))
         return files
 
     def _save(self, artifact):
+        if self.archive_error is not None:
+            raise OSError(self.archive_error)
         packet = artifact["native"]
         kind = packet["kind"]
+        if (type(packet["record_id"]) is not int or packet["record_id"] <= 0 or kind not in ("failure", "control")
+                or type(packet["final"]) is not bool):
+            raise ValueError("Invalid CS3 specimen identity")
+        if not packet["final"] and packet["record_id"] in self.finalized:
+            self.stats["skipped"] += 1
+            return
         pixels = artifact.pop("_pixels", None)
-        if self.directory == SPECIMEN_DIRECTORY and self.directory.resolve() != SPECIMEN_DIRECTORY:
-            raise OSError("the default specimen directory must be the local ignored repository directory")
-        self.directory.mkdir(parents=True, exist_ok=True)
         session = self.identity
         name = f"cs3-{session['started_unix_ns']}-{session['session_id']}-{packet['record_id']:06d}"
         destination = self.directory / f"{name}-{kind}.json.gz"
         temporary = self.directory / f"{name}-{kind}.json.gz.partial"
         image = self.directory / f"{name}.bgra.gz"
+        sidecar = self.archive.specimens / image.name
+        image_bytes, new_image = self._image(artifact, pixels, sidecar)
+        compressed = self._metadata(artifact)
+        self.archive.save(destination, compressed, sidecar, new_image)
+        if packet["final"]:
+            self.finalized.add(packet["record_id"])
+        if new_image is not None:
+            self.archived_images[image.name] = artifact["ocr_frame"]["image"]
+        if self.collection is not None:
+            self.collection.saved(artifact)
+        # Only a verified archive permits an acknowledgement or changes to rolling data.
+        size_incoming = len(compressed) + image_bytes
+        if size_incoming > self.limits.bytes:
+            self.stats["skipped"] += 1
+            return
+        if self.directory.resolve() != self.directory:
+            raise OSError("the active CS3 specimen directory must not be redirected")
+        self.directory.mkdir(parents=True, exist_ok=True)
         previous = None
         with directory_lock(self.directory):
             inventory = self._inventory()
-            image_bytes, new_image = self._image(artifact, pixels, image)
-            compressed = self._metadata(artifact)
-            if image_bytes + len(compressed) > self.limits.bytes and image_bytes:
-                artifact["ocr_frame"]["image"] = {"state": "omitted-byte-limit"}
-                self.stats["image_omitted"] += 1
-                image_bytes, new_image = 0, None
-                compressed = self._metadata(artifact)
-            if len(compressed) > self.limits.bytes:
-                self.stats["skipped"] += 1
-                return
-            size_incoming = len(compressed) + image_bytes
             files = []
             for stem, path, label, size in inventory:
                 if stem == name:
@@ -347,29 +402,32 @@ class SpecimenWriter:
                     self.stats["pruned"] += 1
                 self.stats["skipped"] += 1
                 return
+            # Check every pair before dropping either member, including across sessions.
+            for victim in victims:
+                self._protected(victim)
+            if previous is not None:
+                self.archive.require_backup(previous)
+            if image.is_file():
+                self.archive.require_backup(image)
             try:
-                if new_image is not None:
+                if image_bytes and not image.exists():
+                    part = image.with_suffix(".gz.partial")
                     try:
-                        part = image.with_suffix(".gz.partial")
-                        part.write_bytes(new_image)
+                        part.write_bytes(new_image if new_image is not None else sidecar.read_bytes())
                         part.replace(image)
                         self.stats["images_written"] += 1
-                        self.stats["image_bytes_written"] += len(new_image)
-                    except OSError:
-                        self.stats["disk_errors"] += 1
-                        self.stats["image_omitted"] += 1
-                        artifact["ocr_frame"]["image"] = {"state": "image-write-failed"}
-                        compressed = self._metadata(artifact)
+                        self.stats["image_bytes_written"] += image_bytes
                     finally:
                         part.unlink(missing_ok=True)
                 temporary.write_bytes(compressed)
                 temporary.replace(destination)
+                self.archive.rolling_installed(destination.name)
                 if not image_bytes:
                     image.unlink(missing_ok=True)
                 if previous is not None and previous != destination:
                     previous.unlink()
                 for victim in victims:
-                    self._remove(victim)
+                    self._remove(victim, checked=True)
                     self.stats["pruned"] += 1
             finally:
                 temporary.unlink(missing_ok=True)
@@ -383,20 +441,22 @@ class SpecimenWriter:
         attempt = next((attempt for attempt in ocr["attempts"] if attempt.get("image_candidate")), None)
         if attempt is None:
             return 0, None
-        if path.exists() and pixels is None:
-            # Reuse the installed hash and size on a later checkpoint after raw cache eviction.
-            for kind in ("failure", "control"):
-                prior = self.directory / f"{path.name[:-8]}-{kind}.json.gz"
-                if prior.exists():
-                    with gzip.open(prior, "rb") as stream:
-                        ocr["image"] = json.loads(stream.read(MAX_PACKET))["ocr_frame"]["image"]
-                    return path.stat().st_size, None
+        if image := self.archived_images.get(path.name):
+            # Never relabel an earlier crop with a later attempt or a different raw hash.
+            if (image["attempt"] != attempt["attempt"]
+                    or pixels is not None and image["sha256"] != hashlib.sha256(pixels).hexdigest()):
+                raise ValueError("Conflicting CS3 archived image identity")
+            ocr["image"] = image
+            return image["compressed_bytes"], None
         if pixels is None:
             ocr["image"] = {"state": "pixel-cache-evicted"}
             self.stats["image_omitted"] += 1
+            self._gap("pixel-cache-evicted")
             return 0, None
-        compressed = None if path.exists() else gzip.compress(pixels, compresslevel=1, mtime=0)
-        size = path.stat().st_size if compressed is None else len(compressed)
+        if not 0 < len(pixels) <= 1920 * 1080 * 4:
+            raise ValueError("Invalid CS3 specimen image size")
+        compressed = gzip.compress(pixels, compresslevel=1, mtime=0)
+        size = len(compressed)
         ocr["image"] = {"state": "stored", "file": path.name, "sha256": hashlib.sha256(pixels).hexdigest(),
                         "format": "BGRA8", "attempt": attempt["attempt"], "bytes": len(pixels), "compressed_bytes": size}
         return size, compressed
@@ -416,16 +476,32 @@ class SpecimenWriter:
             raise ValueError("specimen exceeds the uncompressed packet limit")
         return gzip.compress(content, compresslevel=3, mtime=0)
 
-    def _remove(self, path):
+    def _protected(self, path):
+        self.archive.require_backup(path)
+        image = self.directory / (path.name.rsplit("-", 1)[0] + ".bgra.gz")
+        if image.is_file():
+            self.archive.require_backup(image)
+
+    def _remove(self, path, *, checked=False):
+        if not checked:
+            self._protected(path)
         path.unlink()
         (self.directory / (path.name.rsplit("-", 1)[0] + ".bgra.gz")).unlink(missing_ok=True)
 
+    def _summary(self):
+        return {**self.stats, "agent_transport": self.transport}
+
     def close(self, transport=None):
         with self.condition:
+            if transport is not None:
+                if transport["dropped"] > self.transport["dropped"]:
+                    self._gap("transport-dropped")
+                self.transport = transport
             self.closing = True
             self.stats["ocr_unassociated"] = sum(page not in self.packets for page in self.ocr_attempts)
             self.condition.notify()
-        self.worker.join(timeout=2)
-        summary = {**self.stats, "agent_transport": transport or self.transport,
-                   "writer_incomplete": self.worker.is_alive()}
+        self.worker.join(timeout=10)
+        summary = {**self._summary(), "writer_incomplete": self.worker.is_alive()}
+        if summary["writer_incomplete"]:
+            self._gap("writer-incomplete")
         status(f"CS3 specimen writer {json.dumps(summary)}")

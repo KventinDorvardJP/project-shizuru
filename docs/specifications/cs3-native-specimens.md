@@ -1,6 +1,6 @@
 # Cold Steel III native positioning specimens
 
-`--specimens` enables a local diagnostic recorder in the native-positioning console or Electron overlay. It observes the fingerprinted Japanese Steam CS3 build 16668702 through the existing capture session. The qualified presenter and Yomitan consume the usual positioning contract. [Issue #12](https://github.com/KventinDorvardJP/project-shizuru/issues/12) · [Positioning contract](cs3-positioning-contract.md)
+`--specimens` enables a local recorder in the native-positioning console or Electron overlay. It observes the fingerprinted Japanese Steam CS3 build 16668702 through the existing capture session. The overlay adds failure counts for dialogue, including displayed system messages. The native console archives diagnostic packets independently. [Original recorder (#12)](https://github.com/KventinDorvardJP/project-shizuru/issues/12) · [Collection and archives (#72)](https://github.com/KventinDorvardJP/project-shizuru/issues/72) · [Positioning contract](cs3-positioning-contract.md)
 
 ## Collect and inspect
 
@@ -9,6 +9,45 @@ Start Shizuru with the flag, then open fresh dialogue and play normally. Advanci
 The files in `.local/cs3-specimens/` contain private gameplay content, including original source bytes, extracted Japanese and limited game-process memory. Use `--replay` to inspect routes, candidate source spans, active-font key agreement and recomputed run metrics after detaching. Use `--raw` for a complete local dump. Replay may find several literal candidates for one run. A guarded saved cursor and exact bytes can identify an anchored span on an evidenced route. A terminal draw or an anchored run supplies evidence for that run. Overall correspondence, omitted rows, visibility and pixel alignment require separate evidence.
 
 The existing #10 specimens use a separate early research format. Their own reader and decision replay remain usable without the game. [Private #10 reproduction instructions](../investigations/cs3-renderer-research/CONTINUE.md)
+
+## Session and Pending
+
+Launch `.\tools\shizuru.ps1 -sen3` from the checkout in PowerShell 7. Wait for `sen3: ready`. In a supported foreground viewport the upper-right panel shows the unique failure total and three overlapping categories. A clean store starts at **0 / 0**. **Session** follows the overlay launch, including reattachments. **Pending** includes all launches in the same store, including this one. The pending total is neutral through 49, green at 50–99, yellow at 100–199 and orange from 200. These colors never stop collection, clear evidence or trigger processing.
+
+The [accounting worker](../../shizuru/engines/phyre/sen3/sen3_collection.py) joins the attachment UUID and displayed page ID, falling back to the record ID for a decoder failure without a displayed page. Separate displays of identical text count independently. One occurrence can increment several rows. Each increments the total at most once. The comparison label on a native packet determines rolling retention only. A successful native comparison can still record an English or placement failure.
+
+| Row | Evidence that counts | What can change the outcome |
+| --- | --- | --- |
+| Native mapping | Qualified mapper rejection, an unusable sample (unbound, empty or outside the client), final OCR-only lookup, or an explicit decoder failure. | A usable bound native sample wins, including after OCR. A shadow miss, an observer budget stop, a control scan or retirement without a decision alone supplies no failure. |
+| English lookup | An enabled, ready local dialogue provider explicitly returns unavailable for the page, including a definitive identity conflict, an unmapped command or a lookup error. | Waiting for textbox identity, a disabled feature, a provider that failed to open, or an unanswered request stays separate. A new identity initiates another decision. Availability supersedes an earlier miss. |
+| Subtitle placement | Official English is available and eligible for Auto. The current placement search reports `no-reliable-area` or the renderer measures both edges and reports `no-safe-edge`. | A usable area supersedes an area miss. A safe edge or a successful bitmap submission can resolve a previous rejection. No area observation, a worker error, ineligible focus or epoch, an empty projection or quest priority alone establishes no failure. Fixed top and bottom bypass Auto. |
+
+The [overlay](../../overlay/collection.cjs) records page eligibility, viewport epoch, attempts, area, measured bounds, edge, token, submission, reuse and clearing as observable. A pipe write only establishes submission. Screen visibility, human readability, physical alignment, correspondence fidelity and timing relative to game frames require separate evidence. Active Voice, quests, battle and dictionary-only panels have other identities and stay outside these dialogue counts. Translation, placement, lookup and game capture keep their existing policies.
+
+The writer acknowledges a packet after installing a verified archive copy. Counts change after the **final** receipt and a committed database update, often after advancing or detaching. An early checkpoint, retries, file copies and rewrites add no extra count. Late evidence can correct the same occurrence. A packet lost before durable storage cannot contribute. The panel can show gaps or unavailable counts. Gaps include dropped work, storage errors and missing final receipts at detach. Multiple signals can concern the same page. Check the terminal, session log and archive before drawing conclusions. The counters measure saved evidence, not a failure rate over all dialogue.
+
+## Assessment workflow
+
+Kagari runs these commands from the repository root with the same collection root as play. Keep the JSON local. Use `status --launch <launch-id>` for a particular launch's Session column. Without a launch ID the session column is empty and Pending and gaps span the store. The launch ID appears in the log header and archive manifest. Use the attachment ID from the status panel or `capture-start` for `--session`.
+
+```powershell
+.\.venv\Scripts\python.exe -m shizuru.sen3_collection status --inventory
+$frozen = .\.venv\Scripts\python.exe -m shizuru.sen3_collection freeze | ConvertFrom-Json
+$batch = $frozen.batch_id
+.\.venv\Scripts\python.exe -m shizuru.sen3_collection preview $batch
+```
+
+Freeze once at the start of the assessment and retain that exact batch ID. To select a subset, use `freeze --session <attachment-id>` or `freeze --occurrence <id> <id>` with the full `:p` page or `:r` record IDs from the private inventory. Preview again after the assessment. Compare the IDs, flags, decision revisions and `would_process` with the accepted scope. If the owner accepts only a subset, freeze and preview just that explicit, unchanged subset.
+
+Only after the owner accepts that assessment, set `$batch` to the saved ID and `$approval` to its acceptance reference. The command records the supplied reference locally. It cannot verify owner authority.
+
+```powershell
+.\.venv\Scripts\python.exe -m shizuru.sen3_collection process $batch --owner-accepted $approval
+.\.venv\Scripts\python.exe -m shizuru.sen3_collection preview $batch
+.\.venv\Scripts\python.exe -m shizuru.sen3_collection status
+```
+
+Processing is transactional. It skips changed and previously processed members. New arrivals stay pending. Repeating a processed batch applies zero updates. Session totals and archive bytes remain intact. A new failure reason on an assessed page can make it pending again. Restart, shutdown, recovery, report generation and issue closure never process a batch.
 
 ## Version 1
 
@@ -41,7 +80,7 @@ The overlay's `--ocr --specimens` writes version 2. The occurrence and native re
 
 An optional `.bgra.gz` sidecar contains the first captured crop for the occurrence, including on an unsuccessful alignment. The sidecar is packed row-major BGRA8 with no padding or resampling. `ocr_frame.image` associates it with its recognition attempt and records a SHA-256 and sizes. Additional attempts retain their metadata. A late result updates the same bounded checkpoint or final packet. If the frame is stamped after native retirement or a known viewport transition, its pixels and alignment are omitted. The reader checks sidecar length and hash, and `--replay` recomputes alignment from recorded recognition. `--raw` prints original private recognition text. `--extract-bgra` writes only to a new file at the specified private path.
 
-The specimen file count includes one metadata file per occurrence. The byte limit includes each sidecar. The recorder compresses pixels on the writer thread and keeps a bounded raw cache while awaiting native packets. It records missed capture, image eviction, byte-limit omissions and write failures. Lossless updates use temporary files. Sidecars without a matching occurrence file are reclaimed on the next write. Retention prefers native failures over comparison captures. The default size with OCR is 64 MiB, based on roughly 2.1 MiB per recorded 720p frame in the first focused run. Short-lived pages or unavailable viewport evidence can leave a specimen without a frame.
+The active file count includes one metadata file per occurrence. The byte limit includes each sidecar. The writer compresses pixels off the capture thread and keeps a bounded raw cache while awaiting native packets. It records missed capture, image eviction and write failures. Retention prefers native failures over comparison captures. The direct default with OCR is 64 MiB, based on roughly 2.1 MiB per recorded 720p frame in the first focused run. Short-lived pages or unavailable viewport evidence can leave a specimen without a frame.
 
 Repeated lookup presses use increasing attempt IDs within the occurrence. The recorder keeps at most four attempts, preserving the attempt associated with the original crop and the latest remaining attempts. `attempts_omitted` counts older attempts discarded from the record.
 
@@ -59,9 +98,42 @@ At most one Frida packet awaits acknowledgment, with four pending records in the
 | `SHIZURU_SPECIMEN_MIB` | 16, or 64 with OCR | 1–8192 MiB |
 | `SHIZURU_SPECIMEN_CONTROLS` | 4, capped by the file limit | 0 through the file limit |
 
-The writer applies the limits to its completed gzip files when saving. It prefers pruning older successful comparisons before failures. A new comparison can be skipped to preserve failures. Atomic updates require temporary space up to the size of one new packet in addition to the installed files. A subsequent write removes any owned temporary file left by an interrupted writer. Keep private specimens outside version control.
+The [everyday CS3 launcher](../../tools/shizuru.ps1) sets **1,024 active records, 8,192 MiB including sidecars and 16 controls**, then restores the caller’s environment. Direct launches retain the options above. A large packet or excess comparison can be skipped in the rolling store while remaining available in the session archive. The packet, raw image cache and OCR work bounds remain independent of the active disk limits. The separate accounting queue holds 256 events and reports overload. Shutdown totals include writer save count, total time and maximum time in nanoseconds.
 
-For ordinary 1080p gameplay collection, set the limits to 512 specimens, 4096 MiB and 16 controls. The directory inventory counts sidecar bytes with the matching metadata in one pass. These limits change retention on disk. The packet, queue, raw pixel cache and OCR work bounds stay fixed. Shutdown totals include writer save count, total time and maximum time in nanoseconds. [Gameplay command](../../README.md#1080p-fullscreen-gameplay)
+## Archives and recovery
+
+The [writer](../../shizuru/engines/phyre/sen3/sen3_specimens.py) saves into `.local/cs3-collection/archives/<UTC timestamp>-<attachment UUID>/` throughout play. The SQLite ledger `collection.sqlite3` under the collection root stores launch counts and assessment history. Keep its marker and any SQLite companion files together. Keep the entire root, logs and rolling store private. **Archives grow without automatic deletion**, including comparisons and available images. Allow space for both stores, temporary files and the log copy.
+
+1. `session.json` identifies the attachment and launch. Each metadata packet and available sidecar is written to a temporary file, flushed, checked and installed before rolling retention. A verified counterpart must exist before removing a rolling victim. An interrupted replacement can leave a protected checkpoint. Use the manifest’s `latest` entry for each record when replaying.
+2. Press **Ctrl+C** once and let the processes drain. The writer records its inventory and counters in `writer.json`. After the overlay closes the log, the [finalizer](../../shizuru/engines/phyre/sen3/sen3_archive.py) reconciles verified receipts, exports `collection.json`, copies the launch log to `session.log` and records sizes and SHA-256 hashes in `manifest.json`. Reattachments can share a launch log. Filter by attachment and page. The terminal reports bytes stored, free disk, gaps and errors.
+3. `collection.json` contains the observations and decision for each occurrence. It records the executable fingerprint, source identity when available, timings, configured index path and an independently sampled attachment-time index hash. Replacing the index during play can invalidate that attribution. The ledger retains subsequent assessment state separately.
+
+If recording fails, keep all originals and partial files. Stop Shizuru, make disk space available outside the evidence store or correct the reported path or permission problem. The next collecting overlay attachment attempts unfinished archives in the background. To retry explicitly after shutdown and check all archived files, use the following commands.
+
+```powershell
+.\.venv\Scripts\python.exe -m shizuru.sen3_archive recover
+.\.venv\Scripts\python.exe -m shizuru.sen3_archive verify
+.\.venv\Scripts\python.exe -m shizuru.sen3_collection status
+```
+
+Verification checks the saved files and can succeed **with recording gaps**. A crash can lose queued events, the last frame, log tail or final decision. Recovery can reconcile installed packets. It cannot recreate an unrecorded observation. Preserve a mismatched archive for investigation. Restore a missing or damaged ledger from a consistent stopped backup, including its assessment history. Do not initialize a blank ledger to remove an error.
+
+For an authorized qualification run, set `SHIZURU_COLLECTION_ROOT` to a fresh absolute private directory under `.local` **only in the test process**. Its `active/`, `logs/`, archives and ledger are isolated from ordinary play. Retain `--indices`, boundaries, status and the assigned feature flags and index. [Live procedure](../../README.md#agent-assisted-live-validation)
+
+## Legacy migration and rollback
+
+The [one-time helper](../../tools/migrate_sen3.py) is for an existing pre-#72 rolling store. Stop collection first. Supply a reviewed manifest and its snapshot directory per accepted assessment or verified qualification set. Each `files` row needs a relative `copy`, `bytes` and `sha256`. For the historical flat #69 list, only rows explicitly marked `frozen: true` are batch members. Check any additional logs against the accepted evidence before supplying a supplemental inventory. Never treat every file in an old directory as assessed by age alone.
+
+```powershell
+$reviews = @('--review', 'assessed', $manifest, $copies)
+.\.venv\Scripts\python.exe -m tools.migrate_sen3 @reviews
+.\.venv\Scripts\python.exe -m tools.migrate_sen3 @reviews --apply
+.\.venv\Scripts\python.exe -m tools.migrate_sen3
+```
+
+Repeat `--review LABEL MANIFEST COPIES` in `$reviews` for each source. Preview checks IDs, names, sizes, compressed hashes and original pixels, including overlap. A conflict, unreviewed active file or unmatched recorder log stops migration. Investigate it separately. Apply copies verified evidence outside retention and publishes `legacy/inventory.json` last. An interrupted copy can be retried. Rerunning after publication verifies that snapshot without adopting later arrivals. No original, assessment state or pending row is changed. Earlier v1 and v2 replay commands still work.
+
+For rollback, detach cleanly, verify the archives and preserve a stopped copy of the complete collection root, rolling directory, logs and configured index. Use the previous [#71 revision](https://github.com/KventinDorvardJP/project-shizuru/commit/6051698eec19b2f32df0523834625ab7ec40c6e2) in a separate checkout with its own local storage. Omit `--specimens` there or keep any new legacy collection separate for review. The older writer has no archive guard. Resume with the reviewed #72 checkout and its intact private root. Never merge rolling folders by filename or replace a newer ledger with a blank one.
 
 ## Validation on December 7, 2026
 

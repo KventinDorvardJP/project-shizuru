@@ -1,7 +1,5 @@
-const canvas = document.querySelector('canvas');
-const context = canvas.getContext('2d');
-const officialSubtitle = document.getElementById('official-subtitle');
-let pendingScene;
+let canvas, context, officialSubtitle, pendingScene;
+let collectionPanel, collectionWarning, collectionNotice;
 
 const subtitleRuby = /#[0-9]+R[^#\r\n]+#/y;
 const subtitleBracket = /#([A-Za-z][A-Za-z0-9_]*)\[/y;
@@ -161,10 +159,47 @@ function drawSubtitle(subtitle, status) {
   return bounds;
 }
 
+function drawCollection(collection, notice, selection, status) {
+  positionCollection = null;
+  if (!collection) {
+    collectionPanel.hidden = true;
+    return;
+  }
+  collectionPanel.hidden = false;
+  collectionPanel.dataset.tier = collection.tier;
+  for (const row of collectionPanel.querySelectorAll('[data-count]')) {
+    const key = row.dataset.count;
+    row.cells[1].textContent = collection.unavailable ? '—' : collection.session[key];
+    row.cells[2].textContent = collection.unavailable ? '—' : collection.pending[key];
+  }
+  const warnings = [];
+  if (collection.unavailable) warnings.push('Counts unavailable');
+  if (collection.gaps) warnings.push(`${collection.gaps} recording gap${collection.gaps === 1 ? '' : 's'}`);
+  if (collection.logInterrupted) warnings.push('Log interrupted');
+  collectionWarning.hidden = !warnings.length;
+  collectionWarning.textContent = warnings.join(' · ');
+  collectionNotice.hidden = !notice;
+  collectionPanel.style.top = '';
+  if (!selection) return;
+  // A lookup can open in the gutter. Move below it if there is room, leaving
+  // the popup above the HUD in stacking order even for a full-height article.
+  const { left, top, height } = collectionPanel.getBoundingClientRect();
+  positionCollection = popup => {
+    let y = top;
+    const blocked = [selection.box, popup].filter(box => box && box.x + box.width > left - 6);
+    for (const box of blocked.sort((a, b) => a.y - b.y)) {
+      if (y + height > box.y - 6 && y < box.y + box.height + 6) y = Math.ceil(box.y + box.height + 6);
+    }
+    const offset = y > top && y + height <= innerHeight - (status ? 110 : 12) ? `${y}px` : '';
+    if (collectionPanel.style.top !== offset) collectionPanel.style.top = offset;
+  };
+  positionCollection(document.querySelector('iframe[data-shizuru-popup-ready]')?.getBoundingClientRect());
+}
+
 function drawScene() {
   if (!pendingScene || innerWidth !== pendingScene.width || innerHeight !== pendingScene.height) return;
   const { token, width, height, boundaries, indices, cells = [], status, statusTop, wheel, selection, notice, targetBanner,
-    subtitle, subtitleStatus = status } = pendingScene;
+    collection, subtitle, subtitlePage, subtitleStatus = status } = pendingScene;
   pendingScene = null;
   if (canvas.width !== width) canvas.width = width;
   if (canvas.height !== height) canvas.height = height;
@@ -200,7 +235,7 @@ function drawScene() {
       status.forEach((line, index) => context.fillText(line, 16, y + 6 + index * 14, Math.max(1, panelWidth - 16)));
     }
   }
-  if (notice) {
+  if (notice && !collection) {
     const message = 'Native text positioning unavailable';
     context.font = '13px "Segoe UI", sans-serif';
     const noticeWidth = Math.ceil(context.measureText(message).width) + 24;
@@ -232,22 +267,39 @@ function drawScene() {
     context.strokeRect(x, y, width, height);
   }
   const bounds = drawSubtitle(subtitle, subtitleStatus);
-  if (bounds) window.shizuru.subtitleBounds(token, bounds);
+  if (bounds || subtitlePage) {
+    window.shizuru.subtitleBounds(token, bounds, subtitlePage ? {
+      edge: officialSubtitle.hidden ? null : officialSubtitle.dataset.position,
+      empty: !officialSubtitle.textContent.trim(),
+    } : undefined);
+  }
   setLookupSelection(selection, wheel);
+  drawCollection(collection, notice, selection, status);
   // Tag this bitmap so paint events from older scenes cannot present stale cells.
   const marker = context.createImageData(1, 1);
   marker.data.set([token >> 16, (token >> 8) & 0xff, token & 0xff, 255]);
   context.putImageData(marker, 0, 0);
 }
 
-window.addEventListener('resize', drawScene);
-window.shizuru.dismissLookup(() => { pendingScene = null; });
-window.shizuru.onScene(scene => {
-  pendingScene = scene;
-  if (!scene) {
-    drawSubtitle(null, null);
-    context.clearRect(0, 0, canvas.width, canvas.height);
-    return;
-  }
-  drawScene();
-});
+if (typeof window === 'undefined') {
+  module.exports = { subtitleText };
+} else {
+  canvas = document.querySelector('canvas');
+  context = canvas.getContext('2d');
+  officialSubtitle = document.getElementById('official-subtitle');
+  collectionPanel = document.getElementById('collection');
+  collectionWarning = document.getElementById('collection-warning');
+  collectionNotice = document.getElementById('collection-notice');
+  window.addEventListener('resize', drawScene);
+  window.shizuru.dismissLookup(() => { pendingScene = null; });
+  window.shizuru.onScene(scene => {
+    pendingScene = scene;
+    if (!scene) {
+      drawSubtitle(null, null);
+      drawCollection(null);
+      context.clearRect(0, 0, canvas.width, canvas.height);
+      return;
+    }
+    drawScene();
+  });
+}

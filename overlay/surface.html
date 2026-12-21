@@ -8,6 +8,19 @@
 </head>
 <body>
   <canvas width="1920" height="1080" data-gsm-yomitan-scan-disable></canvas>
+  <aside id="collection" data-gsm-yomitan-scan-disable hidden>
+    <table>
+      <thead><tr><th>Failures</th><th>Session</th><th>Pending</th></tr></thead>
+      <tbody>
+        <tr data-count="total"><th>Unique total</th><td></td><td></td></tr>
+        <tr data-count="native"><th>Native mapping</th><td></td><td></td></tr>
+        <tr data-count="english"><th>English lookup</th><td></td><td></td></tr>
+        <tr data-count="placement"><th>Subtitle placement</th><td></td><td></td></tr>
+      </tbody>
+    </table>
+    <div id="collection-warning" hidden></div>
+    <div id="collection-notice" hidden>Native text positioning unavailable</div>
+  </aside>
   <div id="official-subtitle" data-gsm-yomitan-scan-disable hidden></div>
   <div id="lookup-line"><span id="lookup-before"></span><span id="lookup-target"></span></div>
   <script src="lookup-dom.js"></script>

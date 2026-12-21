@@ -11,6 +11,7 @@ let result;
 let lastVisible;
 let trackBounds;
 let lastBounds;
+let positionCollection;
 
 function utf16Offset(text, index) {
   return Array.from(text).slice(0, index).join('').length;
@@ -21,6 +22,7 @@ function updatePopup() {
   const visible = request !== undefined && result?.id === request && result.ready &&
     frame && getComputedStyle(frame).visibility === 'visible';
   frame?.toggleAttribute('data-shizuru-popup-ready', Boolean(visible));
+  positionCollection?.(visible ? frame.getBoundingClientRect() : null);
   if (request === undefined || (Boolean(visible) === lastVisible && !(visible && trackBounds))) return;
   const { x, y, width, height } = visible ? frame.getBoundingClientRect() : {};
   const bounds = visible ? { x, y, width, height } : null;

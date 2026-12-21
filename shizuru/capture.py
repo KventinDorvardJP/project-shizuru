@@ -133,6 +133,11 @@ def attach(frida, device, process, path, adapter, source, diagnostics, stop, rec
         detached.set()
         events.put(("detached", (reason, crash)))
 
+    def recording_gap(reason):
+        collection = getattr(recorder, "collection", None)
+        if collection is not None:
+            collection.gap(reason)
+
     def specimen_message(payload, *, acknowledge=True):
         if acknowledge and (detached.is_set() or (stop is not None and stop.is_set())):
             # The agent can have one unacknowledged checkpoint in transit.
@@ -141,6 +146,7 @@ def attach(frida, device, process, path, adapter, source, diagnostics, stop, rec
         try:
             recorder.submit(payload["packet"])
         except (KeyError, TypeError, ValueError, OverflowError) as error:
+            recording_gap("invalid-specimen-packet")
             status(f"CS3 specimen transport discarded an invalid packet ({type(error).__name__}).")
         finally:
             if acknowledge and not detached.is_set():
@@ -167,6 +173,7 @@ def attach(frida, device, process, path, adapter, source, diagnostics, stop, rec
                     final = script.exports_sync.stop_specimens(detach_reason)
             except (frida.RPCException, frida.OperationCancelledError, frida.InvalidOperationError,
                     frida.TransportError) as error:
+                recording_gap("specimen-drain-incomplete")
                 status(f"CS3 specimen final drain incomplete ({type(error).__name__}).")
             finally:
                 timer.cancel()
@@ -187,6 +194,7 @@ def attach(frida, device, process, path, adapter, source, diagnostics, stop, rec
             for packet in final["packets"]:
                 specimen_message({"packet": packet}, acknowledge=False)
         elif detached.is_set():
+            recording_gap("specimen-drain-unavailable")
             status(f"CS3 specimen final drain unavailable after {detach_reason}. Checkpoints may be incomplete.")
         return {key: final[key] for key in ("dropped", "coalesced")} if final else None
 

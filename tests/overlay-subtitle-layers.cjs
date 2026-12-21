@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { EventEmitter } = require('node:events');
-const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
+const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { createServer } = require('node:net');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
@@ -17,7 +17,9 @@ if (!process.versions.electron) {
   child.stdout.pipe(process.stdout);
   child.stderr.pipe(process.stderr);
   child.on('close', code => {
+    const finalized = existsSync(join(profile, 'finalized'));
     rmSync(profile, { recursive: true, force: true, maxRetries: 4 });
+    if (!code && process.argv[2]?.startsWith('collection')) assert.ok(finalized);
     process.exitCode = code ?? 1;
   });
 } else {
@@ -26,6 +28,10 @@ if (!process.versions.electron) {
   const pipe = `\\\\.\\pipe\\shizuru-subtitle-test-${randomUUID()}`;
   const profile = process.argv[2];
   const selector = process.argv[3] ?? 'p-prefix';
+  const gameplay = selector === 'collection-gameplay';
+  const collection = gameplay || selector === 'collection';
+  const screenshots = collection && process.argv.includes('--screenshots');
+  if (collection) process.env.SHIZURU_COLLECTION_ROOT = profile;
   const wheel = selector === 'wheel';
   const composition = selector === 'prefix-composition';
   const subtitleOnly = selector === 'rewrite-only';
@@ -40,6 +46,7 @@ if (!process.versions.electron) {
       stderr: new PassThrough(),
     });
     child.stdin.on('end', () => {
+      if (collection && child === backend) child.send({ type: 'overlay-capture-stopped' });
       child.exitCode = 0;
       child.stdout.end();
       child.stderr.end();
@@ -52,10 +59,20 @@ if (!process.versions.electron) {
 
   const tracker = worker();
   const backend = worker();
+  let backendEnv;
   let viewportWrites = 0;
-  backend.stdin.on('data', () => { viewportWrites++; });
   const events = new EventEmitter();
   const records = [];
+  backend.stdin.on('data', bytes => {
+    assert.ok(bytes.length <= 2048);
+    const event = JSON.parse(bytes);
+    if (event.type !== 'subtitle-placement') return viewportWrites++;
+    assert.ok(collection);
+    const record = { ...event, kind: 'placement' };
+    records.push(record);
+    events.emit('command', record);
+  });
+  let overlayPixels, subtitlePixels;
   let frame;
   tracker.stdin.on('data', bytes => {
     if (!frame) {
@@ -86,7 +103,13 @@ if (!process.versions.electron) {
       const { width, height } = frame;
       assert.equal(bytes.length, width * height * 4);
       const pixel = (x, y) => bytes.readUInt32LE(4 * (y * width + x));
-      frame.pixels = rewrite ? { top: pixel(width / 2, subtitleOnly ? 46 : 78), status: pixel(10, 10),
+      if (collection) {
+        if (frame.kind === 8) subtitlePixels = bytes;
+        else overlayPixels = bytes;
+      }
+      frame.pixels = collection ? { hud: pixel(width - 25, 25), status: pixel(10, height - 10),
+        popup: pixel(width - 30, 80), top: pixel(width / 2, Math.round(height * .065)) }
+        : rewrite ? { top: pixel(width / 2, subtitleOnly ? 46 : 78), status: pixel(10, 10),
         cell: pixel(240, 560), scaledCell: pixel(300, 700), seam: pixel(338, 719) } :
         { top: pixel(960, 66), bottom: pixel(960, 960),
         first: pixel(739, 139), second: pixel(779, 139), lower: pixel(739, 219), later: pixel(779, 219),
@@ -147,7 +170,8 @@ if (!process.versions.electron) {
   const logging = require('../overlay/diagnostic-log.cjs');
   logging.DiagnosticLog = class extends logging.DiagnosticLog {
     constructor(_directory, ...args) {
-      super(profile, ...args);
+      if (collection) assert.equal(_directory, join(profile, 'logs'));
+      super(collection ? _directory : profile, ...args);
       logPath = this.path;
     }
   };
@@ -191,6 +215,130 @@ if (!process.versions.electron) {
     }
     return async (id, steps) => { scrolls.push({ id, steps }); };
   };
+
+  // Composite the two real, premultiplied Electron bitmaps over a synthetic
+  // background in presenter z-order. No native HWND or game pixels are used.
+  function saveFixture(directory, width, height, name) {
+    if (!directory) return;
+    const bitmap = Buffer.alloc(width * height * 4, Buffer.from([141, 125, 110, 255]));
+    for (const layer of [subtitlePixels, overlayPixels].filter(Boolean)) {
+      assert.equal(layer.length, bitmap.length);
+      for (let p = 0; p < bitmap.length; p += 4) {
+        const rest = 1 - layer[p + 3] / 255;
+        for (let i = p; i < p + 3; i++) bitmap[i] = Math.min(255, layer[i] + Math.round(rest * bitmap[i]));
+      }
+    }
+    const image = require('electron/main').nativeImage.createFromBitmap(bitmap, { width, height });
+    writeFileSync(join(directory, `${height}p-${name}.png`), image.toPNG());
+  }
+
+  async function checkCollection() {
+    let directory;
+    if (screenshots) {
+      const local = join(__dirname, '..', '.local');
+      mkdirSync(local, { recursive: true });
+      directory = mkdtempSync(join(local, selector + '-'));
+      console.log('Synthetic collection screenshots', directory);
+    }
+    const inspect = () => lookupContents.executeJavaScript(`(() => {
+      const panel = document.getElementById('collection');
+      const rect = element => element.getBoundingClientRect().toJSON();
+      return { panel: rect(panel), table: rect(panel.querySelector('table')),
+        rows: [...panel.querySelectorAll('tr')].map(row => [...row.cells].map(cell => cell.textContent)),
+        notice: rect(document.getElementById('collection-notice')),
+        warning: document.getElementById('collection-warning').innerText,
+        scans: !panel.hasAttribute('data-gsm-yomitan-scan-disable'),
+        pointer: getComputedStyle(panel).pointerEvents, tier: panel.dataset.tier,
+        query: lookupTarget.textContent, request };
+    })()`);
+    const zero = { total: 0, native: 0, english: 0, placement: 0 };
+    const clean = { type: 'collection-counts', session: zero, pending: zero, gaps: 0 };
+    backend.send(clean);
+    await waitFor(2, 0, frame => frame.pixels.hud);
+    assert.deepEqual((await inspect()).rows[1], ['Unique total', '0', '0']);
+    saveFixture(directory, 1920, 1080, 'clean');
+    const offline = records.length;
+    backend.send({ ...clean, gaps: 1, unavailable: true });
+    await waitFor(2, offline);
+    const unavailable = await inspect();
+    assert.deepEqual(unavailable.rows[1], ['Unique total', '—', '—']);
+    assert.equal(unavailable.warning, 'Counts unavailable · 1 recording gap');
+    saveFixture(directory, 1920, 1080, 'unavailable');
+    const counts = { type: 'collection-counts', gaps: 2,
+      session: { total: 1024, native: 1010, english: 33, placement: 14 },
+      pending: { total: 4321, native: 3120, english: 1743, placement: 426 } };
+    for (const [width, height] of [[1920, 1080], [1280, 720]]) {
+      if (width === 1280) {
+        const changed = records.length;
+        tracker.send({ ...view, epoch: ++epoch, epoch_ns: '200', State: 'windowed', Width: width, Height: height });
+        await waitFor(2, changed, frame => frame.width === width);
+        page_id++;
+      }
+      const start = records.length;
+      open('301');
+      official('The river follows the old railway past the stone bridge. Take the path through the fields before sunset.');
+      const attempt = { type: 'subtitle-area', session_id, page_id, viewport_epoch: epoch, source: 'windows-ocr' };
+      backend.send({ ...attempt, attempt: 1, area: null, reason: 'no-reliable-area' });
+      backend.send({ ...attempt, attempt: 2, reason: 'localized', area: { left: 0, top: 0, right: 1920, bottom: 1080 } });
+      assert.ok((await waitFor('placement', start, event => event.reason === 'no-reliable-area')).eligible);
+      assert.equal((await waitFor('placement', start, event => event.reason === 'no-safe-edge')).state, 'unavailable');
+      assert.equal((await waitFor(8, start)).pixels.top, 0);
+      const recovered = records.length;
+      position(1, 0, 'unavailable');
+      position(2, 860);
+      backend.send(counts);
+      const gate = await waitFor(3, recovered, frame => frame.id > 0);
+      const hud = await waitFor(2, recovered, frame => frame.pixels.hud);
+      const submitted = await waitFor('placement', recovered, event => event.state === 'submitted');
+      assert.equal(submitted.edge, 'top');
+      assert.equal(submitted.source, 'native-qualified');
+      assert.equal(submitted.page_id, page_id);
+      assert.equal(Boolean(hud.pixels.status), !gameplay);
+      assert.ok((await waitFor(8, recovered)).pixels.top);
+      const status = await inspect();
+      assert.equal(status.tier, 'orange');
+      assert.deepEqual(status.rows, [['Failures', 'Session', 'Pending'], ['Unique total', '1024', '4321'],
+        ['Native mapping', '1010', '3120'], ['English lookup', '33', '1743'], ['Subtitle placement', '14', '426']]);
+      assert.equal(status.scans, false);
+      assert.equal(status.pointer, 'none');
+      assert.equal(status.warning, '2 recording gaps');
+      assert.ok(status.table.right <= width - 10 && status.panel.left > submitted.bounds.top.right);
+      assert.ok(status.notice.top > status.table.bottom && status.notice.bottom < height / 2);
+      saveFixture(directory, width, height, 'notice');
+      const reading = records.length;
+      input(gate.id, true, []);
+      await waitFor(9, reading);
+      await lookupContents.executeJavaScript(`
+        (() => {
+          const frame = document.createElement('iframe');
+          frame.className = 'yomitan-popup';
+          Object.assign(frame.style, { position: 'fixed', right: '12px', top: '12px', width: 'min(20vw, 300px)',
+            height: '96px', border: 'none', background: 'rgb(255, 238, 187)' });
+          document.querySelector('iframe')?.remove();
+          document.body.append(frame);
+          const body = frame.contentDocument.body;
+          Object.assign(body.style, { font: '16px Segoe UI', color: '#292122', padding: '4px 8px' });
+          body.innerText = 'Dictionary fixture\\n日本  ·  にほん\\nJapan';
+          window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow, origin: 'chrome-extension://fixture',
+            data: { type: 'shizuru-yomitan-content', id: request, query: '日本', ready: true } }));
+        })()`);
+      await waitFor(9, reading, frame => frame.pixels.popup === 0xffffeebb);
+      const withPopup = await inspect();
+      assert.ok(withPopup.panel.top > 108 && withPopup.panel.bottom < height - 110);
+      assert.equal(withPopup.query, '日本');
+      saveFixture(directory, width, height, 'lookup');
+      const changed = records.length;
+      backend.send({ ...clean, pending: { ...zero, total: 50, native: 50 } });
+      await waitFor(9, changed, frame => frame.pixels.popup === 0xffffeebb);
+      const refreshed = await inspect();
+      assert.equal(refreshed.tier, 'green');
+      assert.equal(refreshed.request, withPopup.request);
+      assert.ok(!records.slice(changed).some(frame => [0, 3, 7, 8, 'placement'].includes(frame.kind)));
+      const release = records.length;
+      input(gate.id, false, []);
+      await waitFor(2, release, frame => frame.pixels.hud);
+    }
+  }
 
   async function checkWheel() {
     const showPopup = id => lookupContents.executeJavaScript(`
@@ -736,11 +884,36 @@ if (!process.versions.electron) {
   const timeout = setTimeout(() => fail(new Error(`Fixture timed out after commands ${records.map(row => row.kind)}`)), 15000);
   const server = createServer(peer => { socket = peer; server.close(); });
   server.listen(pipe, () => {
-    require('node:child_process').spawn = (program, args) => {
+    require('node:child_process').spawn = (program, args, options) => {
       if (program.endsWith('Presenter.exe')) {
         if (rewrite) assert.deepEqual(args, ['--rewrite']);
         else setImmediate(() => tracker.send({ mouseCapability: true, popupWheel: wheel }));
         return tracker;
+      }
+      if (args[1] === 'shizuru.sen3_archive') {
+        assert.ok(collection);
+        assert.equal(backend.exitCode, 0);
+        assert.deepEqual(args, ['-m', 'shizuru.sen3_archive', 'finalize', backendEnv.SHIZURU_COLLECTION_LAUNCH]);
+        assert.equal(options.env, backendEnv);
+        const log = readFileSync(logPath, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+        assert.equal(log[0].mode, gameplay ? 'full' : 'failed');
+        assert.equal(log.at(-1).type, 'session-summary');
+        const last = records.filter(event => event.kind === 'placement').at(-1);
+        assert.equal(last.state, 'cleared');
+        assert.equal(last.reason, 'shutdown');
+        assert.ok(log.some(event => event.type === 'subtitle-placement' && event.reason === 'shutdown'));
+        writeFileSync(join(profile, 'finalized'), '');
+        const child = new EventEmitter();
+        setImmediate(() => child.emit('exit', 0));
+        return child;
+      }
+      if (collection) {
+        backendEnv = options.env;
+        assert.ok(args.includes('--specimens') && args.includes('--overlay-log'));
+        assert.match(backendEnv.SHIZURU_COLLECTION_LAUNCH, /^[0-9a-f]{32}$/);
+        assert.equal(backendEnv.SHIZURU_COLLECTION_LOG, logPath);
+        assert.equal(backendEnv.SHIZURU_COLLECTION_ROOT, profile);
+        assert.equal(backendEnv.SHIZURU_SUBTITLE_POSITION, 'auto');
       }
       setImmediate(() => {
         if (rewrite) {
@@ -751,7 +924,7 @@ if (!process.versions.electron) {
         backend.send({ type: 'session-start', session_id, pid: view.pid, game: rewrite ? 'rewrite' : 'sen3' });
         tracker.send({ ...view, epoch, epoch_ns: '100' });
         if (!rewrite) backend.send({ type: 'mouse-lookup', session_id, state: 'ready' });
-        void (rewrite ? checkRewrite() : wheel ? checkWheel() : check()).then(() => {
+        void (collection ? checkCollection() : rewrite ? checkRewrite() : wheel ? checkWheel() : check()).then(() => {
           clearTimeout(timeout);
           console.log(`Overlay frames and logs verified for ${selector}.`);
           socket.end();
@@ -768,10 +941,12 @@ if (!process.versions.electron) {
         return window;
       };
     }
-    const flags = rewrite ? ['--game', 'rewrite', ...(noSubs ? ['--gameplay', '--yomitan'] : subtitleOnly ? ['--gameplay']
+    const flags = collection ? ['--specimens', '--yomitan', gameplay ? '--gameplay' : '--indices']
+      : rewrite ? ['--game', 'rewrite', ...(noSubs ? ['--gameplay', '--yomitan'] : subtitleOnly ? ['--gameplay']
       : ['--indices', '--yomitan', '--rewrite-policy', 'record-candidate'])]
       : ['--indices', '--yomitan', '--mouse-lookup', ...(wheel ? [] : ['--test-target', selector])];
-    process.argv.splice(2, Infinity, `--control-pipe=${pipe}`, '--full-client', ...(noSubs ? [] : ['--official-english']), '--log', ...flags);
+    process.argv.splice(2, Infinity, `--control-pipe=${pipe}`, '--full-client', ...(noSubs ? [] : ['--official-english']),
+      ...(collection && !gameplay ? [] : ['--log']), ...flags);
     require('../overlay/main.cjs');
   });
 }
