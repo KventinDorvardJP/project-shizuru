@@ -9,20 +9,17 @@ import struct
 from tempfile import NamedTemporaryFile
 from time import perf_counter
 
+from . import sen3_t0010
 from .sen3_correspondence import Comparison
 from .sen3_identity import FILENAME, RECORD_LIMIT, RESOURCE_LIMIT
 from .sen3_localization import (
-    MANIFESTS, Unavailable, image_stamp, load_index, manifest_digests, metadata, read_snapshot, resource_paths,
-    verified_item_names,
+    MANIFESTS, POSITION_RESOURCE, Unavailable, image_stamp, load_index, manifest_digests, metadata, read_snapshot,
+    resource_paths, verified_item_names,
 )
 from .sen3_localization_pages import PREFIX, Unsupported, equal_count, page_match, pages, read_pages, system_page_pairs
-from .sen3_script import Script, digest
+from .sen3_script import Script, code_name as _code_name, digest
 
 
-DATA_NAMES = frozenset({
-    b"ActionTable", b"WeaponAttTable", b"BreakTable", b"AlgoTable", b"SummonTable", b"AddCollision",
-    b"PartTable", b"ReactionTable", b"AnimeClipTable", b"FieldMonsterData", b"FieldFollowData", b"ShinigPomBtlset",
-})
 TERMINAL = frozenset({0x01, 0x03, 0x06})
 BRANCH = frozenset({0x03, 0x05, 0x06})
 MAX_POINTERS = 256
@@ -66,10 +63,6 @@ class SenScriptsDecoder:
         return decode
 
 
-def _code_name(name):
-    return name and not name.startswith((b"_", b"BTLSET", b"FC_auto")) and name not in DATA_NAMES
-
-
 def _page_rows(jp_raw, en_raw, counts, known_items=frozenset()):
     jp, en = read_pages(jp_raw), read_pages(en_raw)
     if not jp or not en:
@@ -106,12 +99,13 @@ def _ordinary_page_pairs(jp, en, counts):
         yield jp_page, en[target], method
 
 
-def _compare(jp, en, decoder, counts, known_items=frozenset()):
+def _compare(jp, en, decoder, counts, known_items=frozenset(), *, resource=None):
     if jp.name != en.name:
         raise Unavailable("paired-script-name")
     left, right = (decoder.bind(script.data) for script in (jp, en))
     jp_counts, en_counts = (Counter(script.names) for script in (jp, en))
     en_indices = {name: i for i, name in enumerate(en.names)}
+    walked = (set(), set()) if resource == POSITION_RESOURCE else None
     rows = {}
     for index, name in enumerate(jp.names):
         if not _code_name(name):
@@ -119,6 +113,10 @@ def _compare(jp, en, decoder, counts, known_items=frozenset()):
             continue
         if jp_counts[name] != 1 or en_counts[name] != 1:
             counts["unqualified-function-name"] += 1
+            continue
+        if walked is not None and sen3_t0010.FUNCTION in (index, en_indices[name]):
+            # The dedicated proof owns this walk. Never retry a failed decode
+            # or fall back to a general match for either side of the pair.
             continue
         try:
             a = jp.function(index, left)
@@ -132,6 +130,9 @@ def _compare(jp, en, decoder, counts, known_items=frozenset()):
         counts["decoded-function-pairs"] += 1
         counts["jp-commands"] += len(a.talks)
         counts["en-commands"] += len(b.talks)
+        if walked is not None:
+            walked[0].add(index)
+            walked[1].add(en_indices[name])
         comparison = Comparison(a, b)
         for key, (pc, raw) in a.talks.items():
             counts["readable-jp-pages"] += len(read_pages(raw) or ())
@@ -145,6 +146,23 @@ def _compare(jp, en, decoder, counts, known_items=frozenset()):
                 continue
             mappings = _page_rows(raw, en_raw, counts, known_items)
             rows[str(pc)] = [len(raw), en_pc, len(en_raw), method, mappings]
+    if walked is not None:
+        try:
+            if not sen3_t0010.qualified(resource, jp, en):
+                raise Unsupported("position-selector-fingerprint")
+            extra = sen3_t0010.prove(jp, en, decoder, walked=walked)
+            if (rows.keys() & extra.keys()
+                    or {r[1] for r in rows.values()} & {r[1] for r in extra.values()}):
+                raise Unsupported("position-selector-conflict")
+        except Unsupported as exc:
+            counts["withheld-function: " + str(exc)] += 1
+        else:
+            rows.update(extra)
+            counts["decoded-function-pairs"] += 1
+            counts["jp-commands"] += len(extra)
+            counts["en-commands"] += len(extra)
+            counts["readable-jp-pages"] += sum(len(row[4]) for row in extra.values())
+            counts.update(page[4] for row in extra.values() for page in row[4])
     return rows
 
 
@@ -204,7 +222,7 @@ def prepare(game, index, decoder):
                 if len(data) != size or digest(data) != expected:
                     raise Unavailable("installed-resource-fingerprint")
                 records.append(Script(data))
-            row[4] = _compare(*records, decoder, counts, known_items)
+            row[4] = _compare(*records, decoder, counts, known_items, resource=resource)
     finally:
         pages.cache_clear()
     if image_stamp(game) != original_image:

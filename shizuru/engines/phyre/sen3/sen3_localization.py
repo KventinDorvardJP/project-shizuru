@@ -18,18 +18,23 @@ from .sen3_localization_pages import selected_page, selected_system_page
 
 
 VERSION = 1
-READER_REVISION = "cs3-narrow-page-4"
-SUPPORTED_READER_REVISIONS = ("cs3-narrow-page-1", "cs3-narrow-page-2", "cs3-narrow-page-3", READER_REVISION)
+READER_REVISION = "cs3-narrow-page-5"
+SUPPORTED_READER_REVISIONS = (
+    "cs3-narrow-page-1", "cs3-narrow-page-2", "cs3-narrow-page-3", "cs3-narrow-page-4", READER_REVISION,
+)
 DECODER_REVISION = "twnkey-0e841a9ee1a759c9556d38ed1593630540aedf2f-shizuru-1"
-POLICY_REVISION = "independent-17-guarded-equal-count-1"
+LEGACY_POLICY_REVISION = "independent-17-guarded-equal-count-1"
+POLICY_REVISION = "independent-17-guarded-equal-count-2"
 MANIFESTS = {
     "scena": "dc154682e645e08742a6082317b75cabed9e028c085eab01feca8d2869e23be2",
     "talk": "fd57edb6263793ac5c928c4d672a9dfad2bbd1def9797c5ccafa1f9712fdc10e",
 }
+POSITION_RESOURCE = "scena/dat/t0010.dat"
+POSITION_METHOD = "verified-position-selector"
 COMMAND_METHODS = frozenset({
     "whole-function", "verified-block", "local-context", "edited-block-context",
     "normalized-menu-block", "voice-in-edited-block", "voice-on-shared-branch",
-    "shared-branch-context", "projected-selector-graph",
+    "shared-branch-context", "projected-selector-graph", POSITION_METHOD,
 })
 PAGE_METHODS = frozenset({"single", "anchored", "same-page-projection", "equal-count"})
 INDEX_LIMIT = 32 * 1024 * 1024
@@ -147,7 +152,7 @@ def _digest(value):
     return isinstance(value, str) and SHA256.fullmatch(value)
 
 
-def _validate_resources(resources):
+def _validate_resources(resources, reader):
     if not isinstance(resources, dict):
         raise ValueError("resource table")
     for resource, (jp_size, jp_sha, en_size, en_sha, rows) in resources.items():
@@ -170,6 +175,11 @@ def _validate_resources(resources):
                         or j_start < previous_jp or e_start < previous_en or page_method not in PAGE_METHODS):
                     raise ValueError("page row")
                 previous_jp, previous_en = j_end, e_end
+            if method == POSITION_METHOD and (
+                reader != READER_REVISION or resource != POSITION_RESOURCE
+                or [m[4] for m in mappings] not in (["single"], ["equal-count", "equal-count"])
+            ):
+                raise ValueError("position selector provenance")
     if manifest_digests(resources) != MANIFESTS:
         raise Unavailable("index-resource-manifest")
 
@@ -183,13 +193,14 @@ def load_index(path):
         index = json.loads(raw.decode("utf8"), object_pairs_hook=_unique_keys)
         if not isinstance(index, dict) or index.keys() != metadata({}).keys():
             raise ValueError("index fields")
+        policy = POLICY_REVISION if index["reader"] == READER_REVISION else LEGACY_POLICY_REVISION
         if (type(index["version"]) is not int or index["version"] != VERSION
                 or index["reader"] not in SUPPORTED_READER_REVISIONS or index["decoder"] != DECODER_REVISION
-                or index["policy"] != POLICY_REVISION):
+                or index["policy"] != policy):
             raise Unavailable("index-version")
         if index["executable"] != IMAGE_SHA256:
             raise Unavailable("index-executable-fingerprint")
-        _validate_resources(index["resources"])
+        _validate_resources(index["resources"], index["reader"])
         return index["resources"]
     except Unavailable:
         raise

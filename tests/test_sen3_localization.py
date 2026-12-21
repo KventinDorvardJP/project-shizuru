@@ -224,11 +224,23 @@ class ReaderTests(unittest.TestCase):
             selected_page(data, PC, len(record), 7, len(record) - 4)
 
     def test_existing_reader_revision_stays_usable(self):
-        for revision in ("cs3-narrow-page-1", "cs3-narrow-page-2", "cs3-narrow-page-3"):
+        self.payload["policy"] = "independent-17-guarded-equal-count-1"
+        for revision in ("cs3-narrow-page-1", "cs3-narrow-page-2", "cs3-narrow-page-3", "cs3-narrow-page-4"):
             with self.subTest(revision=revision):
                 self.payload["reader"] = revision
                 self.write_payload()
                 self.assertEqual(self.lookup().text, "Official rewrite")
+
+    def test_reader_and_policy_revisions_must_match(self):
+        for reader, policy in (
+            ("cs3-narrow-page-4", "independent-17-guarded-equal-count-2"),
+            ("cs3-narrow-page-5", "independent-17-guarded-equal-count-1"),
+        ):
+            with self.subTest(reader=reader, policy=policy):
+                self.payload.update(reader=reader, policy=policy)
+                self.write_payload()
+                with self.assertRaisesRegex(local.Unavailable, "index-version"):
+                    local.OfficialEnglishReader(self.game, self.index)
 
     def test_item_notices_use_selected_official_names_and_independent_spans(self):
         names = table([(b"item", 0x100c, b"First name"), (b"item", 9, b"Second name"), (b"item_q", 10, b"Unsupported")])

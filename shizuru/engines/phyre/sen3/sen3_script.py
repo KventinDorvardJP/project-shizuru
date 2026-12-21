@@ -8,6 +8,16 @@ from .sen3_correspondence import Function
 from .sen3_localization_pages import PREFIX, Unsupported
 
 
+DATA_NAMES = frozenset({
+    b"ActionTable", b"WeaponAttTable", b"BreakTable", b"AlgoTable", b"SummonTable", b"AddCollision",
+    b"PartTable", b"ReactionTable", b"AnimeClipTable", b"FieldMonsterData", b"FieldFollowData", b"ShinigPomBtlset",
+})
+
+
+def code_name(name):
+    return name and not name.startswith((b"_", b"BTLSET", b"FC_auto")) and name not in DATA_NAMES
+
+
 def digest(data):
     return sha256(data).hexdigest()
 
