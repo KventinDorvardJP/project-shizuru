@@ -14,7 +14,8 @@ const { configureSurface, createSurface } = require('./surface.cjs');
 const { LookupState, popupRect } = require('./lookup-state.cjs');
 const { RewriteState, RewriteLookup } = require('./rewrite.cjs');
 const { sameVisibleSubtitle } = require('./subtitle-placement.js');
-const { collectionSettings, collectionEnvironment, finalizeCollection, PlacementRecorder } = require('./collection.cjs');
+const { collectionSize, collectionOffset, collectionSettings, collectionEnvironment,
+  finalizeCollection, PlacementRecorder } = require('./collection.cjs');
 
 const root = resolve(__dirname, '..');
 const python = join(root, '.venv', 'Scripts', 'python.exe');
@@ -54,7 +55,8 @@ configureSurface();
 
 const overlayLayer = { concealCommand: 0, concealed: true };
 const subtitleLayer = { concealCommand: 7, concealed: true };
-const layers = [overlayLayer, subtitleLayer];
+const collectionLayer = { concealCommand: 13, concealed: true };
+const layers = [overlayLayer, subtitleLayer, collectionLayer];
 let backendChild;
 let collectionEnv;
 let tracker;
@@ -197,9 +199,9 @@ function conceal(layer) {
 }
 
 function renderLayer(layer, next, key) {
-  // Acknowledgements can arrive during a lookup. Keep the same page and
-  // popup on screen while replacing only its counters or notice.
-  if (!next?.collection || next.overlayIdentity !== layer.presented?.overlayIdentity || key === layer.presented?.key) {
+  // A fresh total atomically replaces the current panel. The native presenter
+  // alone owns Left Ctrl visibility, including while this frame is in flight.
+  if (layer !== collectionLayer || !key || next.epoch !== layer.presented?.epoch) {
     conceal(layer);
   }
   clearTimeout(layer.timeout);
@@ -224,6 +226,24 @@ function renderLayer(layer, next, key) {
   webContents.startPainting();
   webContents.send('scene', layer.scene);
   layer.timeout = setTimeout(() => suppressFrame(layer, 'no current 1× overlay bitmap arrived'), 4000);
+}
+
+function moveCollection() {
+  const panel = collectionLayer.presented;
+  if (!panel) return;
+  const offset = collectionOffset(panel, overlayLayer.scene);
+  if (offset === panel.offset) return;
+  panel.offset = offset;
+  command(15, panel.epoch, offset);
+}
+
+function updateCollection(next) {
+  const key = next?.collectionKey ?? null;
+  if ((collectionLayer.scene?.key ?? null) !== key) {
+    renderLayer(collectionLayer, key && { collection: next.collection, epoch: next.epoch,
+      clientWidth: next.width, clientHeight: next.height, ...collectionSize(next.width) }, key);
+  }
+  moveCollection();
 }
 
 function updateSubtitle(next) {
@@ -295,10 +315,12 @@ function update() {
     const wheel = selection && (rewrite || (mouseWheel && mouseReady && state.view.State === 'fullscreen-window'));
     // A notice or status repaint can keep the same dictionary request. The
     // renderer won't repeat an unchanged popup's bounds for that selection.
-    const rect = wheel && overlayLayer.scene?.selection?.id === selection.id ? overlayLayer.scene.popupRect : null;
-    renderLayer(overlayLayer, next && { ...next, targetKey, subtitle: null, lookupGate: lookup.gate, lookupHold,
-      wheel: Boolean(wheel), popupRect: rect }, key);
+    const previous = selection && overlayLayer.scene?.selection?.id === selection.id ? overlayLayer.scene : null;
+    renderLayer(overlayLayer, next && { ...next, targetKey, subtitle: null, subtitlePage: undefined, collection: null,
+      lookupGate: lookup.gate, lookupHold, wheel: Boolean(wheel), watchPopup: Boolean(wheel || collection),
+      popupRect: wheel ? previous?.popupRect : null, collectionPopup: previous?.collectionPopup }, key);
   }
+  if (collection) updateCollection(next);
   updateSubtitle(next);
   placements?.observe(state, subtitleLayer.scene);
   clearTimeout(noticeTimeout);
@@ -348,12 +370,22 @@ function paint(layer, image) {
     suppressFrame(layer, `compositor supplied ${size.width}×${size.height} at ${scales}× for ${width}×${height}`);
     return;
   }
-  const bitmap = image.toBitmap({ scaleFactor: 1 });
+  let bitmap = image.toBitmap({ scaleFactor: 1 });
   if (bitmap.length !== width * height * 4) {
     fail(new Error('Unexpected byte count in the overlay bitmap.'));
     return;
   }
   bitmap.fill(0, 0, 4);
+  if (layer === collectionLayer) {
+    // Keep the measured bottom edge for collision checks. This runs only on
+    // changes to the small panel, never on pointer or Shift transitions.
+    let alpha = bitmap.length - 1;
+    while (alpha >= 0 && !bitmap[alpha]) alpha -= 4;
+    if (alpha < 0) return suppressFrame(layer, 'empty collection bitmap');
+    scene.pixelHeight = Math.floor(alpha / (width * 4)) + 1;
+    scene.offset = collectionOffset(scene, overlayLayer.scene);
+    bitmap = bitmap.subarray(0, width * scene.pixelHeight * 4);
+  }
   const sentAt = performance.now();
   if (layer.waiting) {
     const elapsed = sentAt - scene.requestedAt;
@@ -369,9 +401,14 @@ function paint(layer, image) {
   if (!scene.selection) layer.surface.webContents.stopPainting();
   const guardedLookup = scene.selection && scene.lookupHold !== undefined;
   const popupFrame = scene.mapped || (guardedLookup && scene.wheel);
-  const kind = rewriteSubtitle ? 12 : popupFrame ? 10 : layer === subtitleLayer ? 8 : guardedLookup ? 9 : scene.selection ? 4 : 2;
-  command(kind, rewriteSubtitle || scene.mapped || scene.selection ? scene.lookupGate : epoch, width, height);
-  if (rewriteSubtitle) {
+  const kind = layer === collectionLayer ? 14 : rewriteSubtitle ? 12 : popupFrame ? 10
+    : layer === subtitleLayer ? 8 : guardedLookup ? 9 : scene.selection ? 4 : 2;
+  command(kind, rewriteSubtitle || scene.mapped || scene.selection ? scene.lookupGate : epoch, width, scene.pixelHeight ?? height);
+  if (layer === collectionLayer) {
+    const offset = Buffer.alloc(4);
+    offset.writeInt32LE(scene.offset);
+    tracker.stdin.write(offset);
+  } else if (rewriteSubtitle) {
     // A clear can be queued behind this bitmap. The presenter also checks
     // the host's independent page permit after the last byte arrives.
     const guard = Buffer.alloc(20);
@@ -421,6 +458,7 @@ async function stop(code) {
   log?.record('overlay-stopping', { exit_code: code });
   const { surface } = overlayLayer;
   clearTimeout(mapTimeout);
+  if (collection && tracker?.stdin.writable) conceal(collectionLayer);
   if ((rewrite ? state.map : lookup.page) && tracker?.stdin.writable) command(3);
   if (lookup.setPage(null) && surface && !surface.isDestroyed() && !surface.webContents.isDestroyed()) {
     surface.webContents.send('dismiss-lookup');
@@ -531,6 +569,10 @@ async function start() {
     contents.ipc.on('lookup-popup', (event, popup) => {
       if (stopping || event.senderFrame !== contents.mainFrame || mapExpired() ||
           !lookup.setPopup(popup.id, popup.visible)) return;
+      if (collection && overlayLayer.scene?.selection?.id === popup.id) {
+        overlayLayer.scene.collectionPopup = popup.visible ? popup.bounds : null;
+        moveCollection();
+      }
       if (overlayLayer.scene?.wheel) {
         const { scene } = overlayLayer;
         const rect = popup.visible ? popupRect(popup.bounds, state.view) : null;
@@ -564,6 +606,7 @@ async function start() {
     });
   }
   if (state.options.subtitlePosition) subtitleLayer.surface = createSurface();
+  if (collection) collectionLayer.surface = createSurface(undefined, collectionSize(1920));
   await Promise.all(layers.filter(layer => layer.surface).map(layer => {
     const renderer = layer.surface.webContents;
     if (layer === subtitleLayer) renderer.ipc.on('subtitle-bounds', (event, id, bounds, decision) => {
@@ -672,6 +715,10 @@ async function start() {
       pendingShift = undefined;
     }
     state.viewport(snapshot);
+    if (collection && state.view === snapshot && snapshot.collectionLayer !== true) {
+      fail(new Error('Rebuild the native presenter for the Left Ctrl collection panel with npm --prefix overlay run build:native.'));
+      return;
+    }
     if (rewrite && state.view === snapshot && snapshot.rewriteInput !== true) {
       fail(new Error('Rebuild the native presenter for Rewrite+ lookup.'));
       return;

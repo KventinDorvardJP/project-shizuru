@@ -14,6 +14,7 @@ internal sealed class LayeredOverlay : Form
     private const uint ShowWithoutFocus = 0x0010 | 0x0040 | 0x0200;
     private static readonly IntPtr Topmost = new(-1);
     private bool showing;
+    public bool Showing => showing;
 
     public LayeredOverlay()
     {

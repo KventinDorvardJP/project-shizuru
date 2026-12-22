@@ -3,6 +3,26 @@ const { randomBytes } = require('node:crypto');
 const { isAbsolute, join } = require('node:path');
 const { subtitleText } = require('./surface.js');
 
+// The panel bitmap includes its transparent 12px top/right inset. The notice
+// lives on the ordinary overlay so it remains readable with Left Ctrl up.
+function collectionSize(clientWidth) {
+  return { width: clientWidth === 1280 ? 268 : 334, height: 320 };
+}
+
+function collectionOffset(panel, overlay) {
+  const left = panel.clientWidth - panel.width;
+  const start = overlay?.notice ? 34 : 0; // 28px mapping notice plus 6px gap.
+  let y = start;
+  const blocked = [overlay?.selection?.box, overlay?.collectionPopup]
+    .filter(box => box && box.x + box.width > left - 6).sort((a, b) => a.y - b.y);
+  for (const box of blocked) {
+    if (y + panel.pixelHeight > box.y - 6 && y + 12 < box.y + box.height + 6) {
+      y = Math.ceil(box.y + box.height + 6) - 12;
+    }
+  }
+  return y + panel.pixelHeight <= panel.clientHeight - (overlay?.status ? 110 : 12) ? y : start;
+}
+
 function collectionSettings(values, root, env = process.env) {
   if (!values.specimens || values.game === 'rewrite' || values['yomitan-settings']) return null;
   const isolated = env.SHIZURU_COLLECTION_ROOT;
@@ -126,4 +146,4 @@ class PlacementRecorder {
   }
 }
 
-module.exports = { collectionSettings, collectionEnvironment, finalizeCollection, PlacementRecorder };
+module.exports = { collectionSize, collectionOffset, collectionSettings, collectionEnvironment, finalizeCollection, PlacementRecorder };

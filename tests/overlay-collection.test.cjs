@@ -4,7 +4,8 @@ const { EventEmitter } = require('node:events');
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { OverlayState } = require('../overlay/state.cjs');
-const { collectionSettings, collectionEnvironment, finalizeCollection, PlacementRecorder } = require('../overlay/collection.cjs');
+const { collectionSize, collectionOffset, collectionSettings, collectionEnvironment,
+  finalizeCollection, PlacementRecorder } = require('../overlay/collection.cjs');
 
 const empty = { total: 0, native: 0, english: 0, placement: 0 };
 const counts = (total = 0) => ({ type: 'collection-counts', session: empty, pending: { ...empty, total }, gaps: 0 });
@@ -66,8 +67,8 @@ test('launch counts survive session changes and advisories affect only the HUD',
     state.backend(counts(n));
     const next = state.scene();
     assert.equal(next.collection.tier, tier);
-    assert.notEqual(next.overlayKey, last.overlayKey);
-    assert.equal(next.overlayIdentity, last.overlayIdentity);
+    assert.notEqual(next.collectionKey, last.collectionKey);
+    assert.equal(next.overlayKey, last.overlayKey);
     assert.equal(next.subtitleKey, last.subtitleKey);
     assert.equal(next.subtitlePage, 1);
     last = next;
@@ -82,6 +83,20 @@ test('launch counts survive session changes and advisories affect only the HUD',
   assert.equal(state.scene().collection.gaps, 2);
   assert.ok(state.scene().collection.unavailable);
   assert.ok(state.scene(null, 0, { logInterrupted: true }).collection.logInterrupted);
+});
+
+test('only collisions move the panel, without covering the status or forcing a full-screen redraw', () => {
+  for (const clientWidth of [1280, 1920]) {
+    const panel = { ...collectionSize(clientWidth), clientWidth, clientHeight: clientWidth * 9 / 16, pixelHeight: 205 };
+    const box = { x: clientWidth - 80, y: 50, width: 30, height: 30 };
+    assert.equal(collectionOffset(panel), 0);
+    assert.equal(collectionOffset(panel, { notice: true }), 34);
+    assert.equal(collectionOffset(panel, { selection: { box: { ...box, x: 10 } } }), 0);
+    assert.equal(collectionOffset(panel, { collectionPopup: { ...box, y: 300 } }), 0);
+    assert.equal(collectionOffset(panel, { selection: { box } }), 74);
+    assert.equal(collectionOffset(panel, { selection: { box }, collectionPopup: { ...box, y: 200 } }), 224);
+    assert.equal(collectionOffset(panel, { status: true, collectionPopup: { ...box, height: panel.clientHeight - 350 } }), 0);
+  }
 });
 
 test('archive handoff forwards diagnostics and propagates process and startup errors', async t => {
@@ -110,6 +125,7 @@ test('collection keeps the notice transient in both modes and leaves collector-o
       state.backend({ ...page, state: 'unavailable' }, 20);
     }
     assert.ok(collected.scene(null, 100).notice);
+    assert.equal(collected.scene(null, 100).collectionKey, collected.scene({ id: 3 }, 2521).collectionKey);
     assert.equal(Boolean(collected.scene(null, 100).status), !gameplay);
     assert.equal(collected.scene(null, 2521).notice, null);
     assert.ok(collected.scene(null, 2521).collection);

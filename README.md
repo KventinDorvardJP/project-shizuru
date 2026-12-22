@@ -236,7 +236,7 @@ The overlay requires a rebuilt native presenter after updating to issue #11. [Po
 
 ### Automatic native failure specimens
 
-Enable the private recorder before playing. It captures prepared source, timed parser and draw samples, and positioning decisions. In the CS3 overlay it also tracks [native mapping, official English and subtitle placement failures](docs/specifications/cs3-native-specimens.md#session-and-pending). `--shadow-native` adds shadow mapper decisions for inspection.
+Enable the private recorder before playing. It captures prepared source, timed parser and draw samples, and positioning decisions. In the CS3 overlay, hold **Left Ctrl** to see [native mapping, official English and subtitle placement failures](docs/specifications/cs3-native-specimens.md#session-and-pending). Recording continues when you release the key. `--shadow-native` adds shadow mapper decisions for inspection.
 
 ```powershell
 .\.venv\Scripts\python.exe -m shizuru --native-positioning --specimens
@@ -294,10 +294,15 @@ pwsh -NoProfile -File tests/shizuru-launcher.test.ps1
 node tests/overlay-renderer.cjs
 node tests/overlay-subtitle-layers.cjs
 node tests/overlay-subtitle-layers.cjs prefix-composition
+node tests/overlay-subtitle-layers.cjs collection
+node tests/overlay-subtitle-layers.cjs collection-gameplay
+node tests/overlay-subtitle-layers.cjs collection-no-subs
+node tests/overlay-subtitle-layers.cjs collection-gameplay-no-subs
 node tests/overlay-resize.cjs
+dotnet run --file tests/rewrite-presenter.cs
 ```
 
-The four Electron checks use hidden windows in an interactive Windows session. The launcher regression uses a temporary npm stub. Some Node tests require [private archive inputs](docs/investigations/cs3-native-recovery/README.md#reproduction-and-review) and skip when those inputs are absent.
+The Electron checks use hidden windows in an interactive Windows session. The native presenter fixture simulates input and game windows. The launcher regression uses a temporary npm stub. Some Node tests require [private archive inputs](docs/investigations/cs3-native-recovery/README.md#reproduction-and-review) and skip when those inputs are absent.
 
 See [overlay validation and limitations](STATUS.md#live-diagnostic-overlay-issue-6) and [code provenance](licenses/overlay-provenance.md).
 
@@ -451,7 +456,7 @@ $env:SHIZURU_SPECIMEN_CONTROLS = '16'
 npm.cmd --prefix overlay start -- --full-client --gameplay --yomitan --ocr --specimens
 ```
 
-Hold **Shift** for the selected character border and Yomitan, and release it to dismiss them. A native positioning failure briefly shows a notice at the top right, including when OCR supplies lookup. Collection keeps the failure counts in that corner between pages. Use `--indices` for all-cell outlines, indices and a persistent status panel. Omit `--specimens` to play without the recorder, its counters or session archives. [Retention limits and replay](docs/specifications/cs3-native-specimens.md#operational-limits)
+Hold **Shift** for the selected character border and Yomitan, and release it to dismiss them. Hold **Left Ctrl** to see the failure counts at the top right, even between pages. A native positioning failure briefly shows a notice there, including when the tracker is hidden or OCR supplies lookup. Use `--indices` for all-cell outlines, indices and a persistent status panel. Omit `--specimens` to play without the recorder, its counters or session archives. [Retention limits and replay](docs/specifications/cs3-native-specimens.md#operational-limits)
 
 In OBS, Display Capture can include the desktop overlay in the stream. Game Capture and Window Capture targeting CS3 alone capture the game source separately from Shizuru's desktop window. Use local preview to check what your scene includes. [OBS Display Capture](https://obsproject.com/kb/display-capture-sources) · [Game Capture](https://obsproject.com/kb/game-capture-source) · [Window Capture](https://obsproject.com/kb/window-capture-sources)
 
@@ -491,13 +496,15 @@ npm.cmd --prefix overlay start -- --full-client --gameplay --yomitan --mouse-loo
 
 All CS3 presets enable collection. From the repository root, `.\tools\shizuru.ps1 -sen3` works without an alias. The active limits are **1,024 records, 8,192 MiB including images and 16 native comparison records**. Use the explicit npm command for custom options, including [agent-assisted tests](#agent-assisted-live-validation) without collection.
 
-**Reading the counters.** Session counts saved failures since launch. Pending includes all unassessed failures across launches. A page can contribute to several rows and only once to the unique total. A count can arrive after you advance, and a later recovery can revise it. Green at 50, yellow at 100 and orange at 200 are reminders only. Keep playing as usual. If the panel reports gaps, keep the files and note the session and page if available.
+**Reading the counters.** Hold **Left Ctrl** while CS3 has focus. Release it to hide the tracker. Right Ctrl alone leaves it hidden. Shizuru observes the key without blocking the game's own controls. Collection continues in the background while the tracker is hidden.
+
+Session counts saved failures since launch. Pending includes all unassessed failures across launches. A page can contribute to several rows and only once to the unique total. A count can arrive after you advance, and a later recovery can revise it. Green at 50, yellow at 100 and orange at 200 are reminders only. If the panel reports gaps, keep the files and note the session and page if available.
 
 **Ending play.** Press **Ctrl+C** once and let the terminal finish verifying each session archive. It reports archive size, remaining free space and any problems. Archives have no automatic deletion. Restarting preserves Pending. Kagari can [freeze a batch, preview it and mark only owner-accepted results processed](docs/specifications/cs3-native-specimens.md#assessment-workflow). See [recovery](docs/specifications/cs3-native-specimens.md#archives-and-recovery) if a write or shutdown was interrupted.
 
 **One-time CS3 setup.** Install the [overlay and presenter](#live-diagnostic-character-boundaries), configure [Yomitan and a dictionary](#in-game-yomitan-lookup) and set up [Windows OCR](#optional-cs3-ocr-fallback) and [hybrid OCR](#opt-in-hybrid-ocr-trial). For subtitles, the launcher selects `.local/i42/reading.json.gz` even if a default index exists. [Prepare or upgrade that file](docs/specifications/cs3-local-official-english.md#prepare-and-check-an-installation) to v5 for the full set of supported pages. With `-nosubs`, the launcher omits both `--official-english` and `--official-index <path>`.
 
-**Updating an existing checkout.** Leave the checkout on its current revision during play or collection. After owner approval and an orderly stop, confirm the checkout is on `main` and clean with `git status --short --branch`. Run `git fetch origin`, verify the reviewed commit against the issue report and use `git merge --ff-only <reviewed-commit>` with that exact hash. Stop if the history diverges. Keep the existing alias, index and private data. For Rewrite+ subtitles, [install the reader and rebuild the presenter](#rewrite-english-subtitles) once.
+**Updating an existing checkout.** Leave the checkout on its current revision during play or collection. After owner approval and an orderly stop, confirm the checkout is on `main` and clean with `git status --short --branch`. Run `git fetch origin`, verify the reviewed commit against the issue report and use `git merge --ff-only <reviewed-commit>` with that exact hash. Stop if the history diverges. Keep the existing alias, index and private data. For the Left Ctrl tracker, rebuild the presenter once with `npm.cmd --prefix overlay run build:native`. For Rewrite+ subtitles, [install the reader and rebuild the presenter](#rewrite-english-subtitles) once.
 
 **First registration only.** In a PowerShell 7 session that loads local profiles, run this once from the repository root. It adds one alias to your user profile.
 

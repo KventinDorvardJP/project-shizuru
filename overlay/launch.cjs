@@ -17,6 +17,7 @@ function launch() {
     console.log('Test targets require --full-client --indices --yomitan, status and borders.');
     console.log('--shadow-native reports the additional native mapper in diagnostic output.');
     console.log('--specimens collects private CS3 evidence and a session archive with a diagnostic log (--log=failed by default).');
+    console.log('Hold Left Ctrl to view saved failure counts during CS3 collection.');
     console.log('--ocr enables local Japanese OCR for lookup or specimen collection.');
     console.log('--hybrid-ocr tries a textbox crop, full-client Windows OCR and optional local PP-OCRv5.');
     console.log('--full-client --yomitan enables lookup at 1280×720 or 1920×1080. Rewrite+ also supports a windowed 720p client scaled to 1600×900 at 125%.');

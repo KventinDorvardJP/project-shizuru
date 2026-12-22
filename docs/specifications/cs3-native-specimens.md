@@ -12,7 +12,11 @@ The existing #10 specimens use a separate early research format. Their own reade
 
 ## Session and Pending
 
-Launch `.\tools\shizuru.ps1 -sen3` from the checkout in PowerShell 7. Wait for `sen3: ready`. In a supported foreground viewport the upper-right panel shows the unique failure total and three overlapping categories. A clean store starts at **0 / 0**. **Session** follows the overlay launch, including reattachments. **Pending** includes all launches in the same store, including this one. The pending total is neutral through 49, green at 50–99, yellow at 100–199 and orange from 200. These colors never stop collection, clear evidence or trigger processing.
+Build the current [native presenter](../../overlay/native/Program.cs) once with `npm.cmd --prefix overlay run build:native`. Launch `.\tools\shizuru.ps1 -sen3` from the checkout in PowerShell 7. Wait for `sen3: ready`. While CS3 has focus, **hold Left Ctrl** to display the upper-right tracker and release it to hide it. Right Ctrl alone leaves it hidden. This applies to both `--gameplay` and `--indices`, including launches without subtitles. The [owner's visibility change](https://github.com/KventinDorvardJP/project-shizuru/issues/72#issuecomment-7932248793) leaves recording, transient mapping notices and the diagnostic status panel independent of the key.
+
+The presenter observes the left key without intercepting it. The game can still respond to the key. A separate click-through window keeps the tracker independent of Shift, the selected character, and dictionary redraws. A popup or mapping notice can move the tracker out of the way. An invalid viewport, loss of focus or a change of attachment invalidates the old display.
+
+A clean store starts at **0 / 0**. **Session** follows the overlay launch, including reattachments. **Pending** includes all launches in the same store, including this one. The pending total is neutral through 49, green at 50–99, yellow at 100–199 and orange from 200. These colors never stop collection, clear evidence or trigger processing.
 
 The [accounting worker](../../shizuru/engines/phyre/sen3/sen3_collection.py) joins the attachment UUID and displayed page ID, falling back to the record ID for a decoder failure without a displayed page. Separate displays of identical text count independently. One occurrence can increment several rows. Each increments the total at most once. The comparison label on a native packet determines rolling retention only. A successful native comparison can still record an English or placement failure.
 

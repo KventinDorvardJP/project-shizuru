@@ -428,8 +428,7 @@ class OverlayState {
     const targetBanner = target && !lookupHeld && !selection ? `${target} · Page ${page.page_id}` : null;
     const collection = this.collection && logInterrupted ? { ...this.collection, logInterrupted } : this.collection;
     if (!options.status && !cells.length && !selection && !notice && !subtitle && !collection) return null;
-    const overlayIdentity = [this.revision, view.epoch, selection?.id];
-    if (!collection) overlayIdentity.push(notice?.expires);
+    const overlayIdentity = [this.revision, view.epoch, selection?.id, notice?.expires];
     const subtitleKey = subtitle && JSON.stringify([this.revision, view.epoch,
       this.quest ? this.readingId : ordinary ? this.page.page_id :
         voice ? `active-voice:${this.activeVoice.id}` : `battle:${this.battle.occurrence_id}`,
@@ -437,9 +436,9 @@ class OverlayState {
     if (!options.gameplay) overlayIdentity.push(this.readingId, this.readingRevision, outcome, binding, detail,
       page?.visits, suppression);
     if (options.testTarget) overlayIdentity.push(target, targetBanner, page?.position_source);
-    const overlayKey = collection ? JSON.stringify([overlayIdentity, collection, notice?.expires])
-      : options.status || cells.length || selection || notice ? JSON.stringify(overlayIdentity) : null;
-    const contentKey = JSON.stringify([overlayKey, subtitleKey]);
+    const overlayKey = options.status || cells.length || selection || notice ? JSON.stringify(overlayIdentity) : null;
+    const collectionKey = collection && JSON.stringify([this.revision, view.epoch, collection]);
+    const contentKey = JSON.stringify(collection ? [overlayKey, subtitleKey, collectionKey] : [overlayKey, subtitleKey]);
     return {
       key: subtitle?.area ? JSON.stringify([contentKey, subtitle.area]) : contentKey,
       contentKey,
@@ -455,7 +454,7 @@ class OverlayState {
       target,
       targetBanner,
       notice,
-      ...(collection ? { collection, overlayIdentity: JSON.stringify(overlayIdentity) } : {}),
+      ...(collection ? { collection, collectionKey } : {}),
       ...(options.collection && ordinary ? { subtitlePage: this.page.page_id } : {}),
       subtitle,
       status: options.status ? [

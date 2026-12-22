@@ -24,12 +24,16 @@ if (!process.versions.electron) {
   });
 } else {
   const { app } = require('electron/main');
+  const fail = error => { console.error(error); app.exit(1); };
+  process.on('uncaughtException', fail);
+  process.on('unhandledRejection', fail);
   const { setTimeout: delay } = require('node:timers/promises');
   const pipe = `\\\\.\\pipe\\shizuru-subtitle-test-${randomUUID()}`;
   const profile = process.argv[2];
   const selector = process.argv[3] ?? 'p-prefix';
-  const gameplay = selector === 'collection-gameplay';
-  const collection = gameplay || selector === 'collection';
+  const gameplay = selector.startsWith('collection-gameplay');
+  const collection = selector.startsWith('collection');
+  const collectionNoSubs = collection && selector.endsWith('-no-subs');
   const screenshots = collection && process.argv.includes('--screenshots');
   if (collection) process.env.SHIZURU_COLLECTION_ROOT = profile;
   const wheel = selector === 'wheel';
@@ -72,14 +76,25 @@ if (!process.versions.electron) {
     records.push(record);
     events.emit('command', record);
   });
-  let overlayPixels, subtitlePixels;
+  let overlayPixels, subtitlePixels, panel;
   let frame;
   tracker.stdin.on('data', bytes => {
     if (!frame) {
       assert.equal(bytes.length, 16);
       const [kind, id, width, height] = [0, 4, 8, 12].map(offset => bytes.readInt32LE(offset));
       frame = { kind, id, width, height };
-      if ([2, 4, 8, 9, 10, 11, 12].includes(kind)) return;
+      if ([2, 4, 8, 9, 10, 11, 12, 14].includes(kind)) return;
+      if (kind === 0) overlayPixels = null;
+      if (kind === 7) subtitlePixels = null;
+      if (kind === 13) panel = null;
+      if (kind === 15) {
+        assert.equal(panel.id, id);
+        panel.offset = width;
+      }
+    } else if (frame.kind === 14 && frame.offset === undefined) {
+      assert.equal(bytes.length, 4);
+      frame.offset = bytes.readInt32LE();
+      return;
     } else if (frame.kind === 11) {
       assert.equal(bytes.length, 8);
       frame.expires = Number(bytes.readBigInt64LE());
@@ -104,10 +119,13 @@ if (!process.versions.electron) {
       assert.equal(bytes.length, width * height * 4);
       const pixel = (x, y) => bytes.readUInt32LE(4 * (y * width + x));
       if (collection) {
-        if (frame.kind === 8) subtitlePixels = bytes;
+        if (frame.kind === 14) panel = { ...frame, bytes };
+        else if (frame.kind === 8) subtitlePixels = bytes;
         else overlayPixels = bytes;
       }
-      frame.pixels = collection ? { hud: pixel(width - 25, 25), status: pixel(10, height - 10),
+      frame.pixels = frame.kind === 14 ? { hud: pixel(width - 25, 25) }
+        : collection ? { notice: pixel(width - 25, 25), status: pixel(10, height - 10),
+        gutter: pixel(width - 25, 135), article: pixel(155, 80),
         popup: pixel(width - 30, 80), top: pixel(width / 2, Math.round(height * .065)) }
         : rewrite ? { top: pixel(width / 2, subtitleOnly ? 46 : 78), status: pixel(10, 10),
         cell: pixel(240, 560), scaledCell: pixel(300, 700), seam: pixel(338, 719) } :
@@ -141,7 +159,7 @@ if (!process.versions.electron) {
   const session_id = rewrite ? '0123456789abcdef'.repeat(2) : 'subtitle-fixture';
   const view = rewrite ? { pid: 123, revision, State: 'windowed', subtitleLayer: true, rewriteInput: true,
     rewriteSubtitles: true, hwnd: '100', X: 0, Y: 0, Width: 1280, Height: 720, Dpi: 96 }
-    : { pid: 123, revision, State: 'fullscreen-window', subtitleLayer: true,
+    : { pid: 123, revision, State: 'fullscreen-window', subtitleLayer: true, collectionLayer: true,
     X: 0, Y: 0, Width: 1920, Height: 1080, Dpi: 96 };
   const bounds = (left, top) => ({ left, top, right: left + 40, bottom: top + 40 });
   const captureStart = composition ? 10 : 3;
@@ -175,7 +193,7 @@ if (!process.versions.electron) {
       logPath = this.path;
     }
   };
-  let lookupContents;
+  let lookupContents, panelContents;
   const scrolls = [];
   const yomitan = require('../overlay/yomitan.cjs');
   const attachPopup = yomitan.attachPopup;
@@ -216,12 +234,20 @@ if (!process.versions.electron) {
     return async (id, steps) => { scrolls.push({ id, steps }); };
   };
 
-  // Composite the two real, premultiplied Electron bitmaps over a synthetic
-  // background in presenter z-order. No native HWND or game pixels are used.
-  function saveFixture(directory, width, height, name) {
+  // Composite real premultiplied Electron frames in presenter z-order. The
+  // native key-state gate is exercised separately in rewrite-presenter.cs.
+  function saveFixture(directory, width, height, name, held = true) {
     if (!directory) return;
     const bitmap = Buffer.alloc(width * height * 4, Buffer.from([141, 125, 110, 255]));
-    for (const layer of [subtitlePixels, overlayPixels].filter(Boolean)) {
+    let counters;
+    if (held) {
+      counters = Buffer.alloc(bitmap.length);
+      const stride = panel.width * 4;
+      for (let y = 0; y < panel.height; y++) {
+        panel.bytes.copy(counters, 4 * ((panel.offset + y + 1) * width - panel.width), y * stride, (y + 1) * stride);
+      }
+    }
+    for (const layer of [counters, subtitlePixels, overlayPixels].filter(Boolean)) {
       assert.equal(layer.length, bitmap.length);
       for (let p = 0; p < bitmap.length; p += 4) {
         const rest = 1 - layer[p + 3] / 255;
@@ -240,26 +266,29 @@ if (!process.versions.electron) {
       directory = mkdtempSync(join(local, selector + '-'));
       console.log('Synthetic collection screenshots', directory);
     }
-    const inspect = () => lookupContents.executeJavaScript(`(() => {
+    const inspect = () => panelContents.executeJavaScript(`(() => {
       const panel = document.getElementById('collection');
       const rect = element => element.getBoundingClientRect().toJSON();
       return { panel: rect(panel), table: rect(panel.querySelector('table')),
         rows: [...panel.querySelectorAll('tr')].map(row => [...row.cells].map(cell => cell.textContent)),
-        notice: rect(document.getElementById('collection-notice')),
         warning: document.getElementById('collection-warning').innerText,
         scans: !panel.hasAttribute('data-gsm-yomitan-scan-disable'),
-        pointer: getComputedStyle(panel).pointerEvents, tier: panel.dataset.tier,
-        query: lookupTarget.textContent, request };
+        pointer: getComputedStyle(panel).pointerEvents, tier: panel.dataset.tier };
     })()`);
+    const selected = () => lookupContents.executeJavaScript(`({ request, query: lookupTarget.textContent,
+      hidden: document.getElementById('collection').hidden })`);
+    const commands = from => records.slice(from).map(record => record.kind);
     const zero = { total: 0, native: 0, english: 0, placement: 0 };
     const clean = { type: 'collection-counts', session: zero, pending: zero, gaps: 0 };
     backend.send(clean);
-    await waitFor(2, 0, frame => frame.pixels.hud);
+    await waitFor(14, 0, frame => frame.pixels.hud);
+    assert.equal(panel.offset, 0);
+    assert.ok(panel.height > 100 && panel.height < 320);
     assert.deepEqual((await inspect()).rows[1], ['Unique total', '0', '0']);
     saveFixture(directory, 1920, 1080, 'clean');
     const offline = records.length;
     backend.send({ ...clean, gaps: 1, unavailable: true });
-    await waitFor(2, offline);
+    await waitFor(14, offline);
     const unavailable = await inspect();
     assert.deepEqual(unavailable.rows[1], ['Unique total', '—', '—']);
     assert.equal(unavailable.warning, 'Counts unavailable · 1 recording gap');
@@ -271,48 +300,80 @@ if (!process.versions.electron) {
       if (width === 1280) {
         const changed = records.length;
         tracker.send({ ...view, epoch: ++epoch, epoch_ns: '200', State: 'windowed', Width: width, Height: height });
-        await waitFor(2, changed, frame => frame.width === width);
+        await waitFor(14, changed, frame => frame.width === 268 && frame.id === epoch);
+        assert.ok(commands(changed).includes(13), 'retire the previous viewport panel');
         page_id++;
       }
       const start = records.length;
       open('301');
-      official('The river follows the old railway past the stone bridge. Take the path through the fields before sunset.');
-      const attempt = { type: 'subtitle-area', session_id, page_id, viewport_epoch: epoch, source: 'windows-ocr' };
-      backend.send({ ...attempt, attempt: 1, area: null, reason: 'no-reliable-area' });
-      backend.send({ ...attempt, attempt: 2, reason: 'localized', area: { left: 0, top: 0, right: 1920, bottom: 1080 } });
-      assert.ok((await waitFor('placement', start, event => event.reason === 'no-reliable-area')).eligible);
-      assert.equal((await waitFor('placement', start, event => event.reason === 'no-safe-edge')).state, 'unavailable');
-      assert.equal((await waitFor(8, start)).pixels.top, 0);
+      if (!collectionNoSubs) {
+        official('The river follows the old railway past the stone bridge. Take the path through the fields before sunset.');
+        const attempt = { type: 'subtitle-area', session_id, page_id, viewport_epoch: epoch, source: 'windows-ocr' };
+        backend.send({ ...attempt, attempt: 1, area: null, reason: 'no-reliable-area' });
+        backend.send({ ...attempt, attempt: 2, reason: 'localized', area: { left: 0, top: 0, right: 1920, bottom: 1080 } });
+        assert.ok((await waitFor('placement', start, event => event.reason === 'no-reliable-area')).eligible);
+        assert.equal((await waitFor('placement', start, event => event.reason === 'no-safe-edge')).state, 'unavailable');
+        assert.equal((await waitFor(8, start)).pixels.top, 0);
+      }
       const recovered = records.length;
       position(1, 0, 'unavailable');
       position(2, 860);
       backend.send(counts);
       const gate = await waitFor(3, recovered, frame => frame.id > 0);
-      const hud = await waitFor(2, recovered, frame => frame.pixels.hud);
-      const submitted = await waitFor('placement', recovered, event => event.state === 'submitted');
-      assert.equal(submitted.edge, 'top');
-      assert.equal(submitted.source, 'native-qualified');
-      assert.equal(submitted.page_id, page_id);
-      assert.equal(Boolean(hud.pixels.status), !gameplay);
-      assert.ok((await waitFor(8, recovered)).pixels.top);
+      const ordinary = await waitFor(2, recovered, frame => frame.pixels.notice);
+      assert.equal(Boolean(ordinary.pixels.status), !gameplay);
+      assert.equal(ordinary.pixels.gutter, 0, 'the counters are absent from the ordinary bitmap');
+      assert.ok((await waitFor(14, recovered)).pixels.hud);
+      assert.equal(panel.offset, 34);
       const status = await inspect();
+      if (!collectionNoSubs) {
+        const submitted = await waitFor('placement', recovered, event => event.state === 'submitted');
+        assert.equal(submitted.edge, 'top');
+        assert.equal(submitted.source, 'native-qualified');
+        assert.equal(submitted.page_id, page_id);
+        assert.ok((await waitFor(8, recovered)).pixels.top);
+        assert.ok(width - panel.width + status.panel.left > submitted.bounds.top.right);
+      } else assert.deepEqual(subtitleCommands(start), []);
       assert.equal(status.tier, 'orange');
       assert.deepEqual(status.rows, [['Failures', 'Session', 'Pending'], ['Unique total', '1024', '4321'],
         ['Native mapping', '1010', '3120'], ['English lookup', '33', '1743'], ['Subtitle placement', '14', '426']]);
       assert.equal(status.scans, false);
       assert.equal(status.pointer, 'none');
       assert.equal(status.warning, '2 recording gaps');
-      assert.ok(status.table.right <= width - 10 && status.panel.left > submitted.bounds.top.right);
-      assert.ok(status.notice.top > status.table.bottom && status.notice.bottom < height / 2);
+      assert.ok(status.table.right <= panel.width - 10 && status.panel.bottom <= panel.height + 1);
       saveFixture(directory, width, height, 'notice');
+      saveFixture(directory, width, height, 'released', false);
+      await waitFor(15, recovered, frame => !frame.width); // Notice expires on its own.
+      if (!gameplay) await waitFor(2, recovered, frame => !frame.pixels.notice);
+      else assert.equal(overlayPixels, null);
+      const kind = gameplay && width === 1920 ? 10 : 9;
       const reading = records.length;
       input(gate.id, true, []);
-      await waitFor(9, reading);
+      await waitFor(kind, reading);
+      for (const key of ['right', 'left', 'right', 'left']) {
+        const change = records.length;
+        if (kind === 10) input(gate.id, true, [], [key === 'right' ? 790 : 750, 870]);
+        else input(gate.id, true, [key]);
+        await waitFor(0, change); // The stale selection must be invalidated.
+        await waitFor(kind, change);
+        assert.equal((await selected()).query, key === 'right' ? '本' : '日本');
+      }
+      const releaseShift = async () => {
+        const release = records.length;
+        hold++;
+        input(gate.id, false, []);
+        await waitFor(0, release);
+        if (!gameplay) await waitFor(2, release);
+      };
+      await releaseShift();
+      const resume = records.length;
+      input(gate.id, true, []);
+      await waitFor(kind, resume);
       await lookupContents.executeJavaScript(`
         (() => {
           const frame = document.createElement('iframe');
           frame.className = 'yomitan-popup';
-          Object.assign(frame.style, { position: 'fixed', right: '12px', top: '12px', width: 'min(20vw, 300px)',
+          Object.assign(frame.style, { position: 'fixed', left: '12px', top: '12px', width: 'min(20vw, 300px)',
             height: '96px', border: 'none', background: 'rgb(255, 238, 187)' });
           document.querySelector('iframe')?.remove();
           document.body.append(frame);
@@ -322,21 +383,32 @@ if (!process.versions.electron) {
           window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow, origin: 'chrome-extension://fixture',
             data: { type: 'shizuru-yomitan-content', id: request, query: '日本', ready: true } }));
         })()`);
-      await waitFor(9, reading, frame => frame.pixels.popup === 0xffffeebb);
-      const withPopup = await inspect();
-      assert.ok(withPopup.panel.top > 108 && withPopup.panel.bottom < height - 110);
+      await waitFor(kind, resume, frame => frame.pixels.article === 0xffffeebb);
+      assert.ok(!commands(reading).some(kind => [7, 8, 13, 14, 15, 'placement'].includes(kind)),
+        'nonintersecting selection, release and popup changes leave panel and subtitle untouched');
+      const withPopup = await selected();
+      assert.ok(withPopup.hidden);
       assert.equal(withPopup.query, '日本');
+      const moved = records.length;
+      await lookupContents.executeJavaScript(`Object.assign(document.querySelector('iframe').style,
+        { left: 'auto', right: '12px' }); void 0`);
+      await waitFor(kind, moved, frame => frame.pixels.popup === 0xffffeebb);
+      await waitFor(15, moved, frame => frame.width === 102);
+      assert.ok(panel.offset + status.panel.top > 108 && panel.offset + panel.height < height - 110);
+      assert.ok(!commands(moved).some(kind => [13, 14].includes(kind)));
       saveFixture(directory, width, height, 'lookup');
       const changed = records.length;
       backend.send({ ...clean, pending: { ...zero, total: 50, native: 50 } });
-      await waitFor(9, changed, frame => frame.pixels.popup === 0xffffeebb);
+      await waitFor(14, changed);
       const refreshed = await inspect();
       assert.equal(refreshed.tier, 'green');
-      assert.equal(refreshed.request, withPopup.request);
-      assert.ok(!records.slice(changed).some(frame => [0, 3, 7, 8, 'placement'].includes(frame.kind)));
+      assert.equal(panel.offset, 102);
+      assert.deepEqual(await selected(), withPopup);
+      assert.ok(!commands(changed).some(kind => [0, 3, 7, 8, 13, 15, 'placement'].includes(kind)));
       const release = records.length;
-      input(gate.id, false, []);
-      await waitFor(2, release, frame => frame.pixels.hud);
+      await releaseShift();
+      await waitFor(15, release, frame => !frame.width);
+      assert.ok(!commands(release).some(kind => [7, 8, 13, 14, 'placement'].includes(kind)));
     }
   }
 
@@ -880,14 +952,13 @@ if (!process.versions.electron) {
   }
 
   let socket, subtitleContents;
-  const fail = error => { console.error(error); app.exit(1); };
   const timeout = setTimeout(() => fail(new Error(`Fixture timed out after commands ${records.map(row => row.kind)}`)), 15000);
   const server = createServer(peer => { socket = peer; server.close(); });
   server.listen(pipe, () => {
     require('node:child_process').spawn = (program, args, options) => {
       if (program.endsWith('Presenter.exe')) {
         if (rewrite) assert.deepEqual(args, ['--rewrite']);
-        else setImmediate(() => tracker.send({ mouseCapability: true, popupWheel: wheel }));
+        else setImmediate(() => tracker.send({ mouseCapability: true, popupWheel: wheel || gameplay }));
         return tracker;
       }
       if (args[1] === 'shizuru.sen3_archive') {
@@ -899,9 +970,13 @@ if (!process.versions.electron) {
         assert.equal(log[0].mode, gameplay ? 'full' : 'failed');
         assert.equal(log.at(-1).type, 'session-summary');
         const last = records.filter(event => event.kind === 'placement').at(-1);
-        assert.equal(last.state, 'cleared');
-        assert.equal(last.reason, 'shutdown');
-        assert.ok(log.some(event => event.type === 'subtitle-placement' && event.reason === 'shutdown'));
+        if (collectionNoSubs) assert.equal(last, undefined);
+        else {
+          assert.equal(last.state, 'cleared');
+          assert.equal(last.reason, 'shutdown');
+          assert.ok(log.some(event => event.type === 'subtitle-placement' && event.reason === 'shutdown'));
+        }
+        assert.equal(panel, null);
         writeFileSync(join(profile, 'finalized'), '');
         const child = new EventEmitter();
         setImmediate(() => child.emit('exit', 0));
@@ -913,7 +988,7 @@ if (!process.versions.electron) {
         assert.match(backendEnv.SHIZURU_COLLECTION_LAUNCH, /^[0-9a-f]{32}$/);
         assert.equal(backendEnv.SHIZURU_COLLECTION_LOG, logPath);
         assert.equal(backendEnv.SHIZURU_COLLECTION_ROOT, profile);
-        assert.equal(backendEnv.SHIZURU_SUBTITLE_POSITION, 'auto');
+        assert.equal(backendEnv.SHIZURU_SUBTITLE_POSITION, collectionNoSubs ? 'off' : 'auto');
       }
       setImmediate(() => {
         if (rewrite) {
@@ -932,20 +1007,23 @@ if (!process.versions.electron) {
       });
       return backend;
     };
-    if (rewrite) {
+    if (rewrite || collection) {
       const surface = require('../overlay/surface.cjs');
       const create = surface.createSurface;
       surface.createSurface = (...args) => {
         const window = create(...args);
-        subtitleContents = window.webContents; // Last surface, distinct from lookup only with English enabled.
+        if (collection && args[1]?.height === 320) {
+          assert.ok(!window.isFocusable() && !window.isVisible());
+          panelContents = window.webContents;
+        } else if (rewrite) subtitleContents = window.webContents;
         return window;
       };
     }
-    const flags = collection ? ['--specimens', '--yomitan', gameplay ? '--gameplay' : '--indices']
+    const flags = collection ? ['--specimens', '--yomitan', ...(gameplay ? ['--gameplay', '--mouse-lookup'] : ['--indices'])]
       : rewrite ? ['--game', 'rewrite', ...(noSubs ? ['--gameplay', '--yomitan'] : subtitleOnly ? ['--gameplay']
       : ['--indices', '--yomitan', '--rewrite-policy', 'record-candidate'])]
       : ['--indices', '--yomitan', '--mouse-lookup', ...(wheel ? [] : ['--test-target', selector])];
-    process.argv.splice(2, Infinity, `--control-pipe=${pipe}`, '--full-client', ...(noSubs ? [] : ['--official-english']),
+    process.argv.splice(2, Infinity, `--control-pipe=${pipe}`, '--full-client', ...(noSubs || collectionNoSubs ? [] : ['--official-english']),
       ...(collection && !gameplay ? [] : ['--log']), ...flags);
     require('../overlay/main.cjs');
   });

@@ -73,6 +73,18 @@ internal static class Program
                         var expires = reader.ReadInt64();
                         window.Invoke(() => tracker.RenewRewriteMap(argument, width, height == 1, expires));
                         break;
+                    case 13 when !tracker.Rewrite:
+                        window.Invoke(tracker.ClearCollection);
+                        break;
+                    case 14 when !tracker.Rewrite && width is 268 or 334 && height is > 0 and <= 320:
+                        var offset = reader.ReadInt32();
+                        var panel = new byte[width * height * 4];
+                        stream.ReadExactly(panel);
+                        window.Invoke(() => tracker.SetCollection(argument, width, height, offset, panel));
+                        break;
+                    case 15 when !tracker.Rewrite:
+                        window.Invoke(() => tracker.MoveCollection(argument, width));
+                        break;
                     default:
                         throw new InvalidDataException("Invalid presenter command.");
                 }
@@ -98,6 +110,10 @@ internal sealed class Tracker : IDisposable
 {
     private readonly LayeredOverlay window;
     private readonly LayeredOverlay subtitles;
+    private LayeredOverlay? collection;
+    private const int LeftControl = 0xA2; // VK_LCONTROL, never VK_CONTROL or VK_RCONTROL.
+    private sealed record CollectionFrame(int Epoch, int Width, int Height, int Offset, byte[] Pixels);
+    private CollectionFrame? panel;
     private readonly Guid? mouseSession;
     private MouseLookup? mouse;
     private readonly RewriteInput? rewrite;
@@ -135,7 +151,22 @@ internal sealed class Tracker : IDisposable
         this.mouseSession = mouseSession;
         if (rewriteMode) rewrite = new RewriteInput();
         popup = new PopupWheel(WheelOrigin, clientWide: !rewriteMode);
-        inputTimer.Tick += (_, _) => PollLookupInput();
+        inputTimer.Tick += (_, _) =>
+        {
+            if (panel is not null)
+            {
+                try { PollCollection(); }
+                catch (Exception error)
+                {
+                    Console.Error.WriteLine($"Collection panel failed: {error.Message}");
+                    ExitCode = 1;
+                    Application.ExitThread();
+                    return;
+                }
+                if (lookupGate == 0 && !ocrInput) return;
+            }
+            PollLookupInput();
+        };
         eventCallback = OnWindowEvent;
         foregroundHook = Win32.SetWinEventHook(3, 3, IntPtr.Zero, eventCallback, 0, 0, 0);
         minimizeHook = Win32.SetWinEventHook(0x16, 0x17, IntPtr.Zero, eventCallback, 0, 0, 0);
@@ -210,6 +241,7 @@ internal sealed class Tracker : IDisposable
             shift = false;
             ConcealOverlay();
             ConcealSubtitles();
+            ClearCollection();
             epoch++;
             // Python's Windows perf_counter_ns uses the same system-wide performance counter.
             epochNs = ((Int128)Stopwatch.GetTimestamp() * 1_000_000_000 / Stopwatch.Frequency).ToString();
@@ -218,6 +250,7 @@ internal sealed class Tracker : IDisposable
         {
             window.MoveAlong(snapshot.X, snapshot.Y);
             subtitles.MoveAlong(snapshot.X, snapshot.Y);
+            MoveCollection(snapshot);
         }
         if (last != snapshot || forceEpoch)
         {
@@ -229,7 +262,7 @@ internal sealed class Tracker : IDisposable
                 snapshot.Width, snapshot.Height, snapshot.Dpi,
                 rewriteClient = snapshot.Client,
                 hwnd = snapshot.Target.ToInt64().ToString(),
-                subtitleLayer = true, rewriteInput = Rewrite, rewriteSubtitles = Rewrite,
+                subtitleLayer = true, collectionLayer = !Rewrite, rewriteInput = Rewrite, rewriteSubtitles = Rewrite,
             }));
             last = snapshot;
         }
@@ -347,7 +380,7 @@ internal sealed class Tracker : IDisposable
         syncInput = true;
         if ((lookupGate == 0 && !ocrInput) || rewrite is { Enabled: false })
         {
-            inputTimer.Stop();
+            if (panel is null) inputTimer.Stop();
             shift = false;
         }
         else
@@ -437,6 +470,78 @@ internal sealed class Tracker : IDisposable
     }
 
     private static bool KeyDown(int key) => Win32.GetAsyncKeyState(key) < 0;
+
+    // The cache belongs to the client epoch. A bitmap can arrive while Left
+    // Ctrl is up, including after release during a pipe read or a frame copy.
+    public void SetCollection(int identity, int width, int height, int offset, byte[] pixels)
+    {
+        var view = Refresh();
+        if (identity != epoch || view.State is not ("windowed" or "fullscreen-window") ||
+            (view.Width, view.Height, width) is not ((1280, 720, 268) or (1920, 1080, 334)) ||
+            offset < 0 || offset > view.Height - height) return;
+        panel = new(identity, width, height, offset, pixels);
+        inputTimer.Start();
+        PollCollection(updated: true);
+    }
+
+    public void MoveCollection(int identity, int offset)
+    {
+        var view = Refresh();
+        if (panel is null || identity != epoch || offset < 0 || offset > view.Height - panel.Height) return;
+        panel = panel with { Offset = offset };
+        MoveCollection(view);
+    }
+
+    private void MoveCollection(Snapshot view)
+    {
+        if (panel is null || collection?.Showing != true) return;
+        if (!KeyDown(LeftControl)) collection.Conceal();
+        else collection.MoveAlong(view.X + view.Width - panel.Width, view.Y + panel.Offset);
+    }
+
+    public void ClearCollection()
+    {
+        if (panel is null) return;
+        panel = null;
+        collection?.Conceal();
+        if (lookupGate == 0 && !ocrInput) inputTimer.Stop();
+    }
+
+    private void PollCollection(bool updated = false)
+    {
+        if (panel is not { } frame) return;
+        if (!KeyDown(LeftControl))
+        {
+            collection?.Conceal();
+            return;
+        }
+        if (target != Win32.GetForegroundWindow())
+        {
+            Refresh();
+            return;
+        }
+        if (!updated && collection?.Showing == true) return;
+        var view = Refresh();
+        if (frame.Epoch != epoch) return;
+        bool Current()
+        {
+            Refresh();
+            return frame.Epoch == epoch && KeyDown(LeftControl);
+        }
+        collection ??= new LayeredOverlay();
+        var origin = new Point(view.X + view.Width - frame.Width, view.Y + frame.Offset);
+        if (!collection.Present(origin, new Point(frame.Width, frame.Height), frame.Pixels, Current) || !Current())
+        {
+            collection.Conceal();
+            return;
+        }
+        if (last is { } current && current != view) MoveCollection(current);
+        // Even an unusually tall popup with no free corner has priority.
+        subtitles.Raise();
+        window.Raise();
+        try { mouse?.Raise(); }
+        catch (Exception error) { MouseFailed(error); }
+    }
 
     private void PollLookupInput()
     {
@@ -614,6 +719,7 @@ internal sealed class Tracker : IDisposable
     {
         timer.Dispose();
         inputTimer.Dispose();
+        collection?.Dispose();
         subtitlePermit?.Dispose();
         popup.HidePopup();
         try { CloseMouse(); }

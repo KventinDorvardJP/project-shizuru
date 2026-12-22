@@ -1,13 +1,12 @@
 body { margin: 0; overflow: hidden; background: transparent; }
 canvas { display: block; }
-/* Keep the notice stack in the right gutter of the 62ch CS3 subtitle.
-   The popup iframe remains above the non-interactive diagnostic layer. */
+/* Dedicated compact surface, including the 12px right and top insets. */
 #collection {
   position: absolute;
   top: 12px;
   right: 12px;
-  width: min(20vw, 322px);
-  font: 400 clamp(13px, .84vw, 16px)/1.35 "Segoe UI", sans-serif;
+  width: calc(100% - 12px);
+  font: 400 clamp(13px, 4.8vw, 16px)/1.35 "Segoe UI", sans-serif;
   font-variant-numeric: tabular-nums;
   color: #e0e8f1;
   pointer-events: none;
@@ -35,15 +34,14 @@ canvas { display: block; }
 #collection[data-tier="green"] [data-count="total"] td:last-child { color: #73edb4; }
 #collection[data-tier="yellow"] [data-count="total"] td:last-child { color: #ffe477; }
 #collection[data-tier="orange"] [data-count="total"] td:last-child { color: #ffab61; }
-#collection-warning, #collection-notice {
+#collection-warning {
   margin-top: 5px;
   padding: .4em .65em;
   border-radius: 6px;
-  background: rgba(37, 27, 15, .95);
-  color: #ffe8bb;
+  background: rgba(50, 22, 23, .95);
+  color: #ffbcb2;
   text-align: center;
 }
-#collection-warning { color: #ffbcb2; background: rgba(50, 22, 23, .95); }
 #official-subtitle {
   position: absolute;
   left: 50%;

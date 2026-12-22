@@ -23,7 +23,13 @@ internal static class Fixture
         if (!ok) throw new Exception(reason);
     }
 
-    public static void Main()
+    public static int Main()
+    {
+        try { Run(); return 0; }
+        catch (Exception error) { Console.Error.WriteLine(error); return 1; }
+    }
+
+    private static void Run()
     {
         var output = Console.Out;
         using var events = new StringWriter();
@@ -207,8 +213,112 @@ internal static class Fixture
             Check(Win32.Mouse is null, "no mouse opt-in");
         }
         Cs3Wheel(window, subtitles, Poll);
+        Check(Win32.ControlPolls == 0, "collector-off polled Ctrl");
+        Cs3Collection(window, subtitles, events);
         Console.SetOut(output);
         Console.WriteLine("Rewrite and CS3 presenter checks passed.");
+    }
+
+    private static void Cs3Collection(LayeredOverlay window, LayeredOverlay subtitles, StringWriter events)
+    {
+        Win32.Shift = false;
+        Win32.Foreground = 1;
+        Win32.Caption = true;
+        Win32.MonitorBounds = new(0, 0, 1920, 1080);
+        Win32.Origin = new(30, 20);
+        Win32.Physical = new(1280, 720);
+        LayeredOverlay.Latest = null;
+        using var tracker = new Tracker(window, subtitles, null, false);
+        events.GetStringBuilder().Clear();
+        tracker.SetTarget(42, 1);
+        Check(events.ToString().Contains("\"collectionLayer\":true"), "missing collection capability");
+
+        void Send(int command, int epoch, int y, byte sample = 0, int width = 268, Action? duringRead = null)
+        {
+            const int height = 136;
+            using MemoryStream frame = duringRead is null ? new MemoryStream() : new FrameStream(duringRead, 20, width * height * 4);
+            using var writer = new BinaryWriter(frame);
+            foreach (int value in new[] { command, epoch, command == 14 ? width : y, command == 14 ? height : 0 })
+                writer.Write(value);
+            if (command == 14)
+            {
+                var pixels = new byte[width * height * 4];
+                pixels[0] = sample;
+                writer.Write(y);
+                writer.Write(pixels);
+            }
+            frame.Position = 0;
+            Program.ReadCommands(frame, window, tracker);
+            Check(tracker.ExitCode == 0, "invalid panel command");
+        }
+
+        Send(14, 1, 0, 1);
+        Check(Timer.Running(10) && LayeredOverlay.Latest is null, "panel shown by default");
+        Win32.RightCtrl = true;
+        Timer.Fire(10);
+        Send(14, 1, 0, 2);
+        Check(LayeredOverlay.Latest is null && Win32.Mouse is null, "Right Ctrl or key interception");
+        Win32.LeftCtrl = true;
+        Timer.Fire(10);
+        var panel = LayeredOverlay.Latest ?? throw new Exception("Left Ctrl did not show panel");
+        Check(panel.Shown && panel.Sample == 2 && panel.Origin == new Point(1042, 20), "current hidden counter update");
+        var pixels = new byte[1280 * 720 * 4];
+        tracker.Present(1, 1280, 720, pixels, 8, null, null);
+        tracker.SetLookupGate(1, 1);
+        Win32.Shift = true;
+        Timer.Fire(10);
+        for (int i = 0; i < 4; i++)
+        {
+            tracker.Present(1, 1280, 720, pixels, 9, 0, null);
+            Check(window.Shown && panel.Shown, "simultaneous Shift and Left Ctrl");
+            tracker.ConcealOverlay();
+            Timer.Fire(10);
+            Check(panel.Shown && panel.Presentations == 1, "selection change repainted panel");
+        }
+        tracker.Present(1, 1280, 720, pixels, 9, 0, null);
+        Win32.Shift = false;
+        Timer.Fire(10);
+        tracker.SetLookupGate(0, 0);
+        Check(!window.Shown && panel.Shown && panel.Presentations == 1 && subtitles.Shown, "lookup release affected panel");
+        Send(15, 1, 110);
+        Win32.Origin = new(40, 50);
+        Timer.Fire(25);
+        Check(panel.Origin == new Point(1052, 160) && panel.Presentations == 1, "panel move repainted or lost offset");
+        Send(14, 1, 110, 3);
+        Check(panel.Sample == 3 && panel.Presentations == 2 && panel.Conceals == 0, "held counter update blink");
+        Win32.LeftCtrl = false;
+        Timer.Fire(10);
+        Check(!panel.Shown && subtitles.Shown, "Left Ctrl release while Right Ctrl remains down");
+        Win32.RightCtrl = false;
+        Win32.LeftCtrl = true;
+        Timer.Fire(10);
+        Send(14, 1, 0, 4, duringRead: () => Win32.LeftCtrl = false);
+        Check(!panel.Shown && panel.Presentations == 3, "late frame after Ctrl release in the pipe");
+        Win32.LeftCtrl = true;
+        panel.BeforeShow = () => Win32.LeftCtrl = false;
+        Timer.Fire(10);
+        Check(!panel.Shown && panel.Presentations == 3, "Ctrl released while copying panel");
+        panel.BeforeShow = null;
+        Win32.LeftCtrl = true;
+        Timer.Fire(10);
+        Check(panel.Shown && panel.Sample == 4, "repress did not get newest frame");
+        Win32.Foreground = 0;
+        Timer.Fire(10);
+        Check(!panel.Shown && !Timer.Running(10), "panel or polling survived focus loss");
+        Win32.Foreground = 1;
+        Win32.Caption = false;
+        Win32.Origin = new(0, 0);
+        Win32.Physical = new(1920, 1080);
+        Timer.Fire(25);
+        Send(14, 1, 0, 5, width: 334);
+        Check(!panel.Shown, "earlier epoch survived focus change");
+        Send(14, 3, 0, 6, width: 334);
+        Check(panel.Shown && panel.Sample == 6 && panel.Origin.X == 1586, "fresh 1080p panel");
+        Send(13, 0, 0);
+        Check(!panel.Shown && !Timer.Running(10), "explicit cache clear");
+        Send(14, 3, 0, 7, width: 334);
+        tracker.SetTarget(0, 2);
+        Check(!panel.Shown && !Timer.Running(10), "detach did not revoke panel");
     }
 
     private static void Cs3Wheel(LayeredOverlay window, LayeredOverlay subtitles, Func<JsonElement> poll)
@@ -489,13 +599,12 @@ internal static class Fixture
     }
 }
 
-internal sealed class FrameStream(Action revoke) : MemoryStream
+internal sealed class FrameStream(Action revoke, int header = 36, int length = 1280 * 720 * 4) : MemoryStream
 {
     public override int Read(Span<byte> buffer)
     {
-        const int header = 16 + 20;
         if (Position == header) return base.Read(buffer[..(buffer.Length / 2)]);
-        if (Position == header + 1280 * 720 * 2) revoke();
+        if (Position == header + length / 2) revoke();
         return base.Read(buffer);
     }
 }
@@ -518,20 +627,26 @@ namespace System.Windows.Forms
 
 internal sealed class LayeredOverlay : IDisposable
 {
+    public static LayeredOverlay? Latest;
+    public LayeredOverlay() => Latest = this;
     public string Text { get; init; } = "";
     public nint Handle => 2;
     public bool Shown;
+    public bool Showing => Shown;
+    public byte Sample;
+    public int Conceals;
     public int Presentations;
     public Point Origin, Size;
     public Action? BeforeShow;
     public void Invoke(Action action) => action();
-    public void Conceal() => Shown = false;
+    public void Conceal() { if (Shown) Conceals++; Shown = false; }
     public bool Present(Point origin, Point size, byte[] pixels, Func<bool>? current = null)
     {
         BeforeShow?.Invoke();
         if (current is not null && !current()) return false;
         Origin = origin;
         Size = size;
+        Sample = pixels[0];
         Presentations++;
         Shown = true;
         return true;
@@ -545,6 +660,8 @@ internal static class Win32
 {
     public static nint Foreground = 1;
     public static bool Shift;
+    public static bool LeftCtrl, RightCtrl;
+    public static int ControlPolls;
     public static int Arrow, ArrowPolls;
     public static Point Cursor = new(-90, 70);
     public static MouseCallback? Mouse;
@@ -572,6 +689,12 @@ internal static class Win32
     public static bool IsIconic(nint hwnd) => false;
     public static short GetAsyncKeyState(int key)
     {
+        if (key is 0xA2 or 0xA3 or 0x11)
+        {
+            ControlPolls++;
+            bool held = key == 0xA2 ? LeftCtrl : key == 0xA3 ? RightCtrl : LeftCtrl || RightCtrl;
+            return (short)(held ? -1 : 0);
+        }
         if (key is >= 0x25 and <= 0x28) ArrowPolls++;
         return (short)((key == 16 && Shift) || key == Arrow ? -1 : 0);
     }

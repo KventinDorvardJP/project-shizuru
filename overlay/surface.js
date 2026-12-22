@@ -1,5 +1,5 @@
 let canvas, context, officialSubtitle, pendingScene;
-let collectionPanel, collectionWarning, collectionNotice;
+let collectionPanel, collectionWarning;
 
 const subtitleRuby = /#[0-9]+R[^#\r\n]+#/y;
 const subtitleBracket = /#([A-Za-z][A-Za-z0-9_]*)\[/y;
@@ -159,8 +159,7 @@ function drawSubtitle(subtitle, status) {
   return bounds;
 }
 
-function drawCollection(collection, notice, selection, status) {
-  positionCollection = null;
+function drawCollection(collection) {
   if (!collection) {
     collectionPanel.hidden = true;
     return;
@@ -178,27 +177,11 @@ function drawCollection(collection, notice, selection, status) {
   if (collection.logInterrupted) warnings.push('Log interrupted');
   collectionWarning.hidden = !warnings.length;
   collectionWarning.textContent = warnings.join(' · ');
-  collectionNotice.hidden = !notice;
-  collectionPanel.style.top = '';
-  if (!selection) return;
-  // A lookup can open in the gutter. Move below it if there is room, leaving
-  // the popup above the HUD in stacking order even for a full-height article.
-  const { left, top, height } = collectionPanel.getBoundingClientRect();
-  positionCollection = popup => {
-    let y = top;
-    const blocked = [selection.box, popup].filter(box => box && box.x + box.width > left - 6);
-    for (const box of blocked.sort((a, b) => a.y - b.y)) {
-      if (y + height > box.y - 6 && y < box.y + box.height + 6) y = Math.ceil(box.y + box.height + 6);
-    }
-    const offset = y > top && y + height <= innerHeight - (status ? 110 : 12) ? `${y}px` : '';
-    if (collectionPanel.style.top !== offset) collectionPanel.style.top = offset;
-  };
-  positionCollection(document.querySelector('iframe[data-shizuru-popup-ready]')?.getBoundingClientRect());
 }
 
 function drawScene() {
   if (!pendingScene || innerWidth !== pendingScene.width || innerHeight !== pendingScene.height) return;
-  const { token, width, height, boundaries, indices, cells = [], status, statusTop, wheel, selection, notice, targetBanner,
+  const { token, width, height, boundaries, indices, cells = [], status, statusTop, watchPopup, selection, notice, targetBanner,
     collection, subtitle, subtitlePage, subtitleStatus = status } = pendingScene;
   pendingScene = null;
   if (canvas.width !== width) canvas.width = width;
@@ -235,7 +218,7 @@ function drawScene() {
       status.forEach((line, index) => context.fillText(line, 16, y + 6 + index * 14, Math.max(1, panelWidth - 16)));
     }
   }
-  if (notice && !collection) {
+  if (notice) {
     const message = 'Native text positioning unavailable';
     context.font = '13px "Segoe UI", sans-serif';
     const noticeWidth = Math.ceil(context.measureText(message).width) + 24;
@@ -273,8 +256,8 @@ function drawScene() {
       empty: !officialSubtitle.textContent.trim(),
     } : undefined);
   }
-  setLookupSelection(selection, wheel);
-  drawCollection(collection, notice, selection, status);
+  setLookupSelection(selection, watchPopup);
+  drawCollection(collection);
   // Tag this bitmap so paint events from older scenes cannot present stale cells.
   const marker = context.createImageData(1, 1);
   marker.data.set([token >> 16, (token >> 8) & 0xff, token & 0xff, 255]);
@@ -289,7 +272,6 @@ if (typeof window === 'undefined') {
   officialSubtitle = document.getElementById('official-subtitle');
   collectionPanel = document.getElementById('collection');
   collectionWarning = document.getElementById('collection-warning');
-  collectionNotice = document.getElementById('collection-notice');
   window.addEventListener('resize', drawScene);
   window.shizuru.dismissLookup(() => { pendingScene = null; });
   window.shizuru.onScene(scene => {
