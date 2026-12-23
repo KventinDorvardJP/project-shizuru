@@ -473,12 +473,14 @@ shizuru -sen3
 shizuru -sen3 -debug
 shizuru -sen3 -nosubs
 shizuru -sen3 -debug -nosubs
+shizuru -sen3 -ost
 ```
 
-Choose one game first. The two optional switches can follow in either order, once each. Use the full names.
+Choose one game first. The optional switches can follow in any order, once each. Use the full names.
 
 - Both games enable English by default. **`-nosubs`** disables all Shizuru subtitles, including CS3 dialogue, Active Voice and in-battle English. It skips the CS3 English index or the Rewrite+ reader, index, corrections, archives and English identity checks. Capture and dictionary controls stay enabled.
 - **`-debug`** replaces `--gameplay` with `--indices` to show character borders, indices and the persistent status panel, independently of subtitles.
+- **`-ost`** enables [terminal music candidates](#optional-sen3-music-detection) for CS3. It has no effect on Rewrite+.
 
 All presets run from the repository root and save [full logs](#automatic-overlay-diagnostic-logs) in `.local/logs/`. Keep these logs private. Press **Ctrl+C** in the terminal to detach. When npm exits, the launcher restores your directory and environment.
 
@@ -519,6 +521,18 @@ if (Get-Command shizuru -ErrorAction SilentlyContinue) {
 ```
 
 Open a new PowerShell 7 window and check `Get-Command shizuru`. To unregister, remove just the `Set-Alias -Name shizuru` line from `$PROFILE.CurrentUserAllHosts` and reopen PowerShell. If you move the checkout, update the path on that line.
+
+### Optional Sen3 music detection
+
+Music detection is off by default. On the Japanese Steam build, [prepare the private lookup](docs/specifications/cs3-music.md#prepare-the-lookup) once. Then run `shizuru -sen3 -ost` for the ordinary preset, or `shizuru -sen3 -debug -nosubs -ost` for diagnostics without subtitles. Both presets keep collection enabled. Plain console capture also accepts `.\.venv\Scripts\python.exe -m shizuru --ost`.
+
+For the [owner-assisted check](#agent-assisted-live-validation) without collection, run this from the repository root.
+
+```powershell
+npm.cmd --prefix overlay start -- --full-client --indices --yomitan --mouse-lookup --hybrid-ocr --official-english --official-index .local/i42/reading.json.gz --log --ost
+```
+
+Wait for `sen3: ready` before testing dialogue. Hold **Shift** to request dictionary OCR. Music runs independently. A **streaming candidate** means a reviewed BGM file or the opening movie showed repeated read progress. Buffering can put reads ahead of what you hear. **Unknown** clears the last candidate and makes no claim about silence. A missing or outdated lookup leaves reading available. Keep terminal logs private because they can include track titles. Press **Ctrl+C** once to detach.
 
 ### Official English subtitles
 

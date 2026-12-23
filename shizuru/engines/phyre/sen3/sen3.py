@@ -21,3 +21,8 @@ def capture_source(*before):
 
 def script_resources(image):
     return ScriptResources(image.parent.parent.parent / "data" / "scripts", IMAGE_SHA256)
+
+
+def observe_music(context, cancel):
+    from .sen3_music import observe
+    return observe(context, cancel)

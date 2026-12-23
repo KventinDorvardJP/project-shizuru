@@ -92,7 +92,7 @@ def run_rewrite_overlay_backend(frida, *, logging=False, lookup=False, english=N
 
 
 def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, specimens=None, ocr=False,
-                        hybrid_ocr=False, official_index=None, auto_subtitles=False, mouse_lookup=None):
+                        hybrid_ocr=False, official_index=None, auto_subtitles=False, mouse_lookup=None, ost=False):
     collector_options = {}
     collection = None
     viewport = None
@@ -240,8 +240,8 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
             for surface in readers:
                 providers[surface] = PageTranslations(emit_occurrence, output="official-en", provider=f"cs3-{surface}")
         try:
-            run_capture(frida, sen3, source=source,
-                        overlay=session, stop=stop, **collector_options)
+            run_capture(frida, sen3, source=source, overlay=session, stop=stop,
+                        **collector_options, **({"ost": True} if ost else {}))
         finally:
             if translations is not None:
                 translations.close()

@@ -45,7 +45,7 @@ function Assert-Launch {
         'local overrides/yomitan'
     )
     if ((Get-Content -LiteralPath $trace -Raw).TrimEnd() -cne ($expected -join [Environment]::NewLine)) {
-        throw "Unexpected npm invocation for '$Switches'."
+        throw "Unexpected npm invocation for '$Switches'. Expected '$ExpectedCommand'; got '$((Get-Content -LiteralPath $trace)[1])'."
     }
     Assert-CallerState
     Remove-Item -LiteralPath $trace
@@ -122,6 +122,9 @@ exit /b 0
             $debugWithoutSubtitles = $gameplayWithoutSubtitles.Replace('--gameplay', '--indices')
             Assert-Launch @($game) 0 $gameplay $limits
             Assert-Launch @($game, '-debug') 37 ($gameplay.Replace('--gameplay', '--indices')) $limits
+            $ostTail = if ($game -eq '-sen3') { ' --ost' } else { '' }
+            Assert-Launch @($game, '-ost') 0 "$gameplay$ostTail" $limits
+            Assert-Launch @($game, '-ost', '-debug', '-nosubs') 37 "$debugWithoutSubtitles$ostTail" $limits
 
             if ($game -eq '-sen3') {
                 $index = Join-Path $repo $cs3Files['Custom official English index']
@@ -161,8 +164,9 @@ exit /b 0
             @('-nosubs', '-sen3'), @('-nosubs', '-rewrite'), @('-sen3', '-nosub'), @('-rewrite', '-nosub'),
             @('-sen3', '-nosubs', '-NoSubs'), @('-rewrite', '-nosubs', '-nosubs'), @('-sen3', '-debug', '-debug'),
             @('-rewrite', '-debug', '-debug'), @('-sen3', '-nosubs', '-rewrite'), @('-rewrite', '-nosubs', $true),
-            @('-sen3', '-nosubs:true'), @('-rewrite', '-nosubs', '-debug', 'extra'))) {
-            Assert-LaunchFailure -Switches $invalid -ExpectedExitCode 2 -ExpectedError 'Usage: shizuru -sen3 [-debug] [-nosubs] or shizuru -rewrite [-debug] [-nosubs].'
+            @('-sen3', '-nosubs:true'), @('-rewrite', '-nosubs', '-debug', 'extra'),
+            @('-sen3', '-ost', '-OST'), @('-rewrite', '-os'), @('-sen3', '-ost', '-debug', '-nosubs', 'extra'))) {
+            Assert-LaunchFailure -Switches $invalid -ExpectedExitCode 2 -ExpectedError 'Usage: shizuru -sen3 [-debug] [-nosubs] [-ost] or shizuru -rewrite [-debug] [-nosubs] [-ost].'
         }
 
         Remove-Item -LiteralPath $fakeNpm

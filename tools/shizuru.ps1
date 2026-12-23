@@ -1,8 +1,16 @@
 # Keep argument parsing literal so PowerShell cannot abbreviate the switches.
-if ($args.Count -lt 1 -or $args.Count -gt 3 -or $args[0] -isnot [string] -or $args[0] -notin '-sen3', '-rewrite' -or
-    ($args.Count -ge 2 -and ($args[1] -isnot [string] -or $args[1] -notin '-debug', '-nosubs')) -or
-    ($args.Count -eq 3 -and ($args[2] -isnot [string] -or $args[2] -notin '-debug', '-nosubs' -or $args[2] -eq $args[1]))) {
-    Write-Error 'Usage: shizuru -sen3 [-debug] [-nosubs] or shizuru -rewrite [-debug] [-nosubs].' -ErrorAction Continue
+$valid = $args.Count -ge 1 -and $args.Count -le 4 -and $args[0] -is [string] -and $args[0] -in '-sen3', '-rewrite'
+$seen = @()
+for ($i = 1; $valid -and $i -lt $args.Count; $i++) {
+    $switch = $args[$i]
+    if ($switch -isnot [string] -or $switch -notin '-debug', '-nosubs', '-ost' -or $switch -in $seen) {
+        $valid = $false
+    } else {
+        $seen += $switch
+    }
+}
+if (-not $valid) {
+    Write-Error 'Usage: shizuru -sen3 [-debug] [-nosubs] [-ost] or shizuru -rewrite [-debug] [-nosubs] [-ost].' -ErrorAction Continue
     exit 2
 }
 
@@ -12,6 +20,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $isRewrite = $args[0] -eq '-rewrite'
 $mode = if ('-debug' -in $args) { '--indices' } else { '--gameplay' }
 $subtitles = '-nosubs' -notin $args
+[string[]]$ostArgs = if ('-ost' -in $args -and -not $isRewrite) { @('--ost') } else { @() }
 $exitCode = 1
 
 try {
@@ -74,7 +83,7 @@ try {
                 $env:SHIZURU_SPECIMEN_FILES = '1024'
                 $env:SHIZURU_SPECIMEN_MIB = '8192'
                 $env:SHIZURU_SPECIMEN_CONTROLS = '16'
-                & $npm.Source --prefix overlay start -- --full-client $mode --yomitan --mouse-lookup --hybrid-ocr @subtitleArgs --specimens --log
+                & $npm.Source --prefix overlay start -- --full-client $mode --yomitan --mouse-lookup --hybrid-ocr @subtitleArgs --specimens --log @ostArgs
                 $exitCode = $LASTEXITCODE
             } finally {
                 $env:SHIZURU_SPECIMEN_FILES = $previousFiles

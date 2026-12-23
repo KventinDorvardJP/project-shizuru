@@ -748,6 +748,7 @@ async function start() {
     update();
   });
   const parameters = ['-m', 'shizuru', ...(rewrite ? ['--game', 'rewrite'] : []), '--overlay-backend'];
+  if (values.ost && !rewrite) parameters.push('--ost');
   if (values['shadow-native']) parameters.push('--shadow-native');
   if (values.specimens) parameters.push('--specimens');
   if (values.ocr && (runtime || values.specimens)) {
@@ -911,6 +912,7 @@ if (!controlPipe) {
       ocr: Boolean(values.ocr),
       hybrid_ocr: Boolean(values['hybrid-ocr']),
       mouse_lookup: Boolean(values['mouse-lookup']),
+      ...(values.ost && !rewrite ? { ost: true } : {}),
       ...state.options,
     }, message => console.error(message));
   }

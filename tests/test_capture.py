@@ -3,9 +3,10 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from queue import Queue
-from threading import Event
+from threading import Event, Timer
+from time import monotonic
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 from shizuru import capture
 from shizuru.engines.phyre.sen3 import sen3
@@ -130,3 +131,152 @@ class CaptureTests(unittest.TestCase):
             session.detach.assert_called_once_with()
             diagnostic.handle.assert_not_called()
             self.assertTrue(diagnostic.clear.called)
+
+
+class MusicCaptureTests(unittest.TestCase):
+    def setUp(self):
+        self.adapter = SimpleNamespace(GAME_ID="example", IMAGE_NAME="game.exe", IMAGE_SHA256="build")
+        self.device = Mock()
+        self.frida = SimpleNamespace(get_local_device=lambda: self.device, ProcessNotFoundError=ProcessLookupError,
+                                     InvalidOperationError=RuntimeError)
+        self.image = Path(__file__).with_name(self.adapter.IMAGE_NAME)
+        self.device.enumerate_processes.return_value = [process(42, self.adapter.IMAGE_NAME, str(self.image))]
+        self.enterContext(patch.object(capture, "verify_image"))
+        self.enterContext(patch.object(capture, "sleep"))
+        self.out = self.enterContext(redirect_stdout(io.StringIO()))
+        self.err = self.enterContext(redirect_stderr(io.StringIO()))
+
+    def test_disabled_and_unsupported_games_skip_the_observer(self):
+        session = self.device.attach.return_value
+        script = session.create_script.return_value
+
+        def end():
+            script.on.call_args.args[1]({"type": "error", "description": "end"}, None)
+
+        script.load.side_effect = end
+        with patch("shizuru.music.MusicObserver") as observer, patch.object(capture, "time_ns") as clock:
+            provider = self.adapter.observe_music = Mock()
+            with self.assertRaisesRegex(capture.CaptureError, "initialization failure"):
+                capture.run_capture(self.frida, self.adapter, source="script")
+            del self.adapter.observe_music
+            with self.assertRaisesRegex(capture.CaptureError, "initialization failure"):
+                capture.run_capture(self.frida, self.adapter, source="script", ost=True)
+            clock.assert_not_called()
+            observer.assert_not_called()
+            provider.assert_not_called()
+
+    def test_recycled_pid_starts_a_new_generation_even_after_detach_before_ready(self):
+        from shizuru.music import Observation
+
+        first, second = Mock(), Mock()
+        self.device.attach.side_effect = [first, second]
+        contexts, cancelled = [], []
+
+        def provider(context, cancel):
+            contexts.append(context)
+            cancelled.append(cancel)
+            now = monotonic()
+            yield Observation(contexts[0].generation, 1, now, now + 10, "candidate", "old", "cue")
+            if len(contexts) == 1:
+                first.on.call_args.args[1]("process-terminated", None)
+                yield Observation(context.generation, 2, now, now + 10, "candidate", "late", "cue")
+            else:
+                yield Observation(context.generation, 1, now, now + 10, "candidate", "new", "cue")
+                send = second.create_script.return_value.on.call_args.args[1]
+                send({"type": "send", "payload": {"type": "ready"}}, None)
+                send({"type": "error", "description": "end"}, None)
+                cancel.wait(2)
+
+        self.adapter.observe_music = provider
+        with patch.object(capture, "time_ns", side_effect=[11, 12]), \
+                self.assertRaisesRegex(capture.CaptureError, "script failure: end"):
+            capture.run_capture(self.frida, self.adapter, source="script", ost=True)
+        old, new = contexts
+        self.assertNotEqual(old.generation, new.generation)
+        self.assertEqual((old.started_ns, new.started_ns), (11, 12))
+        for context in contexts:
+            self.assertEqual((context.game, context.build, context.pid, context.image),
+                             ("example", "build", 42, self.image))
+        self.assertTrue(all(cancel.is_set() for cancel in cancelled))
+        status = self.err.getvalue()
+        self.assertEqual(status.count("example: ready."), 1)
+        self.assertEqual(status.count("candidate [cue] old"), 1)
+        self.assertEqual(status.count("candidate [cue] new"), 1)
+        self.assertEqual(status.count("OST unknown"), 2)
+        self.assertNotIn("late", status)
+        self.assertEqual(self.out.getvalue(), "")
+
+    def test_delayed_failure_clears_without_interrupting_ready_or_dialogue(self):
+        from shizuru.music import Observation
+
+        ready = Event()
+        script = self.device.attach.return_value.create_script.return_value
+
+        def send(payload):
+            script.on.call_args.args[1]({"type": "send", "payload": payload}, None)
+
+        def provider(context, cancel):
+            now = monotonic()
+            yield Observation(context.generation, 1, now, now + 10, "candidate", "test", "cue")
+            if ready.wait(2):
+                raise PermissionError("private detail")
+
+        report = capture.status
+
+        def status(line):
+            report(line)
+            if "example: ready" in line:
+                ready.set()
+            if "OST unknown" in line:
+                send({"type": "dialogue", "game": "example", "text": "文"})
+                script.on.call_args.args[1]({"type": "error", "description": "end"}, None)
+
+        script.load.side_effect = lambda: send({"type": "ready"})
+        self.adapter.observe_music = provider
+        stop = Event()
+        timeout = Timer(3, stop.set)
+        self.addCleanup(timeout.cancel)
+        timeout.start()
+        with patch.object(capture, "status", status), self.assertRaisesRegex(capture.CaptureError, "script failure: end"):
+            capture.run_capture(self.frida, self.adapter, source="script", ost=True, stop=stop)
+        self.assertEqual(self.out.getvalue(), "文\n\n")
+        self.assertEqual(self.err.getvalue().count("OST unavailable (PermissionError)"), 1)
+        self.assertEqual(self.err.getvalue().count("OST unknown"), 1)
+        self.assertNotIn("private detail", self.err.getvalue())
+
+    def test_music_cancels_before_the_independent_specimen_drain(self):
+        self.frida.Cancellable = MagicMock
+        script = self.device.attach.return_value.create_script.return_value
+        recorder = Mock()
+        stop, started, release = Event(), Event(), Event()
+        self.addCleanup(release.set)
+        tokens = []
+
+        def opening(context, cancel):
+            tokens.append(cancel)
+            started.set()
+            release.wait(3)
+            return iter(())
+
+        def load():
+            for payload in ({"type": "ready"}, {"type": "cs3-specimen", "packet": "checkpoint"}):
+                script.on.call_args.args[1]({"type": "send", "payload": payload}, None)
+
+        def submit(packet):
+            self.assertTrue(started.wait(2))
+            stop.set()
+
+        def drain(reason):
+            self.assertTrue(tokens[0].is_set())
+            release.set()
+            return {"packets": ["final"], "dropped": 3, "coalesced": 2}
+
+        self.adapter.observe_music = opening
+        recorder.submit.side_effect = submit
+        script.load.side_effect = load
+        script.exports_sync.stop_specimens.side_effect = drain
+        capture.run_capture(self.frida, self.adapter, source="script", ost=True, stop=stop,
+                            diagnostics_factory=lambda: Mock(ocr=None), specimen_factory=lambda *args: recorder)
+        script.post.assert_called_once_with({"type": "cs3-specimen-ack"})
+        self.assertEqual(recorder.submit.call_args_list, [call("checkpoint"), call("final")])
+        recorder.close.assert_called_once_with({"dropped": 3, "coalesced": 2})

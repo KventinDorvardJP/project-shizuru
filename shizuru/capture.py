@@ -4,7 +4,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Event, Timer
-from time import monotonic, sleep
+from time import monotonic, sleep, time_ns
 
 
 class CaptureError(Exception):
@@ -12,7 +12,9 @@ class CaptureError(Exception):
 
 
 def status(message):
-    print(message, file=sys.stderr, flush=True)
+    # A concurrent diagnostic must not separate the readiness line from its newline.
+    sys.stderr.write(f"{message}\n")
+    sys.stderr.flush()
 
 
 def select_target(processes, adapter):
@@ -107,17 +109,24 @@ def receive(events, game_id, diagnostics=None, detached=None, *, stop=None, spec
 
 
 def capture_session(frida, device, process, adapter, source, diagnostics=None, *, stop=None, overlay=None,
-                    specimen_factory=None):
+                    specimen_factory=None, music=None):
     path = image_path(process, adapter)
+    started_ns = time_ns() if music is not None else None
     verify_image(path, adapter)
     with (nullcontext(diagnostics) if overlay is None else overlay(process.pid, path)) as diagnostic:
         recorder = specimen_factory(diagnostic.session_id, process.pid, source) if specimen_factory else None
         if recorder is not None:
             diagnostic.specimens = recorder
-        attach(frida, device, process, path, adapter, source, diagnostic, stop, recorder)
+        try:
+            attach(frida, device, process, path, adapter, source, diagnostic, stop, recorder,
+                   music=music, started_ns=started_ns)
+        finally:
+            if music is not None:
+                music.close()
 
 
-def attach(frida, device, process, path, adapter, source, diagnostics, stop, recorder=None):
+def attach(frida, device, process, path, adapter, source, diagnostics, stop, recorder=None, *,
+           music=None, started_ns=None):
     events = Queue()
     detached = Event()
     session = None
@@ -212,6 +221,8 @@ def attach(frida, device, process, path, adapter, source, diagnostics, stop, rec
         script = session.create_script(source, name=adapter.GAME_ID, runtime="qjs")
         script.on("message", lambda message, data: events.put(("message", message)))
         script.load()
+        if music is not None:
+            music.start(process.pid, path, started_ns, detached, stop)
         receive(events, adapter.GAME_ID, diagnostics, detached, stop=stop,
                 specimen_message=specimen_message if recorder else None,
                 specimen_diagnostics=record_during_shutdown if recorder else None,
@@ -226,6 +237,8 @@ def attach(frida, device, process, path, adapter, source, diagnostics, stop, rec
                 specimen_message=specimen_message if recorder else None,
                 specimen_diagnostics=record_during_shutdown if recorder else None)
     finally:
+        if music is not None:
+            music.cancel.set()  # Do not join the reader until after the specimen drain.
         transport = None
         try:
             if recorder is not None:
@@ -254,10 +267,14 @@ def attach(frida, device, process, path, adapter, source, diagnostics, stop, rec
 
 
 def run_capture(frida, adapter, *, source=None, diagnostics_factory=None, overlay=None, stop=None,
-                specimen_factory=None):
+                specimen_factory=None, ost=False):
     if source is None:
         source = adapter.capture_source() if hasattr(adapter, "capture_source") else adapter.SCRIPT.read_text(encoding="utf-8")
     device = frida.get_local_device()
+    music = None
+    if ost and callable(getattr(adapter, "observe_music", None)):
+        from .music import MusicObserver
+        music = MusicObserver(adapter, status)
     waiting = False
     def wait():
         if stop is None:
@@ -276,5 +293,5 @@ def run_capture(frida, adapter, *, source=None, diagnostics_factory=None, overla
         waiting = False
         diagnostics = diagnostics_factory() if diagnostics_factory is not None else None
         capture_session(frida, device, target, adapter, source, diagnostics, stop=stop, overlay=overlay,
-                        specimen_factory=specimen_factory)
+                        specimen_factory=specimen_factory, music=music)
         wait()

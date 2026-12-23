@@ -31,6 +31,7 @@ if (!process.versions.electron) {
   const pipe = `\\\\.\\pipe\\shizuru-subtitle-test-${randomUUID()}`;
   const profile = process.argv[2];
   const selector = process.argv[3] ?? 'p-prefix';
+  const ost = process.argv.includes('--ost');
   const gameplay = selector.startsWith('collection-gameplay');
   const collection = selector.startsWith('collection');
   const collectionNoSubs = collection && selector.endsWith('-no-subs');
@@ -991,6 +992,10 @@ if (!process.versions.electron) {
         assert.equal(backendEnv.SHIZURU_SUBTITLE_POSITION, collectionNoSubs ? 'off' : 'auto');
       }
       setImmediate(() => {
+        const observeMusic = ost && !rewrite;
+        assert.equal(args.includes('--ost'), observeMusic);
+        const marker = 'sen3: OST streaming candidate [bgm-read] fixture — 試験\n';
+        if (observeMusic) backend.stderr.write(marker);
         if (rewrite) {
           assert.deepEqual(args, ['-m', 'shizuru', '--game', 'rewrite', '--overlay-backend', '--overlay-log',
             ...(subtitleOnly ? [] : ['--overlay-lookup']),
@@ -1000,6 +1005,10 @@ if (!process.versions.electron) {
         tracker.send({ ...view, epoch, epoch_ns: '100' });
         if (!rewrite) backend.send({ type: 'mouse-lookup', session_id, state: 'ready' });
         void (collection ? checkCollection() : rewrite ? checkRewrite() : wheel ? checkWheel() : check()).then(() => {
+          const log = readFileSync(logPath, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+          assert.equal(log[0].configuration.ost, observeMusic ? true : undefined);
+          assert.equal(log.filter(row => row.type === 'console' && row.source === 'backend' &&
+            row.stream === 'stderr' && row.message === marker).length, observeMusic ? 1 : 0);
           clearTimeout(timeout);
           console.log(`Overlay frames and logs verified for ${selector}.`);
           socket.end();
@@ -1024,7 +1033,7 @@ if (!process.versions.electron) {
       : ['--indices', '--yomitan', '--rewrite-policy', 'record-candidate'])]
       : ['--indices', '--yomitan', '--mouse-lookup', ...(wheel ? [] : ['--test-target', selector])];
     process.argv.splice(2, Infinity, `--control-pipe=${pipe}`, '--full-client', ...(noSubs || collectionNoSubs ? [] : ['--official-english']),
-      ...(collection && !gameplay ? [] : ['--log']), ...flags);
+      ...(collection && !gameplay ? [] : ['--log']), ...flags, ...(ost ? ['--ost'] : []));
     require('../overlay/main.cjs');
   });
 }

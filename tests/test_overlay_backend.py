@@ -13,6 +13,21 @@ from shizuru import overlay_backend
 
 
 class OverlayBackendTests(unittest.TestCase):
+    def test_ost_enabled_forwarded_to_capture_only_on_opt_in(self):
+        for enabled in (False, True):
+            with (
+                patch.object(overlay_backend.sys, "stdout", io.StringIO()),
+                patch.object(overlay_backend.sys, "stderr", io.StringIO()),
+                patch.object(overlay_backend, "Thread"),
+                patch.object(overlay_backend, "run_capture") as capture,
+            ):
+                overlay_backend.run_overlay_backend(Mock(), ost=enabled)
+                capture.assert_called_once()
+                if enabled:
+                    self.assertIs(capture.call_args.kwargs["ost"], True)
+                else:
+                    self.assertNotIn("ost", capture.call_args.kwargs)
+
     def test_collection_receives_dialogue_translation_placement_and_final_writer_receipt_before_ack(self):
         from shizuru.engines.phyre.sen3.sen3_collection import session_evidence
         from shizuru.engines.phyre.sen3.sen3_specimens import SpecimenLimits

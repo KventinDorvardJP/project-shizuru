@@ -11,6 +11,17 @@ const { OverlayState, projectCell, viewportStatus } = require('../overlay/state.
 const { LookupState } = require('../overlay/lookup-state.cjs');
 const { sameVisibleSubtitle } = require('../overlay/subtitle-placement.js');
 
+test('OST opt-in is accepted without changing normal overlay options', () => {
+  for (const args of [
+    ['--full-client', '--indices'],
+    ['--game', 'rewrite', '--full-client', '--yomitan', '--gameplay'],
+  ]) {
+    const original = parseOptions(args);
+    assert.equal(original.ost, undefined);
+    assert.deepEqual(parseOptions([...args, '--ost']), { ...original, ost: true });
+  }
+});
+
 const cell = { char_index: 13, left: 569, top: 75, right: 601.375, bottom: 117 };
 const layout = {
   pid: 1234, revision: 1, epoch: 3, epoch_ns: '100', State: 'windowed',

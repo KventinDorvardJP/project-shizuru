@@ -32,6 +32,20 @@ class ConsoleTests(unittest.TestCase):
                 frida, run = self.invoke(*options)
                 run.assert_called_once_with(frida, adapter)
 
+    def test_ost_opt_in_preserves_console_and_overlay_modes(self):
+        frida, run = self.invoke("--ost")
+        run.assert_called_once_with(frida, sen3, ost=True)
+        frida, run = self.invoke("--native-positioning", "--ost")
+        self.assertIs(run.call_args.kwargs["ost"], True)
+        with patch("shizuru.overlay_backend.run_overlay_backend") as overlay:
+            self.invoke("--overlay-backend", "--ost")
+            self.assertIs(overlay.call_args.kwargs["ost"], True)
+        frida, run = self.invoke("--game", "rewrite", "--ost")
+        run.assert_called_once_with(frida, rewrite)
+        with patch("shizuru.overlay_backend.run_rewrite_overlay_backend") as overlay:
+            frida, run = self.invoke("--game", "rewrite", "--overlay-backend", "--ost")
+            overlay.assert_called_once_with(frida, logging=False, lookup=False, english=None)
+
     def test_rewrite_indices_is_explicit(self):
         frida, run = self.invoke("--game", "rewrite", "--indices")
         mapping = rewrite.SCRIPT.with_name("positioning.js").read_text(encoding="utf-8")

@@ -17,6 +17,7 @@ function parseOptions(args) {
       'no-boundaries': { type: 'boolean' },
       gameplay: { type: 'boolean' },
       'shadow-native': { type: 'boolean' },
+      ost: { type: 'boolean' },
       specimens: { type: 'boolean' },
       ocr: { type: 'boolean' },
       'hybrid-ocr': { type: 'boolean' },

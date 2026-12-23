@@ -26,6 +26,8 @@ def main():
     parser.add_argument("--overlay-auto-subtitles", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--shadow-native", action="store_true",
                         help="observe additional CS3 native geometry for diagnostics")
+    parser.add_argument("--ost", action="store_true",
+                        help="observe optional CS3 streaming music candidates in the terminal")
     parser.add_argument("--specimens", action="store_true",
                         help="collect bounded private CS3 native positioning specimens")
     args = parser.parse_args()
@@ -33,7 +35,7 @@ def main():
         if args.indices and args.overlay_backend:
             parser.error("--indices and --overlay-backend use separate presenters.")
         supported = {"game", "indices", "overlay_backend", "overlay_log", "overlay_lookup",
-                     "overlay_rewrite_english"}
+                     "overlay_rewrite_english", "ost"}
         for name, value in vars(args).items():
             if name not in supported and value is not None and value is not False:
                 option = "--" + name.replace("_", "-")
@@ -88,6 +90,7 @@ def main():
         else:
             from .engines.phyre.sen3 import sen3 as adapter
 
+        music_options = {"ost": True} if args.ost and args.game == "sen3" else {}
         if args.indices:
             from .engines.siglus.rewrite.diagnostics import overlay, positioning_source
             run_capture(frida, adapter, source=positioning_source(), overlay=overlay)
@@ -100,14 +103,16 @@ def main():
             run_overlay_backend(frida, logging=args.overlay_log, lookup=args.overlay_lookup, shadow=args.shadow_native,
                                 mouse_lookup=args.overlay_mouse_lookup,
                                 specimens=limits, ocr=args.overlay_ocr, hybrid_ocr=args.overlay_hybrid_ocr,
-                                official_index=args.overlay_official_index, auto_subtitles=args.overlay_auto_subtitles)
+                                official_index=args.overlay_official_index, auto_subtitles=args.overlay_auto_subtitles,
+                                **music_options)
         elif args.native_positioning:
             from .engines.phyre.sen3.sen3_active import ActivePageDiagnostics, positioning_source
             run_capture(frida, adapter, source=positioning_source(shadow=args.shadow_native, specimens=args.specimens),
                         diagnostics_factory=lambda: ActivePageDiagnostics(shadow=args.shadow_native),
-                        specimen_factory=(lambda *args: SpecimenWriter(limits, *args)) if limits else None)
+                        specimen_factory=(lambda *args: SpecimenWriter(limits, *args)) if limits else None,
+                        **music_options)
         else:
-            run_capture(frida, adapter)
+            run_capture(frida, adapter, **music_options)
     except KeyboardInterrupt:
         print("Capture stopped.", file=sys.stderr)
     except (
