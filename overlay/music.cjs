@@ -3,6 +3,9 @@ const { lstat, open, realpath } = require('node:fs/promises');
 const { join } = require('node:path');
 
 const DISPLAY_MS = 5000; // Includes the native 250 ms fade.
+// Both Windows clocks used by the Python 3.12 observer report a 15.625 ms
+// resolution. Allow at most one tick, rounded up for integer milliseconds.
+const CLOCK_TICK_MS = 16;
 // The pre-opening trace had a 3 s gap. Allow a poll at either edge.
 const REACQUIRE_MS = 3500;
 const MAX_BYTES = 2 * 1024 * 1024;
@@ -25,16 +28,23 @@ class MusicCards {
     if (!this.session || event.session_id !== this.session ||
         !Number.isSafeInteger(event.sequence) || event.sequence <= this.sequence) return;
     this.sequence = event.sequence;
-    const { observed_ms: start, expires_ms: end, track } = event;
-    if (event.state !== 'candidate' || !label(track) || !Number.isSafeInteger(start) ||
-        !Number.isSafeInteger(end) || start > wall || end <= wall) {
+    const { observed_ms: observed, expires_ms: expires, track } = event;
+    if (event.state !== 'candidate' || !label(track) || !Number.isSafeInteger(observed) ||
+        !Number.isSafeInteger(expires) || observed < 0 || observed - wall > CLOCK_TICK_MS ||
+        expires <= observed || expires <= wall) {
       this.card = null;
       if (event.state === 'stopped') this.last = null;
-      // Measure a gap from the first loss of evidence, even if the pipe
-      // delivers the clear and reacquisition together.
-      if (this.last) this.last.end = Math.min(this.last.end, Number.isSafeInteger(start) ? start : wall, wall);
+      // A queued clear can predate receipt. A rejected candidate must not
+      // backdate the gap and rearm the same track on its next renewal.
+      const cleared = event.state === 'unknown' && Number.isSafeInteger(observed) && observed >= 0 ? observed : wall;
+      if (this.last) this.last.end = Math.min(this.last.end, cleared, wall);
       return;
     }
+    // Clamp a small forward skew to receipt and subtract it from expiry too.
+    // A delayed event still loses the full time it spent in transit.
+    const lead = Math.max(0, observed - wall);
+    const start = observed - lead;
+    const end = expires - lead;
     const continuous = track === this.last?.track && start - this.last.end <= REACQUIRE_MS;
     this.last = { track, end };
     const title = label(event.title);
@@ -44,12 +54,12 @@ class MusicCards {
     else if (continuous) {
       if (current && current.title === title && current.album === album) {
         current.expires = end;
-        current.deadline = clock + end - wall;
+        current.deadline = clock + (end - wall);
       } else this.card = null;
     } else {
       const until = start + DISPLAY_MS;
       this.card = until <= wall ? null : { id: this.sequence, title, album, until, expires: end,
-        deadline: clock + end - wall, limit: clock + until - wall };
+        deadline: clock + (end - wall), limit: clock + (until - wall) };
     }
   }
 

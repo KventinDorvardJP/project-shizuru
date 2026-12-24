@@ -77,6 +77,66 @@ test('stale sessions, older sequences, delayed evidence and both clocks', () => 
   assert.equal(send(8200, 'G'), null);
 });
 
+test('one Windows clock tick of forward skew cannot add display time or evidence', () => {
+  const wall = 1_798_116_960_000;
+  const clock = 45.375;
+  for (const lead of [0, 1, 2, 15, 16]) {
+    const { cards } = stream();
+    cards.observe({ session_id: 'first', sequence: 1, state: 'candidate', track: 'A', title: '試験',
+      observed_ms: wall + lead, expires_ms: wall + lead + 2500 }, wall, clock);
+    const card = cards.card;
+    assert.equal(card.until, wall + 5000);
+    assert.equal(card.limit, clock + 5000);
+    assert.equal(card.expires, wall + 2500);
+    assert.equal(card.deadline, clock + 2500);
+    assert.equal(cards.current(wall + 2499, clock + 2499), card);
+    assert.equal(cards.current(wall + 2499, clock + 2500), null);
+  }
+  const { send, cards } = stream();
+  assert.ok(send(1000, 'A', { observed_ms: 1016, expires_ms: 1017 }));
+  assert.equal(cards.current(1001, 1100), null);
+});
+
+test('title and movie renewal bursts preserve the five-second limit across mixed clock offsets', () => {
+  for (const [track, step] of [['title', 1000], ['movie', 250]]) {
+    const { send, cards } = stream();
+    const leads = [2, 0, 1, 16, -4, 2, 7];
+    let first;
+    for (let ms = 0; ms < 5000; ms += step) {
+      const lead = leads[(ms / step) % leads.length];
+      const card = send(ms, track, { observed_ms: ms + lead, expires_ms: ms + lead + 2500 });
+      if (ms === 0) first = card;
+      assert.equal(card, first);
+      assert.equal(card.expires, ms + 2500 + Math.min(0, lead));
+      assert.equal(card.until, 5000);
+      assert.equal(card.limit, 5100);
+    }
+    assert.equal(cards.current(4999, 5099), first);
+    assert.equal(send(5000, track, { observed_ms: 5002, expires_ms: 7502 }), null);
+    assert.equal(send(5000 + step, track), null);
+  }
+});
+
+test('clock tolerance never grants an expired, malformed, materially future or cleared renewal', () => {
+  for (const invalid of [
+    { observed_ms: 1017 }, { observed_ms: 1016, expires_ms: 1016 }, { observed_ms: 1016, expires_ms: 1015 },
+    { observed_ms: -1 }, { observed_ms: 999, expires_ms: 1000 }, { observed_ms: 1000.5 },
+    { expires_ms: '3500' }, { expires_ms: NaN }, { state: 'unknown', observed_ms: 1001 },
+    { state: 'stopped', observed_ms: 1002 },
+  ]) {
+    const { send } = stream();
+    assert.ok(send(0, 'A'));
+    assert.equal(send(1000, 'A', invalid), null);
+  }
+  const { send } = stream();
+  assert.ok(send(0, 'A'));
+  assert.equal(send(2500, 'A', { observed_ms: 2501, expires_ms: 5001 }), null,
+    'a slightly early renewal cannot revive expired evidence');
+  assert.ok(send(6000, 'B'));
+  assert.equal(send(6100, 'B', { observed_ms: 1000, expires_ms: 3500 }), null);
+  assert.equal(send(6200, 'B'), null, 'stale evidence cannot manufacture a long gap');
+});
+
 test('read only bounded, named and approved private PNG or JPEG cache files', async t => {
   const root = await mkdtemp(join(tmpdir(), 'shizuru-card-'));
   t.after(() => rm(root, { recursive: true, force: true }));
