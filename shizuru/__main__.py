@@ -28,7 +28,7 @@ def main():
     parser.add_argument("--shadow-native", action="store_true",
                         help="observe additional CS3 native geometry for diagnostics")
     parser.add_argument("--ost", action="store_true",
-                        help="observe optional CS3 streaming music candidates in the terminal")
+                        help="print CS3 streaming music or Rewrite+ BGM candidates in the terminal")
     parser.add_argument("--specimens", action="store_true",
                         help="collect bounded private CS3 native positioning specimens")
     args = parser.parse_args()
@@ -93,14 +93,14 @@ def main():
         else:
             from .engines.phyre.sen3 import sen3 as adapter
 
-        music_options = {"ost": True} if args.ost and args.game == "sen3" else {}
+        music_options = {"ost": True} if args.ost else {}
         if args.indices:
             from .engines.siglus.rewrite.diagnostics import overlay, positioning_source
-            run_capture(frida, adapter, source=positioning_source(), overlay=overlay)
+            run_capture(frida, adapter, source=positioning_source(), overlay=overlay, **music_options)
         elif args.overlay_backend and args.game == "rewrite":
             from .overlay_backend import run_rewrite_overlay_backend
             run_rewrite_overlay_backend(frida, logging=args.overlay_log, lookup=args.overlay_lookup,
-                                        english=args.overlay_rewrite_english)
+                                        english=args.overlay_rewrite_english, **music_options)
         elif args.overlay_backend:
             from .overlay_backend import run_overlay_backend
             run_overlay_backend(frida, logging=args.overlay_log, lookup=args.overlay_lookup, shadow=args.shadow_native,

@@ -32,7 +32,7 @@ try {
 }
 const logMode = collection?.logMode ?? values.log;
 const rewrite = values.game === 'rewrite';
-const observeMusic = !rewrite && (values.ost || values['ost-terminal']);
+const observeMusic = values.ost || values['ost-terminal'];
 let music = values.ost && !rewrite ? new MusicCards() : null;
 const State = rewrite ? RewriteState : OverlayState;
 const state = new State({

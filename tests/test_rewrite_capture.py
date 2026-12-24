@@ -44,10 +44,14 @@ class ConsoleTests(unittest.TestCase):
             self.invoke("--overlay-backend", "--ost", "--overlay-ost-cards")
             self.assertIs(overlay.call_args.kwargs["ost_cards"], True)
         frida, run = self.invoke("--game", "rewrite", "--ost")
-        run.assert_called_once_with(frida, rewrite)
+        run.assert_called_once_with(frida, rewrite, ost=True)
+        frida, run = self.invoke("--game", "rewrite", "--indices", "--ost")
+        run.assert_called_once_with(frida, rewrite, source=diagnostics.positioning_source(),
+                                    overlay=diagnostics.overlay, ost=True)
         with patch("shizuru.overlay_backend.run_rewrite_overlay_backend") as overlay:
             frida, run = self.invoke("--game", "rewrite", "--overlay-backend", "--ost")
-            overlay.assert_called_once_with(frida, logging=False, lookup=False, english=None)
+            run.assert_not_called()
+            overlay.assert_called_once_with(frida, logging=False, lookup=False, english=None, ost=True)
 
     def test_ost_cards_require_the_opted_in_sen3_overlay(self):
         for options in (("--ost",), ("--overlay-backend",), ("--game", "rewrite", "--overlay-backend", "--ost")):

@@ -122,12 +122,15 @@ exit /b 0
             $debugWithoutSubtitles = $gameplayWithoutSubtitles.Replace('--gameplay', '--indices')
             Assert-Launch @($game) 0 $gameplay $limits
             Assert-Launch @($game, '-debug') 37 ($gameplay.Replace('--gameplay', '--indices')) $limits
-            $ostTail = if ($game -eq '-sen3') { ' --ost' } else { '' }
-            Assert-Launch @($game, '-ost') 0 "$gameplay$ostTail" $limits
-            Assert-Launch @($game, '-ost', '-debug', '-nosubs') 37 "$debugWithoutSubtitles$ostTail" $limits
-            $terminalTail = if ($game -eq '-sen3') { ' --ost-terminal' } else { '' }
-            Assert-Launch @($game, '-ost-terminal') 0 "$gameplay$terminalTail" $limits
-            Assert-Launch @($game, '-debug', '-nosubs', '-ost-terminal') 37 "$debugWithoutSubtitles$terminalTail" $limits
+            if ($game -eq '-rewrite') {
+                Assert-LaunchFailure @($game, '-ost') 2 'Use shizuru -rewrite -ost-terminal.'
+                Assert-LaunchFailure @($game, '-OST', '-debug', '-nosubs') 2 'Use shizuru -rewrite -ost-terminal.'
+            } else {
+                Assert-Launch @($game, '-ost') 0 "$gameplay --ost" $limits
+                Assert-Launch @($game, '-ost', '-debug', '-nosubs') 37 "$debugWithoutSubtitles --ost" $limits
+            }
+            Assert-Launch @($game, '-ost-terminal') 0 "$gameplay --ost-terminal" $limits
+            Assert-Launch @($game, '-debug', '-nosubs', '-ost-terminal') 37 "$debugWithoutSubtitles --ost-terminal" $limits
 
             if ($game -eq '-sen3') {
                 $index = Join-Path $repo $cs3Files['Custom official English index']
@@ -170,7 +173,7 @@ exit /b 0
             @('-sen3', '-nosubs:true'), @('-rewrite', '-nosubs', '-debug', 'extra'),
             @('-sen3', '-ost', '-ost-terminal'), @('-sen3', '-ost-terminal', '-OST-terminal'), @('-sen3', '-ost-t'),
             @('-sen3', '-ost', '-OST'), @('-rewrite', '-os'), @('-sen3', '-ost', '-debug', '-nosubs', 'extra'))) {
-            Assert-LaunchFailure -Switches $invalid -ExpectedExitCode 2 -ExpectedError 'Usage: shizuru -sen3 [-debug] [-nosubs] [-ost | -ost-terminal] or shizuru -rewrite [-debug] [-nosubs].'
+            Assert-LaunchFailure -Switches $invalid -ExpectedExitCode 2 -ExpectedError 'Usage: shizuru -sen3 [-debug] [-nosubs] [-ost | -ost-terminal] or shizuru -rewrite [-debug] [-nosubs] [-ost-terminal].'
         }
 
         Remove-Item -LiteralPath $fakeNpm

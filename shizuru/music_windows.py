@@ -1,4 +1,4 @@
-"""Read synchronous file positions in one pinned x64 Sen3 process."""
+"""Check open file identities and optional positions in one pinned Windows process."""
 
 import ctypes as c
 import msvcrt
@@ -88,12 +88,15 @@ def _disk_path(handle, buffer):
     return Path(buffer.value.removeprefix("\\\\?\\"))
 
 
-def _position(handle, identity):
+def _check_identity(handle, identity):
     # Match the actual open file against the prepared volume and 128-bit ID.
     info = c.create_string_buffer(24)
     _check(_info(handle, _FILE_ID_INFO, info, len(info)))
     if (int.from_bytes(info[:8], "little"), int.from_bytes(info[8:], "little")) != identity:
         raise OSError("File identity mismatch")
+
+
+def _position(handle):
     ios = (c.c_size_t * 2)()
     offset = c.c_int64()
     status = _file(handle, ios, c.byref(offset), c.sizeof(offset), _FILE_POSITION_INFORMATION)
@@ -116,8 +119,8 @@ class _Reader:
             raise c.WinError(c.get_last_error())
         return True
 
-    def scan(self, identify, cancel):
-        """Return complete source/handle/offset rows, or None on any uncertainty."""
+    def scan(self, identify, cancel, *, positions=True):
+        """Return source/handle/optional offset rows, or None on any uncertainty."""
         rows = []
         try:
             for value, kind in _handles(self.process):
@@ -134,7 +137,8 @@ class _Reader:
                     match = identify(path) if path else None
                     if match:
                         source, identity = match
-                        rows.append((source, value, _position(handle, identity)))
+                        _check_identity(handle, identity)
+                        rows.append((source, value, _position(handle) if positions else None))
                 finally:
                     _check(_close(handle))
         except (OSError, ValueError):

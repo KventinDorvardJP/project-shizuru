@@ -1183,14 +1183,16 @@ if (!process.versions.electron) {
         assert.equal(backendEnv.SHIZURU_SUBTITLE_POSITION, collectionNoSubs ? 'off' : 'auto');
       }
       setImmediate(() => {
-        const observeMusic = (ost || terminal) && !rewrite;
+        const observeMusic = ost || terminal;
         assert.equal(args.includes('--ost'), observeMusic);
         assert.equal(args.includes('--overlay-ost-cards'), ost && !rewrite);
         if (collection || rewrite) assert.equal(Boolean(musicContents), ost && !rewrite);
-        const marker = 'sen3: OST streaming candidate [bgm-read] fixture — 試験\n';
+        const marker = rewrite ? 'rewrite: OST streaming candidate [bgm] fixture — 試験\n'
+          : 'sen3: OST streaming candidate [bgm-read] fixture — 試験\n';
         if (observeMusic) backend.stderr.write(marker);
         if (rewrite) {
-          assert.deepEqual(args, ['-m', 'shizuru', '--game', 'rewrite', '--overlay-backend', '--overlay-log',
+          assert.deepEqual(args, ['-m', 'shizuru', '--game', 'rewrite', '--overlay-backend',
+            ...(terminal ? ['--ost'] : []), '--overlay-log',
             ...(subtitleOnly ? [] : ['--overlay-lookup']),
             ...(noSubs ? [] : ['--overlay-rewrite-english', subtitleOnly ? 'strict' : 'record-candidate'])]);
         }

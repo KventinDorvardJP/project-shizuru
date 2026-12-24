@@ -3,14 +3,12 @@
 import argparse
 import csv
 from dataclasses import asdict, dataclass
-from hashlib import file_digest, sha256
+from hashlib import sha256
 import io
-import json
-import os
 from pathlib import Path
 import re
-import stat
-from tempfile import NamedTemporaryFile
+
+from shizuru.music_files import checksum as _checksum, file_stamp, fingerprint, parse_lookup as _json, write_lookup
 
 from .sen3 import IMAGE_NAME, IMAGE_SHA256
 
@@ -57,31 +55,11 @@ def source_path(image: Path, source: str) -> Path:
     raise ValueError("Invalid Sen3 music source")
 
 
-def _stamp(info):
-    if not stat.S_ISREG(info.st_mode):
-        raise ValueError("Music source must be a regular file")
-    # Windows stat/fstat can report different change times for the same file.
-    # CPython 3.12 supplies consistent creation time independently of st_ctime.
-    birth = getattr(info, "st_birthtime_ns", info.st_ctime_ns)
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, birth
-
-
-def file_stamp(path: Path):
-    if path.resolve(strict=True) != path:
-        raise ValueError("Music source is not at its canonical path")
-    return _stamp(path.stat())
-
-
 def _verified_file(path, expected):
     if not isinstance(expected, str) or not DIGEST.fullmatch(expected):
         raise ValueError("Invalid source digest")
-    before = file_stamp(path)
-    with path.open("rb") as stream:
-        if _stamp(os.fstat(stream.fileno())) != before:
-            raise ValueError("Music source changed during verification")
-        digest = file_digest(stream, "sha256").hexdigest()
-        after = _stamp(os.fstat(stream.fileno()))
-    if digest != expected or after != before or file_stamp(path) != before:
+    digest, before = fingerprint(path)
+    if digest != expected:
         raise ValueError("Music source does not match the reviewed installation")
     return {"sha256": digest, "stamp": before}
 
@@ -91,23 +69,6 @@ def _check_image(image):
     if len(image.parents) < 3 or image != image.parents[2] / "bin/x64" / IMAGE_NAME:
         raise ValueError("Expected the verified Japanese Sen3 executable")
     return image
-
-
-def _unique_object(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("Duplicate metadata key")
-        result[key] = value
-    return result
-
-
-def _json(data):
-    return json.loads(data, object_pairs_hook=_unique_object)
-
-
-def _checksum(data):
-    return sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode("ascii")).hexdigest()
 
 
 def _label(value):
@@ -248,19 +209,7 @@ def prepare_lookup(image: Path, research: Path = RESEARCH):
         "catalog_sha256": identity["catalog"], "entries": {key: asdict(value) for key, value in entries.items()},
     }
     data["checksum"] = _checksum(data)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    temp = None
-    try:
-        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=output.parent, delete=False) as stream:
-            temp = Path(stream.name)
-            json.dump(data, stream, ensure_ascii=False, indent=2, sort_keys=True)
-            stream.write("\n")
-        if temp.stat().st_size > LOOKUP_LIMIT:
-            raise ValueError("Prepared Sen3 lookup exceeds the runtime limit")
-        temp.replace(output)
-    finally:
-        if temp is not None:
-            temp.unlink(missing_ok=True)
+    write_lookup(output, data, LOOKUP_LIMIT)
     return entries
 
 

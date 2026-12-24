@@ -17,7 +17,7 @@ function launch() {
     console.log('Test targets require --full-client --indices --yomitan, status and borders.');
     console.log('--shadow-native reports the additional native mapper in diagnostic output.');
     console.log('--ost enables CS3 streaming music candidates in the terminal and brief cards with --full-client.');
-    console.log('--ost-terminal enables only the terminal announcements.');
+    console.log('--ost-terminal enables terminal announcements for CS3 or Rewrite+ BGM.');
     console.log('--specimens collects private CS3 evidence and a session archive with a diagnostic log (--log=failed by default).');
     console.log('Hold Left Ctrl to view saved failure counts during CS3 collection.');
     console.log('--ocr enables local Japanese OCR for lookup or specimen collection.');

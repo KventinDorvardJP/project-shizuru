@@ -44,6 +44,7 @@ function parseOptions(args) {
     throw new Error('Use --rewrite-policy strict or record-candidate once with --game rewrite --official-english.');
   }
   if (values.game === 'rewrite' && !values.help) {
+    if (values.ost) throw new Error('Rewrite+ supports terminal music announcements only. Use --ost-terminal.');
     if (!(values.yomitan || values['official-english']) || !values['full-client'] || (!values.indices && !values.gameplay)) {
       throw new Error('Use --game rewrite --full-client with --yomitan or --official-english and --indices or --gameplay.');
     }

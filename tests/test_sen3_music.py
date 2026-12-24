@@ -129,7 +129,7 @@ class ProviderTests(unittest.TestCase):
         cancel.wait.side_effect = [False] * (len(scans) - 1) + [True]
         reader.scan.side_effect = scans
         clock = [stamp for i in range(len(scans)) for stamp in (i, i + duration)]
-        with (patch.dict(sys.modules, {music.__package__ + ".sen3_music_windows": native}),
+        with (patch.dict(sys.modules, {"shizuru.music_windows": native}),
               patch.object(music, "load_lookup", return_value=lookup),
               patch.object(music, "monotonic", side_effect=clock)):
             try:
@@ -213,8 +213,8 @@ class ProviderTests(unittest.TestCase):
 @unittest.skipUnless(sys.platform == "win32", "Windows handles")
 class WindowsSamplerTests(unittest.TestCase):
     def setUp(self):
-        from shizuru.engines.phyre.sen3 import sen3_music_windows
-        self.native = sen3_music_windows
+        from shizuru import music_windows
+        self.native = music_windows
         self.image = Path(sys._base_executable)
         self.cancel = Event()
 

@@ -152,7 +152,8 @@ class OverlayTests(unittest.TestCase):
             self.assertIsNone(host.page)
 
     def test_transport_preserves_dialogue_without_lookup_and_acknowledges_eof(self):
-        def capture_session(frida, adapter, *, source, overlay, stop):
+        def capture_session(frida, adapter, *, source, overlay, stop, ost):
+            self.assertFalse(ost)
             self.assertIs(adapter, rewrite)
             self.assertEqual(source, diagnostics.positioning_source())
             self.assertNotIn("function createRewriteIdentity(", source)
@@ -181,7 +182,7 @@ class OverlayTests(unittest.TestCase):
         self.assertEqual([e["type"] for e in events[-2:]], ["session-end", "overlay-capture-stopped"])
 
     def test_capture_failure_while_parent_still_holds_stdin(self):
-        def failed(frida, adapter, *, source, overlay, stop):
+        def failed(frida, adapter, *, source, overlay, stop, ost):
             with overlay(12, None) as host:
                 self.send_viewport()
                 self.start(host)
@@ -195,7 +196,7 @@ class OverlayTests(unittest.TestCase):
         self.assertEqual(events[-1]["type"], "session-end")
 
     def test_without_logging_only_the_current_map_supplies_lookup_text(self):
-        def mapped(frida, adapter, *, source, overlay, stop):
+        def mapped(frida, adapter, *, source, overlay, stop, ost):
             with overlay(12, None) as host:
                 self.send_viewport()
                 self.start(host)
@@ -223,7 +224,7 @@ class OverlayTests(unittest.TestCase):
         self.writer.write(b"bad input\n" + json.dumps(viewport(start["session_id"])).encode() + b"\n")
         self.assertTrue(self.received.wait(2))
 
-    def transport(self, run, *, logging=True, lookup=False, english=None):
+    def transport(self, run, *, logging=True, lookup=False, english=None, ost=False):
         # A daemon blocked on sys.stdin.buffer can deadlock interpreter exit
         # after a capture failure. Supply only the descriptor of a real pipe.
         read_fd, write_fd = os.pipe()
@@ -241,7 +242,7 @@ class OverlayTests(unittest.TestCase):
               patch.object(overlay_backend, "run_capture", side_effect=run),
               patch.object(diagnostics, "status", side_effect=lambda _: self.received.set())):
             try:
-                overlay_backend.run_rewrite_overlay_backend(None, logging=logging, lookup=lookup, english=english)
+                overlay_backend.run_rewrite_overlay_backend(None, logging=logging, lookup=lookup, english=english, ost=ost)
             finally:
                 self.writer.close()
                 for thread in readers:
@@ -508,7 +509,9 @@ class OverlayTests(unittest.TestCase):
     def test_subtitles_without_lookup_use_the_single_capture_and_private_transport(self):
         written = Event()
 
-        def capture_session(frida, adapter, *, source, overlay, stop):
+        def capture_session(frida, adapter, *, source, overlay, stop, ost):
+            self.assertTrue(ost)
+            capture.status("rewrite: OST fixture")
             self.assertIs(adapter, rewrite)
             self.assertEqual(source, diagnostics.positioning_source(english=True))
             self.assertEqual(source.count("function createRewriteIdentity("), 1)
@@ -531,7 +534,9 @@ class OverlayTests(unittest.TestCase):
         reader.close.side_effect = closed.set
         with (patch.object(english_provider, "open_provider", return_value=reader) as opened,
               patch.object(RewriteSubtitles, "_publish", observe)):
-            self.transport(capture_session, english="strict")
+            self.transport(capture_session, english="strict", ost=True)
+        self.assertIn("rewrite: OST fixture", self.log.getvalue())
+        self.assertNotIn("OST fixture", self.protocol.getvalue())
         opened.assert_called_once_with(Path(rewrite.IMAGE_NAME), policy="strict")
         self.assertTrue(closed.wait(2))
         reader.close.assert_called_once_with()

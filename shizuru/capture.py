@@ -43,7 +43,7 @@ def verify_image(path, adapter):
 
 
 def receive(events, game_id, diagnostics=None, detached=None, *, stop=None, specimen_message=None,
-            specimen_diagnostics=None, qualify_dialogue=None):
+            specimen_diagnostics=None, qualify_dialogue=None, on_ready=None):
     deadline = monotonic() + 10
     ready = False
     while stop is None or not stop.is_set():
@@ -99,6 +99,8 @@ def receive(events, game_id, diagnostics=None, detached=None, *, stop=None, spec
         if payload.get("type") == "ready" and not ready:
             ready = True
             status(f"{game_id}: ready. Open a fresh conversation. Ctrl+C detaches.")
+            if on_ready is not None:
+                on_ready()
         elif ready and payload.get("type") == "decode-error":
             status(f"{game_id}: skipped dialogue buffer: {payload.get('detail')}")
         elif ready and payload.get("type") == "dialogue":
@@ -221,13 +223,23 @@ def attach(frida, device, process, path, adapter, source, diagnostics, stop, rec
         script = session.create_script(source, name=adapter.GAME_ID, runtime="qjs")
         script.on("message", lambda message, data: events.put(("message", message)))
         script.load()
+        on_ready = None
         if music is not None:
-            music.start(process.pid, path, started_ns, detached, stop,
-                        session_id=getattr(diagnostics, "session_id", None))
+            def start_music(create_script=None):
+                music.start(process.pid, path, started_ns, detached, stop,
+                            session_id=getattr(diagnostics, "session_id", None), create_script=create_script)
+
+            if getattr(adapter, "MUSIC_SCRIPT", None) is not None:
+                # Native readers need the mapped-build handshake. File readers
+                # retain their independent startup, even before capture is ready.
+                on_ready = lambda: start_music(session.create_script)
+            else:
+                start_music()
         receive(events, adapter.GAME_ID, diagnostics, detached, stop=stop,
                 specimen_message=specimen_message if recorder else None,
                 specimen_diagnostics=record_during_shutdown if recorder else None,
-                qualify_dialogue=resources.qualify if resources is not None else None)
+                qualify_dialogue=resources.qualify if resources is not None else None,
+                on_ready=on_ready)
     except frida.ProcessNotFoundError:
         status("Game exited during attachment.")
     except frida.InvalidOperationError as error:

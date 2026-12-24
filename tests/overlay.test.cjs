@@ -18,7 +18,11 @@ test('OST opt-in is accepted without changing normal overlay options', () => {
   ]) {
     const original = parseOptions(args);
     assert.equal(original.ost, undefined);
-    assert.deepEqual(parseOptions([...args, '--ost']), { ...original, ost: true });
+    if (original.game === 'rewrite') {
+      assert.throws(() => parseOptions([...args, '--ost']), /Rewrite\+.*Use --ost-terminal/);
+    } else {
+      assert.deepEqual(parseOptions([...args, '--ost']), { ...original, ost: true });
+    }
     assert.deepEqual(parseOptions([...args, '--ost-terminal']), { ...original, 'ost-terminal': true });
     assert.throws(() => parseOptions([...args, '--ost', '--ost-terminal']), /Choose --ost/);
   }

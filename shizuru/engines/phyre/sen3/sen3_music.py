@@ -133,7 +133,7 @@ def observe(context, cancel):
     if context.game != GAME_ID or context.build != IMAGE_SHA256:
         raise ValueError("Unsupported Sen3 build")
 
-    from .sen3_music_windows import sampler
+    from shizuru.music_windows import sampler
     with sampler(context.pid, context.image, context.started_ns) as reader:
         if cancel.is_set() or not reader.alive():
             return

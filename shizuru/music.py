@@ -5,7 +5,7 @@ from math import isfinite
 from pathlib import Path
 from threading import Event, Lock, Thread
 from time import monotonic
-from typing import Literal
+from typing import Callable, Literal
 from uuid import uuid4
 
 
@@ -20,6 +20,7 @@ class MusicContext:
     generation: str
     started_ns: int  # Unix time immediately before verifying the executable
     cards: bool = False
+    create_script: Callable | None = None  # Bound to this verified session for native observers.
 
 
 @dataclass(frozen=True)
@@ -123,14 +124,14 @@ class MusicObserver:
         except (OSError, ValueError):
             pass  # A closed terminal must not affect dialogue or teardown.
 
-    def start(self, pid, image, started_ns, detached, stop, *, session_id=None):
+    def start(self, pid, image, started_ns, detached, stop, *, session_id=None, create_script=None):
         try:
-            self._start(pid, image, started_ns, detached, stop, session_id)
+            self._start(pid, image, started_ns, detached, stop, session_id, create_script)
         except Exception as error:
             self.cancel.set()
             self._report(f"unavailable ({type(error).__name__}).")
 
-    def _start(self, pid, image, started_ns, detached, stop, session_id):
+    def _start(self, pid, image, started_ns, detached, stop, session_id, create_script):
         # A blocked native read cannot be interrupted safely. Never accumulate
         # readers across restarts, even if the OS has already recycled the PID.
         if any(thread.is_alive() for thread in self.threads):
@@ -147,7 +148,7 @@ class MusicObserver:
         # reader outlives the overlay session or the PID is recycled.
         publish = self.updates(session_id) if self.updates is not None and session_id else None
         context = MusicContext(self.adapter.GAME_ID, self.adapter.IMAGE_SHA256, pid, image,
-                               uuid4().hex, started_ns, cards=publish is not None)
+                               uuid4().hex, started_ns, cards=publish is not None, create_script=create_script)
         display = _Announcements(context.generation, self._report, publish)
         lock = Lock()
 
