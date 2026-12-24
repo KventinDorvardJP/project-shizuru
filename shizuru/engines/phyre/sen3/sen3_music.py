@@ -2,12 +2,13 @@
 
 from dataclasses import dataclass
 from itertools import count
+from pathlib import Path
 from time import monotonic
 
 from shizuru.music import Observation
 
 from .sen3 import GAME_ID, IMAGE_SHA256
-from .sen3_music_lookup import file_stamp, load_lookup, source_path
+from .sen3_music_lookup import DIGEST, MOVIES, _json, file_stamp, load_lookup, source_path
 
 
 # #74 sampled at 250 ms. The BGM cursor normally advanced every second,
@@ -15,6 +16,39 @@ from .sen3_music_lookup import file_stamp, load_lookup, source_path
 # one poll of uncertainty at each endpoint, but not the 6.75 s movie stall.
 _POLL = 0.25
 _FRESH = 2.0 + 2 * _POLL
+_RELEASES = Path(__file__).with_name("sen3_releases.json")
+
+
+def _read_releases():
+    try:
+        data = _json(_RELEASES.read_bytes())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError, RecursionError):
+        return {}  # Optional presentation data cannot invalidate the observer.
+
+
+def _release(entry, releases):
+    # Use the reviewed #74 album positions, never a title match. The two
+    # Super Arrange passages retain their diagnostic source keys. Only the
+    # longer ed8468 comparison in #75 supports showing that release.
+    album, _, position = entry.track.partition(":")
+    if album == "sen3" and position.startswith(("1.", "2.")):
+        slug = "sen3-upper"
+    elif album == "sen3" and position.startswith(("3.", "4.")):
+        slug = "sen3-lower"
+    elif album in ("sen1", "sen2", "azure", "zero"):
+        slug = album
+    elif entry.track == "ed8468":
+        slug = "sen-sav"
+    else:
+        return None, None, ()
+    release = releases.get(slug)
+    if isinstance(release, dict):
+        label, digest = release.get("album"), release.get("sha256")
+        if (isinstance(label, str) and label and label.isprintable()
+                and isinstance(digest, str) and DIGEST.fullmatch(digest)):
+            return label, slug, (digest,)
+    return None, None, ()
 
 
 @dataclass
@@ -110,6 +144,7 @@ def observe(context, cancel):
             yield Observation(context.generation, 1, now, now, "unknown", "", reason)
             return
         identify = _identifier(context.image, lookup)
+        releases = _read_releases() if context.cards else {}
         streams = Streams()
         for sequence in count(1):
             if cancel.is_set() or not reader.alive():
@@ -124,9 +159,11 @@ def observe(context, cancel):
             if candidate:
                 source, expiry = candidate
                 entry = lookup[source]
-                evidence = "movie-read" if source == "ed83_op" else "bgm-read"
+                evidence = "movie-read" if source in MOVIES else "bgm-read"
+                album, cover, hashes = _release(entry, releases) if releases else (None, None, ())
                 yield Observation(context.generation, sequence, now, expiry, "candidate",
-                                  source, evidence, entry.track, entry.variant, entry.title)
+                                  source, evidence, entry.track, entry.variant, entry.title,
+                                  album, cover, hashes)
             else:
                 reason = "incomplete or unsupported" if rows is None else "no unique advancing source"
                 yield Observation(context.generation, sequence, now, now, "unknown", "", reason)

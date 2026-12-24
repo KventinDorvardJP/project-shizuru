@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const { EventEmitter } = require('node:events');
 const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { createServer } = require('node:net');
@@ -19,7 +19,7 @@ if (!process.versions.electron) {
   child.on('close', code => {
     const finalized = existsSync(join(profile, 'finalized'));
     rmSync(profile, { recursive: true, force: true, maxRetries: 4 });
-    if (!code && process.argv[2]?.startsWith('collection')) assert.ok(finalized);
+    if (!code && (process.argv[2]?.startsWith('collection') || process.argv[2] === 'music')) assert.ok(finalized);
     process.exitCode = code ?? 1;
   });
 } else {
@@ -32,8 +32,10 @@ if (!process.versions.electron) {
   const profile = process.argv[2];
   const selector = process.argv[3] ?? 'p-prefix';
   const ost = process.argv.includes('--ost');
+  const terminal = process.argv.includes('--ost-terminal');
+  const musicTest = selector === 'music';
   const gameplay = selector.startsWith('collection-gameplay');
-  const collection = selector.startsWith('collection');
+  const collection = selector.startsWith('collection') || musicTest;
   const collectionNoSubs = collection && selector.endsWith('-no-subs');
   const screenshots = collection && process.argv.includes('--screenshots');
   if (collection) process.env.SHIZURU_COLLECTION_ROOT = profile;
@@ -77,21 +79,35 @@ if (!process.versions.electron) {
     records.push(record);
     events.emit('command', record);
   });
-  let overlayPixels, subtitlePixels, panel;
+  let overlayPixels, subtitlePixels, panel, card = null;
   let frame;
   tracker.stdin.on('data', bytes => {
     if (!frame) {
       assert.equal(bytes.length, 16);
       const [kind, id, width, height] = [0, 4, 8, 12].map(offset => bytes.readInt32LE(offset));
       frame = { kind, id, width, height };
-      if ([2, 4, 8, 9, 10, 11, 12, 14].includes(kind)) return;
+      if ([2, 4, 8, 9, 10, 11, 12, 14, 17, 18].includes(kind)) return;
       if (kind === 0) overlayPixels = null;
       if (kind === 7) subtitlePixels = null;
       if (kind === 13) panel = null;
+      if (kind === 16) card = null;
       if (kind === 15) {
         assert.equal(panel.id, id);
         panel.offset = width;
       }
+    } else if (frame.kind === 17 && frame.token === undefined) {
+      assert.equal(bytes.length, 24);
+      frame.token = bytes.readInt32LE();
+      frame.offset = bytes.readInt32LE(4);
+      frame.until = Number(bytes.readBigInt64LE(8));
+      frame.expires = Number(bytes.readBigInt64LE(16));
+      return;
+    } else if (frame.kind === 18) {
+      assert.equal(bytes.length, 8);
+      assert.equal(frame.width, card.token);
+      assert.equal(frame.id, card.id);
+      card.offset = frame.height;
+      frame.expires = Number(bytes.readBigInt64LE());
     } else if (frame.kind === 14 && frame.offset === undefined) {
       assert.equal(bytes.length, 4);
       frame.offset = bytes.readInt32LE();
@@ -120,11 +136,13 @@ if (!process.versions.electron) {
       assert.equal(bytes.length, width * height * 4);
       const pixel = (x, y) => bytes.readUInt32LE(4 * (y * width + x));
       if (collection) {
-        if (frame.kind === 14) panel = { ...frame, bytes };
+        if (frame.kind === 17) card = { ...frame, bytes };
+        else if (frame.kind === 14) panel = { ...frame, bytes };
         else if (frame.kind === 8) subtitlePixels = bytes;
         else overlayPixels = bytes;
       }
-      frame.pixels = frame.kind === 14 ? { hud: pixel(width - 25, 25) }
+      frame.pixels = frame.kind === 17 ? { marker: pixel(0, 0), body: pixel(width - 25, 25) }
+        : frame.kind === 14 ? { hud: pixel(width - 25, 25) }
         : collection ? { notice: pixel(width - 25, 25), status: pixel(10, height - 10),
         gutter: pixel(width - 25, 135), article: pixel(155, 80),
         popup: pixel(width - 30, 80), top: pixel(width / 2, Math.round(height * .065)) }
@@ -160,7 +178,7 @@ if (!process.versions.electron) {
   const session_id = rewrite ? '0123456789abcdef'.repeat(2) : 'subtitle-fixture';
   const view = rewrite ? { pid: 123, revision, State: 'windowed', subtitleLayer: true, rewriteInput: true,
     rewriteSubtitles: true, hwnd: '100', X: 0, Y: 0, Width: 1280, Height: 720, Dpi: 96 }
-    : { pid: 123, revision, State: 'fullscreen-window', subtitleLayer: true, collectionLayer: true,
+    : { pid: 123, revision, State: 'fullscreen-window', subtitleLayer: true, collectionLayer: true, musicLayer: true,
     X: 0, Y: 0, Width: 1920, Height: 1080, Dpi: 96 };
   const bounds = (left, top) => ({ left, top, right: left + 40, bottom: top + 40 });
   const captureStart = composition ? 10 : 3;
@@ -194,7 +212,7 @@ if (!process.versions.electron) {
       logPath = this.path;
     }
   };
-  let lookupContents, panelContents;
+  let lookupContents, panelContents, musicContents;
   const scrolls = [];
   const yomitan = require('../overlay/yomitan.cjs');
   const attachPopup = yomitan.attachPopup;
@@ -248,7 +266,18 @@ if (!process.versions.electron) {
         panel.bytes.copy(counters, 4 * ((panel.offset + y + 1) * width - panel.width), y * stride, (y + 1) * stride);
       }
     }
-    for (const layer of [counters, subtitlePixels, overlayPixels].filter(Boolean)) {
+    let notification;
+    if (card) {
+      notification = Buffer.alloc(bitmap.length);
+      const stride = card.width * 4;
+      const inset = width === 1280 ? 12 : 18;
+      for (let y = 0; y < card.height; y++) {
+        card.bytes.copy(notification, 4 * ((card.offset + y) * width + inset), y * stride, (y + 1) * stride);
+      }
+      const image = require('electron/main').nativeImage.createFromBitmap(card.bytes, { width: card.width, height: card.height });
+      writeFileSync(join(directory, `${height}p-${name}-card.png`), image.toPNG());
+    }
+    for (const layer of [notification, counters, subtitlePixels, overlayPixels].filter(Boolean)) {
       assert.equal(layer.length, bitmap.length);
       for (let p = 0; p < bitmap.length; p += 4) {
         const rest = 1 - layer[p + 3] / 255;
@@ -259,12 +288,148 @@ if (!process.versions.electron) {
     writeFileSync(join(directory, `${height}p-${name}.png`), image.toPNG());
   }
 
+  let sequence = 0;
+  const title = '星の見える丘で ～風に舞う花びら～';
+  const album = '閃の軌跡III オリジナルサウンドトラック 上巻';
+  const hashes = {};
+  function track(key, fields = {}) {
+    const observed_ms = Date.now();
+    backend.send({ type: 'music', session_id, sequence: ++sequence, observed_ms, expires_ms: observed_ms + 2500,
+      state: key ? 'candidate' : 'unknown', track: key, title, album, cover: 'test', hashes: [hashes.test], ...fields });
+    return observed_ms;
+  }
+  function installArt() {
+    // Only this isolated fixture cache can supply bytes to the renderer.
+    const dir = join(profile, '.local', 'ost-art');
+    mkdirSync(dir, { recursive: true });
+    const bytes = Buffer.alloc(128 * 128 * 4);
+    for (let y = 0; y < 128; y++) for (let x = 0; x < 128; x++) {
+      const color = Math.hypot(x - 74, y - 49) < 29 ? 0xffffde91
+        : y > 112 - x * .33 ? 0xff1a4457 : y > 70 + x * .3 ? 0xff486675 : 0xff693f71 + y * 0x10100;
+      bytes.writeUInt32LE(color, (y * 128 + x) * 4);
+    }
+    const image = require('electron/main').nativeImage.createFromBitmap(bytes, { width: 128, height: 128 });
+    for (const [name, data] of Object.entries({ test: image.toPNG(), jpeg: image.toJPEG(95), damaged: image.toPNG().subarray(0, 16) })) {
+      writeFileSync(join(dir, name + '.img'), data);
+      hashes[name] = createHash('sha256').update(data).digest('hex');
+    }
+  }
+  async function inspectCard({ expectedTitle = title, expectedAlbum = album, art = true } = {}) {
+    const content = await musicContents.executeJavaScript(`(() => {
+      const rect = element => element.getBoundingClientRect().toJSON();
+      const fits = element => element.scrollHeight <= element.clientHeight + 1 && element.scrollWidth <= element.clientWidth + 1;
+      return { text: title.textContent, album: album.textContent, image: rect(art), kind: document.querySelector('#kind').innerText,
+        title: rect(title), labels: rect(labels), fits: fits(title) && fits(album), pointer: getComputedStyle(card).pointerEvents };
+    })()`);
+    assert.equal(content.text, expectedTitle);
+    assert.equal(content.album, expectedAlbum);
+    assert.match(content.kind, /Streaming candidate/);
+    assert.equal(content.pointer, 'none');
+    assert.equal(content.image.width, content.image.height);
+    assert.equal(Boolean(content.image.width), art);
+    assert.ok(content.fits && content.labels.top >= 4 && content.labels.bottom <= card.height - 4,
+      JSON.stringify(content));
+    assert.ok(art ? content.title.left > content.image.right : content.title.left <= 24);
+  }
+
+  async function exerciseCards(directory) {
+    installArt();
+    const start = records.length;
+    const observed = track('one');
+    if (!ost) {
+      await delay(220);
+      assert.equal(card, null);
+      return;
+    }
+    const first = await waitFor(17, start);
+    assert.equal(first.until, observed + 5000);
+    assert.ok(first.until > first.expires && first.pixels.body && first.pixels.marker === 0);
+    assert.equal(first.offset, 18);
+    await inspectCard();
+    saveFixture(directory, 1920, 1080, 'first', false);
+    const renewed = records.length;
+    track('one');
+    const permit = await waitFor(18, renewed);
+    assert.ok(permit.expires > first.expires);
+    track(null, { session_id: 'other' });
+    track(null, { sequence: 1 });
+    assert.equal(records.slice(renewed).filter(row => row.kind === 17 || row.kind === 16).length, 0);
+    track(null);
+    await waitFor(16, renewed);
+    const hidden = records.length;
+    track('one');
+    track('unknown-title', { title: null });
+    track('obsolete', { expires_ms: Date.now() - 1 });
+    await delay(180);
+    assert.equal(records.slice(hidden).filter(row => row.kind === 17).length, 0);
+
+    // Hold the first decode until a different text-only track is on screen.
+    await musicContents.executeJavaScript(`
+      window.decode = window.createImageBitmap;
+      window.createImageBitmap = (...args) => new Promise(resolve => {
+        window.finishDecode = () => resolve(window.decode(...args));
+      }); void 0`);
+    track('delayed');
+    await musicContents.executeJavaScript(`new Promise(resolve => {
+      const check = () => window.finishDecode ? resolve() : setTimeout(check, 10);
+      check();
+    })`);
+    const next = records.length;
+    track('uncertain', { title: '夕暮れの道', cover: null, album: null });
+    await waitFor(17, next);
+    await musicContents.executeJavaScript('window.createImageBitmap = window.decode; window.finishDecode(); void 0');
+    await delay(200);
+    await inspectCard({ expectedTitle: '夕暮れの道', expectedAlbum: '', art: false });
+    assert.equal(records.slice(next).filter(row => row.kind === 17).length, 1);
+    saveFixture(directory, 1920, 1080, 'title-only', false);
+    for (const cover of ['missing', 'damaged']) {
+      const fallback = records.length;
+      track(cover, { cover, hashes: [hashes[cover] || hashes.test] });
+      await waitFor(17, fallback);
+      await inspectCard({ art: false });
+    }
+    saveFixture(directory, 1920, 1080, 'fallback', false);
+    const last = records.length;
+    track('short', { expires_ms: Date.now() + 850 });
+    await waitFor(17, last);
+    await waitFor(16);
+    assert.equal(card, null);
+
+    const resize = records.length;
+    track('resize');
+    const before = await waitFor(17, resize);
+    tracker.send({ ...view, epoch: ++epoch, epoch_ns: '110', State: 'windowed', Width: 1280, Height: 720 });
+    const after = await waitFor(17, resize, row => row.id === epoch);
+    assert.equal(after.until, before.until);
+    assert.equal(after.width, 400);
+    const focus = records.length;
+    tracker.send({ ...view, epoch: ++epoch, epoch_ns: '120', State: 'background' });
+    await waitFor(16, focus);
+    tracker.send({ ...view, epoch: ++epoch, epoch_ns: '130' });
+    await waitFor(14, focus, row => row.id === epoch);
+    track('resize');
+    await delay(180);
+    assert.equal(card, null);
+    const detach = records.length;
+    track('detach');
+    await waitFor(17, detach);
+    backend.send({ type: 'session-end', session_id });
+    await waitFor(16, detach);
+    assert.equal(card, null);
+    // Start the rest of the fixture under a fresh attachment revision.
+    view.revision += 2;
+    backend.send({ type: 'session-start', session_id, pid: view.pid, game: 'sen3' });
+    tracker.send({ ...view, epoch: ++epoch, epoch_ns: '140' });
+    await waitFor(14, detach, row => row.id === epoch);
+  }
+
   async function checkCollection() {
     let directory;
     if (screenshots) {
       const local = join(__dirname, '..', '.local');
       mkdirSync(local, { recursive: true });
-      directory = mkdtempSync(join(local, selector + '-'));
+      directory = musicTest ? join(local, 'i76', 'cards') : mkdtempSync(join(local, selector + '-'));
+      mkdirSync(directory, { recursive: true });
       console.log('Synthetic collection screenshots', directory);
     }
     const inspect = () => panelContents.executeJavaScript(`(() => {
@@ -287,6 +452,7 @@ if (!process.versions.electron) {
     assert.ok(panel.height > 100 && panel.height < 320);
     assert.deepEqual((await inspect()).rows[1], ['Unique total', '0', '0']);
     saveFixture(directory, 1920, 1080, 'clean');
+    if (musicTest) await exerciseCards(directory);
     const offline = records.length;
     backend.send({ ...clean, gaps: 1, unavailable: true });
     await waitFor(14, offline);
@@ -342,15 +508,34 @@ if (!process.versions.electron) {
       assert.equal(status.pointer, 'none');
       assert.equal(status.warning, '2 recording gaps');
       assert.ok(status.table.right <= panel.width - 10 && status.panel.bottom <= panel.height + 1);
+      if (musicTest && ost) {
+        const before = records.length;
+        const expectedTitle = width === 1920 ? 'Spiral of Erebos -Pre Opening Size-' : title;
+        track('track-' + width, { title: expectedTitle, cover: 'jpeg', hashes: [hashes.jpeg] });
+        await waitFor(17, before, row => row.id === epoch);
+        await inspectCard({ expectedTitle });
+        assert.ok(card.offset > (await waitFor('placement', recovered, row => row.state === 'submitted')).bounds.top.bottom);
+        assert.ok(card.offset + card.height < height / 3);
+        assert.ok(!commands(before).some(kind => [0, 2, 3, 7, 8, 13, 14, 'placement'].includes(kind)));
+      }
       saveFixture(directory, width, height, 'notice');
       saveFixture(directory, width, height, 'released', false);
       await waitFor(15, recovered, frame => !frame.width); // Notice expires on its own.
       if (!gameplay) await waitFor(2, recovered, frame => !frame.pixels.notice);
       else assert.equal(overlayPixels, null);
       const kind = gameplay && width === 1920 ? 10 : 9;
+      if (musicTest && ost) {
+        const before = records.length;
+        track('lookup-' + width);
+        await waitFor(17, before);
+      }
       const reading = records.length;
       input(gate.id, true, []);
       await waitFor(kind, reading);
+      if (musicTest && ost) {
+        assert.ok(commands(reading).includes(16));
+        assert.equal(card, null);
+      }
       for (const key of ['right', 'left', 'right', 'left']) {
         const change = records.length;
         if (kind === 10) input(gate.id, true, [], [key === 'right' ? 790 : 750, 870]);
@@ -410,6 +595,11 @@ if (!process.versions.electron) {
       await releaseShift();
       await waitFor(15, release, frame => !frame.width);
       assert.ok(!commands(release).some(kind => [7, 8, 13, 14, 'placement'].includes(kind)));
+    }
+    if (musicTest && ost) {
+      const before = records.length;
+      track('shutdown');
+      await waitFor(17, before);
     }
   }
 
@@ -953,7 +1143,7 @@ if (!process.versions.electron) {
   }
 
   let socket, subtitleContents;
-  const timeout = setTimeout(() => fail(new Error(`Fixture timed out after commands ${records.map(row => row.kind)}`)), 15000);
+  const timeout = setTimeout(() => fail(new Error(`Fixture timed out after commands ${records.map(row => row.kind)}`)), musicTest ? 25000 : 15000);
   const server = createServer(peer => { socket = peer; server.close(); });
   server.listen(pipe, () => {
     require('node:child_process').spawn = (program, args, options) => {
@@ -978,6 +1168,7 @@ if (!process.versions.electron) {
           assert.ok(log.some(event => event.type === 'subtitle-placement' && event.reason === 'shutdown'));
         }
         assert.equal(panel, null);
+        assert.equal(card, null);
         writeFileSync(join(profile, 'finalized'), '');
         const child = new EventEmitter();
         setImmediate(() => child.emit('exit', 0));
@@ -992,8 +1183,10 @@ if (!process.versions.electron) {
         assert.equal(backendEnv.SHIZURU_SUBTITLE_POSITION, collectionNoSubs ? 'off' : 'auto');
       }
       setImmediate(() => {
-        const observeMusic = ost && !rewrite;
+        const observeMusic = (ost || terminal) && !rewrite;
         assert.equal(args.includes('--ost'), observeMusic);
+        assert.equal(args.includes('--overlay-ost-cards'), ost && !rewrite);
+        if (collection || rewrite) assert.equal(Boolean(musicContents), ost && !rewrite);
         const marker = 'sen3: OST streaming candidate [bgm-read] fixture — 試験\n';
         if (observeMusic) backend.stderr.write(marker);
         if (rewrite) {
@@ -1007,6 +1200,9 @@ if (!process.versions.electron) {
         void (collection ? checkCollection() : rewrite ? checkRewrite() : wheel ? checkWheel() : check()).then(() => {
           const log = readFileSync(logPath, 'utf8').trim().split('\n').map(line => JSON.parse(line));
           assert.equal(log[0].configuration.ost, observeMusic ? true : undefined);
+          assert.equal(log[0].configuration.ost_cards, observeMusic ? ost : undefined);
+          if (musicTest && ost) assert.ok(log.some(row => row.type === 'music-frame' && row.art_supplied));
+          else assert.ok(!records.some(row => [16, 17, 18].includes(row.kind)));
           assert.equal(log.filter(row => row.type === 'console' && row.source === 'backend' &&
             row.stream === 'stderr' && row.message === marker).length, observeMusic ? 1 : 0);
           clearTimeout(timeout);
@@ -1021,19 +1217,28 @@ if (!process.versions.electron) {
       const create = surface.createSurface;
       surface.createSurface = (...args) => {
         const window = create(...args);
-        if (collection && args[1]?.height === 320) {
+        if (args[1]?.height === 128) {
+          assert.ok(!window.isFocusable() && !window.isVisible());
+          musicContents = window.webContents;
+        } else if (collection && args[1]?.height === 320) {
           assert.ok(!window.isFocusable() && !window.isVisible());
           panelContents = window.webContents;
         } else if (rewrite) subtitleContents = window.webContents;
         return window;
       };
     }
+    if (musicTest) {
+      const music = require('../overlay/music.cjs');
+      const readCover = music.readCover;
+      music.readCover = (_root, event) => readCover(profile, event);
+    }
     const flags = collection ? ['--specimens', '--yomitan', ...(gameplay ? ['--gameplay', '--mouse-lookup'] : ['--indices'])]
       : rewrite ? ['--game', 'rewrite', ...(noSubs ? ['--gameplay', '--yomitan'] : subtitleOnly ? ['--gameplay']
       : ['--indices', '--yomitan', '--rewrite-policy', 'record-candidate'])]
       : ['--indices', '--yomitan', '--mouse-lookup', ...(wheel ? [] : ['--test-target', selector])];
     process.argv.splice(2, Infinity, `--control-pipe=${pipe}`, '--full-client', ...(noSubs || collectionNoSubs ? [] : ['--official-english']),
-      ...(collection && !gameplay ? [] : ['--log']), ...flags, ...(ost ? ['--ost'] : []));
+      ...(collection && !gameplay ? [] : ['--log']), ...flags, ...(ost ? ['--ost'] : []),
+      ...(terminal ? ['--ost-terminal'] : []));
     require('../overlay/main.cjs');
   });
 }

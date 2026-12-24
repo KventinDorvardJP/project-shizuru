@@ -18,6 +18,7 @@ def main():
     mode.add_argument("--overlay-backend", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--overlay-log", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--overlay-lookup", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--overlay-ost-cards", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--overlay-mouse-lookup", type=UUID, help=argparse.SUPPRESS)
     parser.add_argument("--overlay-ocr", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--overlay-hybrid-ocr", action="store_true", help=argparse.SUPPRESS)
@@ -48,6 +49,8 @@ def main():
         parser.error("--overlay-log requires --overlay-backend")
     if args.overlay_lookup and not args.overlay_backend:
         parser.error("--overlay-lookup requires --overlay-backend")
+    if args.overlay_ost_cards and not (args.overlay_backend and args.ost):
+        parser.error("--overlay-ost-cards requires --overlay-backend and --ost")
     if args.overlay_mouse_lookup is not None and not (args.overlay_backend and args.overlay_lookup):
         parser.error("--overlay-mouse-lookup requires the overlay with lookup")
     if args.overlay_official_index is not None and not args.overlay_backend:
@@ -104,7 +107,7 @@ def main():
                                 mouse_lookup=args.overlay_mouse_lookup,
                                 specimens=limits, ocr=args.overlay_ocr, hybrid_ocr=args.overlay_hybrid_ocr,
                                 official_index=args.overlay_official_index, auto_subtitles=args.overlay_auto_subtitles,
-                                **music_options)
+                                ost_cards=args.overlay_ost_cards, **music_options)
         elif args.native_positioning:
             from .engines.phyre.sen3.sen3_active import ActivePageDiagnostics, positioning_source
             run_capture(frida, adapter, source=positioning_source(shadow=args.shadow_native, specimens=args.specimens),

@@ -3,6 +3,7 @@
 #:property TargetFramework=net10.0-windows
 #:property StartupObject=Fixture
 #:include ../overlay/native/Program.cs
+#:include ../overlay/native/MusicCard.cs
 #:include ../overlay/native/RewriteInput.cs
 #:include ../overlay/native/PopupWheel.cs
 #:include ../overlay/native/MouseLookup.cs
@@ -215,8 +216,110 @@ internal static class Fixture
         Cs3Wheel(window, subtitles, Poll);
         Check(Win32.ControlPolls == 0, "collector-off polled Ctrl");
         Cs3Collection(window, subtitles, events);
+        Cs3Music(window, subtitles, events);
         Console.SetOut(output);
         Console.WriteLine("Rewrite and CS3 presenter checks passed.");
+    }
+
+    private static void Cs3Music(LayeredOverlay window, LayeredOverlay subtitles, StringWriter events)
+    {
+        Win32.Shift = Win32.LeftCtrl = false;
+        Win32.Foreground = 1;
+        Win32.Caption = true;
+        Win32.Origin = new(30, 20);
+        Win32.Physical = new(1280, 720);
+        LayeredOverlay.Latest = null;
+        var tracker = new Tracker(window, subtitles, null, false);
+        events.GetStringBuilder().Clear();
+        tracker.SetTarget(42, 1);
+        Check(events.ToString().Contains("\"musicLayer\":true"), "missing card capability");
+
+        void Send(int kind = 17, int epoch = 1, int token = 1, int top = 12,
+            int limit = 5000, int evidence = 2500, bool large = false, Action? duringRead = null)
+        {
+            int width = large ? 496 : 400, height = large ? 128 : 108;
+            using MemoryStream frame = duringRead is null ? new MemoryStream() : new FrameStream(duringRead, 40, width * height * 4);
+            using var writer = new BinaryWriter(frame);
+            foreach (var value in new[] { kind, epoch, kind == 17 ? width : token, kind == 17 ? height : top })
+                writer.Write(value);
+            var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            if (kind == 17)
+            {
+                writer.Write(token);
+                writer.Write(top);
+                writer.Write(now + limit);
+            }
+            if (kind != 16) writer.Write(now + evidence);
+            if (kind == 17) writer.Write(new byte[width * height * 4]);
+            frame.Position = 0;
+            Program.ReadCommands(frame, window, tracker);
+            Check(tracker.ExitCode == 0, "invalid music command");
+        }
+
+        Send(epoch: 0);
+        Send(large: true);
+        Send(limit: -1);
+        Send(evidence: 50, duringRead: () => Thread.Sleep(80));
+        Check(LayeredOverlay.Latest is null, "stale or wrong-size card reached the window");
+        Send();
+        var card = LayeredOverlay.Latest ?? throw new Exception("missing card");
+        Check(card.Shown && card.Opacity == 255 && card.Origin == new Point(42, 32) &&
+            !Timer.Running(10) && Win32.Mouse is null, "card affected lookup input");
+        Send(18, token: 2, top: 100);
+        Send(18, epoch: 2, top: 100);
+        Check(card.Origin == new Point(42, 32), "stale renewal moved card");
+        Send(18, top: 100);
+        Win32.Origin = new(44, 41);
+        Timer.Fire(25);
+        Check(card.Origin == new Point(56, 141) && card.Presentations == 1, "move or renewal repainted card");
+        Send(16);
+        Send(18);
+        Check(!card.Shown, "renewal revived cleared card");
+        Send(limit: 190);
+        Check(card.Shown && card.Opacity is > 0 and < 255, "card did not fade");
+        Send(18);
+        Thread.Sleep(210);
+        Timer.Fire(25);
+        Check(!card.Shown, "renewal extended notification");
+        Send(evidence: 50);
+        Thread.Sleep(80);
+        Send(18);
+        Check(!card.Shown, "queued renewal revived expired evidence before timer");
+        Send(evidence: 50);
+        Thread.Sleep(80);
+        Timer.Fire(25);
+        Check(!card.Shown, "evidence expiry depended on Electron");
+        tracker.EnableOcrInput();
+        Send();
+        Win32.Shift = true;
+        Timer.Fire(10);
+        Check(!card.Shown, "card survived Shift lookup");
+        Win32.Shift = false;
+        Timer.Fire(10);
+        card.BeforeShow = () => Win32.Foreground = 0;
+        Send();
+        Check(!card.Shown, "focus loss during copy");
+        card.BeforeShow = null;
+        Timer.Fire(25);
+        Win32.Foreground = 1;
+        Timer.Fire(25);
+        Send();
+        Check(!card.Shown, "previous epoch survived focus change");
+        Send(epoch: 3);
+        Check(card.Shown, "missed fresh card");
+        Win32.Origin = new(0, 0);
+        Win32.Physical = new(1920, 1080);
+        Timer.Fire(25);
+        Check(!card.Shown, "previous epoch survived resize");
+        Send(epoch: 4, top: 18, large: true);
+        Check(card.Shown && card.Origin == new Point(18, 18), "missing large card");
+        tracker.SetTarget(0, 2);
+        Check(!card.Shown, "card survived detach");
+        tracker.SetTarget(42, 3);
+        Send(epoch: 6, top: 18, large: true);
+        Check(card.Shown, "missing card after reattachment");
+        tracker.Dispose();
+        Check(!card.Shown && !Timer.Running(10) && !Timer.Running(25), "card survived shutdown");
     }
 
     private static void Cs3Collection(LayeredOverlay window, LayeredOverlay subtitles, StringWriter events)
@@ -636,17 +739,19 @@ internal sealed class LayeredOverlay : IDisposable
     public byte Sample;
     public int Conceals;
     public int Presentations;
+    public byte Opacity;
     public Point Origin, Size;
     public Action? BeforeShow;
     public void Invoke(Action action) => action();
     public void Conceal() { if (Shown) Conceals++; Shown = false; }
-    public bool Present(Point origin, Point size, byte[] pixels, Func<bool>? current = null)
+    public bool Present(Point origin, Point size, byte[] pixels, Func<bool>? current = null, byte opacity = 255)
     {
         BeforeShow?.Invoke();
         if (current is not null && !current()) return false;
         Origin = origin;
         Size = size;
         Sample = pixels[0];
+        Opacity = opacity;
         Presentations++;
         Shown = true;
         return true;

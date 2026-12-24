@@ -19,6 +19,7 @@ class MusicContext:
     image: Path
     generation: str
     started_ns: int  # Unix time immediately before verifying the executable
+    cards: bool = False
 
 
 @dataclass(frozen=True)
@@ -39,21 +40,34 @@ class Observation:
     track: str | None = None
     variant: str | None = None
     title: str | None = None
+    album: str | None = None
+    cover: str | None = None
+    hashes: tuple[str, ...] = ()
 
 
 class _Announcements:
-    def __init__(self, generation, report):
+    def __init__(self, generation, report, publish=None):
         self.generation = generation
         self.report = report
+        self.publish = publish
         self.sequence = -1
         self.observed_at = float("-inf")
         self.current = None  # No decision yet. The first observed unknown is visible.
         self.expires_at = None
 
-    def clear(self, reason):
+    def _update(self, event):
+        if self.publish is not None:
+            try:
+                self.publish(event)
+            except Exception as error:
+                self.publish = None
+                self.report(f"cards unavailable ({type(error).__name__}).")
+
+    def clear(self, reason, event=None):
         if self.current != "unknown":
             self.current = "unknown"
             self.expires_at = None
+            self._update(event)  # None for expiry, invalidation or teardown.
             self.report(f"unknown ({reason}).")
 
     def expire(self, now):
@@ -67,7 +81,7 @@ class _Announcements:
             return
         self.sequence, self.observed_at = event.sequence, event.observed_at
         if event.state == "unknown":
-            self.clear(event.evidence or "no evidence")
+            self.clear(event.evidence or "no evidence", event)
             return
         if not isfinite(event.expires_at) or event.expires_at <= now:
             return
@@ -85,6 +99,8 @@ class _Announcements:
         else:
             self.clear("unconfirmed")
             return
+        if self.current != identity or self.expires_at != event.expires_at:
+            self._update(event)
         self.expires_at = event.expires_at
         if self.current != identity:
             self.current = identity
@@ -94,9 +110,10 @@ class _Announcements:
 class MusicObserver:
     """At most one reader and one expiry watchdog per capture host. No pending queue."""
 
-    def __init__(self, adapter, status):
+    def __init__(self, adapter, status, *, updates=None):
         self.adapter = adapter
         self.status = status
+        self.updates = updates
         self.cancel = Event()
         self.threads = ()
 
@@ -106,14 +123,14 @@ class MusicObserver:
         except (OSError, ValueError):
             pass  # A closed terminal must not affect dialogue or teardown.
 
-    def start(self, pid, image, started_ns, detached, stop):
+    def start(self, pid, image, started_ns, detached, stop, *, session_id=None):
         try:
-            self._start(pid, image, started_ns, detached, stop)
+            self._start(pid, image, started_ns, detached, stop, session_id)
         except Exception as error:
             self.cancel.set()
             self._report(f"unavailable ({type(error).__name__}).")
 
-    def _start(self, pid, image, started_ns, detached, stop):
+    def _start(self, pid, image, started_ns, detached, stop, session_id):
         # A blocked native read cannot be interrupted safely. Never accumulate
         # readers across restarts, even if the OS has already recycled the PID.
         if any(thread.is_alive() for thread in self.threads):
@@ -126,8 +143,12 @@ class MusicObserver:
 
         if not active():
             return
-        context = MusicContext(self.adapter.GAME_ID, self.adapter.IMAGE_SHA256, pid, image, uuid4().hex, started_ns)
-        display = _Announcements(context.generation, self._report)
+        # Capture this attachment's immutable destination, even if a blocked
+        # reader outlives the overlay session or the PID is recycled.
+        publish = self.updates(session_id) if self.updates is not None and session_id else None
+        context = MusicContext(self.adapter.GAME_ID, self.adapter.IMAGE_SHA256, pid, image,
+                               uuid4().hex, started_ns, cards=publish is not None)
+        display = _Announcements(context.generation, self._report, publish)
         lock = Lock()
 
         def read():

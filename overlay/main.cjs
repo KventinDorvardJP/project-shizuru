@@ -14,6 +14,7 @@ const { configureSurface, createSurface } = require('./surface.cjs');
 const { LookupState, popupRect } = require('./lookup-state.cjs');
 const { RewriteState, RewriteLookup } = require('./rewrite.cjs');
 const { sameVisibleSubtitle } = require('./subtitle-placement.js');
+const { MusicCards, readCover, musicSize, musicOffset } = require('./music.cjs');
 const { collectionSize, collectionOffset, collectionSettings, collectionEnvironment,
   finalizeCollection, PlacementRecorder } = require('./collection.cjs');
 
@@ -31,6 +32,8 @@ try {
 }
 const logMode = collection?.logMode ?? values.log;
 const rewrite = values.game === 'rewrite';
+const observeMusic = !rewrite && (values.ost || values['ost-terminal']);
+let music = values.ost && !rewrite ? new MusicCards() : null;
 const State = rewrite ? RewriteState : OverlayState;
 const state = new State({
   ...(rewrite ? { game: 'rewrite' } : {}),
@@ -56,7 +59,8 @@ configureSurface();
 const overlayLayer = { concealCommand: 0, concealed: true };
 const subtitleLayer = { concealCommand: 7, concealed: true };
 const collectionLayer = { concealCommand: 13, concealed: true };
-const layers = [overlayLayer, subtitleLayer, collectionLayer];
+const musicLayer = { concealCommand: 16, concealed: true };
+const layers = [overlayLayer, subtitleLayer, collectionLayer, musicLayer];
 let backendChild;
 let collectionEnv;
 let tracker;
@@ -70,6 +74,7 @@ let lookupBlocked;
 let mapExpiry;
 let mapTimeout;
 let noticeTimeout;
+let musicTimeout;
 let lastViewport;
 let lastSuppression;
 let log;
@@ -246,6 +251,83 @@ function updateCollection(next) {
   moveCollection();
 }
 
+function disableMusic(reason) {
+  clearTimeout(musicTimeout);
+  clearTimeout(musicLayer.timeout);
+  if (!music || stopping) return;
+  music = null;
+  conceal(musicLayer);
+  musicLayer.scene = null;
+  musicLayer.waiting = false;
+  overlayMessage(`OST cards unavailable. ${reason} Continuing with terminal announcements.`);
+}
+
+function observeCard(event) {
+  if (!music || stopping) return;
+  const previous = music.card;
+  music.observe(event);
+  const card = music.current();
+  if (card && card !== previous) {
+    // Do not wait on storage for dialogue or for more than one observation
+    // interval for a card. A late image can never replace another track.
+    const fallback = setTimeout(() => ready(null), 250);
+    function ready(art) {
+      clearTimeout(fallback);
+      if (stopping || music?.current() !== card || card.art !== undefined) return;
+      card.art = art;
+      updateMusic();
+    }
+    readCover(root, event).then(ready, () => ready(null));
+  }
+  updateMusic();
+}
+
+function musicGuard(scene, card, frame) {
+  const guard = Buffer.alloc(frame ? 24 : 8);
+  if (frame) {
+    guard.writeInt32LE(scene.token);
+    guard.writeInt32LE(scene.offset, 4);
+    guard.writeBigInt64LE(BigInt(card.until), 8);
+  }
+  scene.expires = card.expires;
+  guard.writeBigInt64LE(BigInt(card.expires), guard.length - 8);
+  tracker.stdin.write(guard);
+}
+
+function updateMusic() {
+  if (!music || stopping) return;
+  clearTimeout(musicTimeout);
+  const scene = musicLayer.scene;
+  const card = music.current();
+  if (card) {
+    const remaining = Math.min(Math.min(card.expires, card.until) - Date.now(),
+      Math.min(card.deadline, card.limit) - performance.now());
+    musicTimeout = setTimeout(updateMusic, Math.max(1, Math.ceil(remaining)));
+  }
+  const obstacles = card && card.art !== undefined && !ocrHeld && !lookup.selection() && state.musicObstacles();
+  const subtitle = subtitleLayer.scene;
+  const view = state.view;
+  // Never guess at the height of a wrapped subtitle awaiting measurement.
+  const offset = obstacles && (!subtitle || subtitle.visibleBox !== undefined)
+    ? musicOffset(view.Width, [...obstacles, subtitle?.visibleBox]) : null;
+  if (offset === null) {
+    if (scene) renderLayer(musicLayer, null, null);
+    return;
+  }
+  const key = `${view.epoch}:${card.id}`;
+  if (key !== scene?.key) {
+    const { title, album, art } = card;
+    renderLayer(musicLayer, { music: { title, album, art }, epoch: view.epoch,
+      offset, ...musicSize(view.Width) }, key);
+  } else if (scene.offset !== offset || scene.expires !== card.expires) {
+    scene.offset = offset;
+    if (musicLayer.presented === scene) {
+      command(18, scene.epoch, scene.token, offset);
+      musicGuard(scene, card, false);
+    }
+  }
+}
+
 function updateSubtitle(next) {
   const key = next?.subtitleKey ? JSON.stringify([next.subtitleKey, next.subtitle.area]) : null;
   if ((subtitleLayer.scene?.key ?? null) === key) return;
@@ -258,7 +340,7 @@ function updateSubtitle(next) {
   renderLayer(subtitleLayer, next && { subtitle: next.subtitle, subtitleKey: next.subtitleKey,
     ...(next.subtitlePage ? { subtitlePage: next.subtitlePage } : {}),
     ...(rewrite && next.subtitle ? { lookupGate: lookup.gate, sessionId: state.map.session_id, pageId: state.map.page_id } : {}),
-    subtitleStatus: Boolean(next.status), width: next.width, height: next.height, epoch: next.epoch }, key);
+    watchMusic: Boolean(music), subtitleStatus: Boolean(next.status), width: next.width, height: next.height, epoch: next.epoch }, key);
 }
 
 function readingIdentity() {
@@ -322,12 +404,19 @@ function update() {
   }
   if (collection) updateCollection(next);
   updateSubtitle(next);
+  updateMusic();
   placements?.observe(state, subtitleLayer.scene);
   clearTimeout(noticeTimeout);
   if (next?.notice) noticeTimeout = setTimeout(update, Math.max(1, Math.ceil(next.notice.expires - performance.now()) + 1));
 }
 
 function suppressFrame(layer, reason) {
+  if (layer === musicLayer) {
+    overlayMessage(`OST card suppressed (${reason}).`);
+    if (music) music.card = null;
+    updateMusic();
+    return;
+  }
   const session = state.session.session_id;
   const description = layer === overlayLayer && state.description;
   const label = description ? readingLabel() : `page ${state.page?.page_id ?? '—'}`;
@@ -355,6 +444,7 @@ function paint(layer, image) {
   const { scene } = layer;
   if (stopping || !scene || (!layer.waiting && !scene.selection) || image.isEmpty()) return;
   if (mapExpired()) return;
+  if (layer === musicLayer && !music?.current()) return updateMusic();
   const rewriteSubtitle = rewrite && layer === subtitleLayer;
   if (rewriteSubtitle && (!state.map || scene.lookupGate !== lookup.gate)) return;
   if (writingFrame) {
@@ -372,6 +462,7 @@ function paint(layer, image) {
   }
   let bitmap = image.toBitmap({ scaleFactor: 1 });
   if (bitmap.length !== width * height * 4) {
+    if (layer === musicLayer) return suppressFrame(layer, 'unexpected byte count');
     fail(new Error('Unexpected byte count in the overlay bitmap.'));
     return;
   }
@@ -401,10 +492,15 @@ function paint(layer, image) {
   if (!scene.selection) layer.surface.webContents.stopPainting();
   const guardedLookup = scene.selection && scene.lookupHold !== undefined;
   const popupFrame = scene.mapped || (guardedLookup && scene.wheel);
-  const kind = layer === collectionLayer ? 14 : rewriteSubtitle ? 12 : popupFrame ? 10
+  const kind = layer === musicLayer ? 17 : layer === collectionLayer ? 14 : rewriteSubtitle ? 12 : popupFrame ? 10
     : layer === subtitleLayer ? 8 : guardedLookup ? 9 : scene.selection ? 4 : 2;
   command(kind, rewriteSubtitle || scene.mapped || scene.selection ? scene.lookupGate : epoch, width, scene.pixelHeight ?? height);
-  if (layer === collectionLayer) {
+  if (layer === musicLayer) {
+    musicGuard(scene, music.card, true);
+    log?.record('music-frame', { session_id: music.session, sequence: music.card.id, viewport_epoch: epoch,
+      width, height, offset: scene.offset, art_supplied: Boolean(scene.music.art),
+      expires_ms: scene.expires, until_ms: music.card.until });
+  } else if (layer === collectionLayer) {
     const offset = Buffer.alloc(4);
     offset.writeInt32LE(scene.offset);
     tracker.stdin.write(offset);
@@ -458,6 +554,9 @@ async function stop(code) {
   log?.record('overlay-stopping', { exit_code: code });
   const { surface } = overlayLayer;
   clearTimeout(mapTimeout);
+  clearTimeout(musicTimeout);
+  music?.reset();
+  if (music && tracker?.stdin.writable) conceal(musicLayer);
   if (collection && tracker?.stdin.writable) conceal(collectionLayer);
   if ((rewrite ? state.map : lookup.page) && tracker?.stdin.writable) command(3);
   if (lookup.setPage(null) && surface && !surface.isDestroyed() && !surface.webContents.isDestroyed()) {
@@ -607,11 +706,17 @@ async function start() {
   }
   if (state.options.subtitlePosition) subtitleLayer.surface = createSurface();
   if (collection) collectionLayer.surface = createSurface(undefined, collectionSize(1920));
+  if (music) {
+    try { musicLayer.surface = createSurface(undefined, musicSize(1920)); }
+    catch { disableMusic('Could not create the offscreen surface.'); }
+  }
   await Promise.all(layers.filter(layer => layer.surface).map(layer => {
     const renderer = layer.surface.webContents;
-    if (layer === subtitleLayer) renderer.ipc.on('subtitle-bounds', (event, id, bounds, decision) => {
+    if (layer === subtitleLayer) renderer.ipc.on('subtitle-bounds', (event, id, bounds, decision, visibleBox) => {
       if (!stopping && event.senderFrame === renderer.mainFrame && layer.scene?.token === id) {
         layer.scene.subtitleBounds = bounds;
+        layer.scene.visibleBox = visibleBox;
+        updateMusic();
         if (layer.scene.subtitlePage) {
           layer.scene.subtitleDecision = decision;
           placements.observe(state, layer.scene);
@@ -619,6 +724,10 @@ async function start() {
       }
     });
     renderer.on('paint', (_event, _dirty, image) => paint(layer, image));
+    if (layer === musicLayer) {
+      renderer.on('render-process-gone', () => disableMusic('The card renderer exited.'));
+      return layer.surface.loadFile(join(__dirname, 'music.html')).catch(() => disableMusic('Could not load the card.'));
+    }
     renderer.on('render-process-gone', (_event, detail) => fail(new Error(`Renderer exited (${detail.reason}).`)));
     return layer.surface.loadFile(join(__dirname, 'surface.html'));
   }));
@@ -660,6 +769,10 @@ async function start() {
       if (stopping || mapExpired()) return;
       if (snapshot.epoch !== undefined && snapshot.epoch !== state.view?.epoch) return;
       lookupHold = snapshot.lookupHold;
+      if (snapshot.shift && music?.card) {
+        music.card = null;
+        updateMusic();
+      }
       // Physical Shift belongs to the viewport. A release can arrive on the
       // previous gate while the presenter is switching to a fresh page.
       const targetHoldChanged = values['test-target'] && targetLookupHeld !== snapshot.shift;
@@ -715,6 +828,10 @@ async function start() {
       pendingShift = undefined;
     }
     state.viewport(snapshot);
+    if (music && state.view === snapshot) {
+      if (snapshot.musicLayer !== true) disableMusic('Rebuild the native presenter with npm --prefix overlay run build:native.');
+      else if (!['windowed', 'fullscreen-window'].includes(snapshot.State)) music.card = null;
+    }
     if (collection && state.view === snapshot && snapshot.collectionLayer !== true) {
       fail(new Error('Rebuild the native presenter for the Left Ctrl collection panel with npm --prefix overlay run build:native.'));
       return;
@@ -748,7 +865,8 @@ async function start() {
     update();
   });
   const parameters = ['-m', 'shizuru', ...(rewrite ? ['--game', 'rewrite'] : []), '--overlay-backend'];
-  if (values.ost && !rewrite) parameters.push('--ost');
+  if (observeMusic) parameters.push('--ost');
+  if (music) parameters.push('--overlay-ost-cards');
   if (values['shadow-native']) parameters.push('--shadow-native');
   if (values.specimens) parameters.push('--specimens');
   if (values.ocr && (runtime || values.specimens)) {
@@ -769,6 +887,10 @@ async function start() {
   backendChild = spawnChild(python, parameters, 'Capture backend', 'backend', collectionEnv);
   sendViewport();
   readEvents(backendChild, event => {
+    if (event.type === 'music') {
+      observeCard(event);
+      return;
+    }
     if (event.type === 'collection-counts') {
       if (!collection) return;
       log.record(event.type, event);
@@ -885,6 +1007,8 @@ async function start() {
     const previous = state.revision;
     state.backend(event);
     if (state.revision !== previous) {
+      music?.reset(state.session?.session_id);
+      updateMusic();
       mouseReady = false;
       command(1, state.session?.pid ?? 0, state.revision);
     }
@@ -912,7 +1036,7 @@ if (!controlPipe) {
       ocr: Boolean(values.ocr),
       hybrid_ocr: Boolean(values['hybrid-ocr']),
       mouse_lookup: Boolean(values['mouse-lookup']),
-      ...(values.ost && !rewrite ? { ost: true } : {}),
+      ...(observeMusic ? { ost: true, ost_cards: Boolean(music) } : {}),
       ...state.options,
     }, message => console.error(message));
   }

@@ -15,7 +15,7 @@ from tempfile import NamedTemporaryFile
 from .sen3 import IMAGE_NAME, IMAGE_SHA256
 
 
-VERSION = 1
+VERSION = 2
 LOCAL = Path(__file__).resolve().parents[4] / ".local"
 DEFAULT_LOOKUP = LOCAL / "sen3-ost.json"
 RESEARCH = LOCAL / "i74-research"
@@ -27,8 +27,14 @@ DIGEST = re.compile(r"[0-9a-f]{64}")
 POSITION = re.compile(r"[1-4]\.[0-9]{2}")
 TRACK = re.compile(r"(?:sen[123]|azure|zero):[1-4]\.[0-9]{2}|ed[0-9]{4}b?")
 ALBUM_IDS = {"Sen III": "sen3", "Sen I": "sen1", "Sen II": "sen2", "Azure": "azure", "Zero": "zero"}
-TITLE_ONLY = {"ed8311", "ed8468"}
+TITLE_ONLY = {"ed8311": "1.06", "ed8468": "1.09"}
 DISC_LENGTHS = (23, 23, 24, 20)
+MOVIES = {"ed83_op": "1.02", "ed83_pre": "1.01"}
+# Canonical #74 movie-check.json ed83_pre record, including the movie digest
+# and all 32 waveform comparisons against both c00 (pre-opening) and c83.
+PRE_REVIEW = "66032bcebdc83883c493ccc717dd282737685869dae86e77edf6678c5dc7420c"
+PRE_ORIGINAL = "Spiral of Erebos -PreOpening Size-"
+PRE_TITLE = "Spiral of Erebos -Pre Opening Size-"
 
 
 @dataclass(frozen=True)
@@ -44,8 +50,8 @@ class Entry:
 
 def source_path(image: Path, source: str) -> Path:
     game = image.parents[2]
-    if source == "ed83_op":
-        return game / "data/movie/webm/ed83_op.webm"
+    if source in MOVIES:
+        return game / "data/movie/webm" / (source + ".webm")
     if SOURCE.fullmatch(source):
         return game / "data/bgm/opus" / (source + ".opus")
     raise ValueError("Invalid Sen3 music source")
@@ -129,8 +135,10 @@ def _entry(source, record):
     elif (entry.title is None or entry.track == source or entry.album not in ALBUM_IDS
           or not entry.track.startswith(ALBUM_IDS[entry.album] + ":")):
         raise ValueError("Invalid track identity")
-    if source == "ed83_op" and entry.track != "sen3:1.02":
-        raise ValueError("Invalid opening identity")
+    if source in MOVIES and entry.track != "sen3:" + MOVIES[source]:
+        raise ValueError("Invalid movie identity")
+    if source == "ed83_pre" and (entry.original_title != PRE_ORIGINAL or entry.title != PRE_TITLE):
+        raise ValueError("Invalid pre-opening edition")
     return entry
 
 
@@ -159,7 +167,8 @@ def _labels(row, positions):
     title = _label(row["title"])
     position, album = row["disc_track"], row["album"]
     if source in TITLE_ONLY:
-        if album != "Sen I Super Arrange" or row["relationship"] != "other release":
+        if (album != "Sen I Super Arrange" or row["relationship"] != "other release"
+                or position != TITLE_ONLY[source]):
             raise ValueError("Unexpected title-only BGM provenance")
         return source, title, title, None
     if not POSITION.fullmatch(position):
@@ -219,16 +228,20 @@ def prepare_lookup(image: Path, research: Path = RESEARCH):
             matched_positions.add(track)
     if matched != 93 or len(matched_positions) != 86:
         raise ValueError("Unexpected #74 catalog reconciliation")
-    opening = _json(inputs["movie-check.json"])["ed83_op"]
+    movies = _json(inputs["movie-check.json"])
     # The reviewed opening matched the 1.02 recording in 33 consecutive sections.
     # The full bonus cut also shares material; it does not identify this movie.
-    if len(opening["candidates"]["c01"]["wave"]) != 33:
+    if len(movies["ed83_op"]["candidates"]["c01"]["wave"]) != 33:
         raise ValueError("Missing reviewed opening comparison")
-    title = positions["1.02"]
-    entries["ed83_op"] = _entry("ed83_op", {
-        "track": "sen3:1.02", "variant": "ed83_op", "title": title, "original_title": title,
-        "album": "Sen III", **_verified_file(source_path(image, "ed83_op"), opening["sha"]),
-    })
+    if _checksum(movies["ed83_pre"]) != PRE_REVIEW:
+        raise ValueError("Missing reviewed pre-opening comparison")
+    for source, position in MOVIES.items():
+        original = positions[position]
+        entries[source] = _entry(source, {
+            "track": "sen3:" + position, "variant": source, "original_title": original,
+            "title": PRE_TITLE if source == "ed83_pre" else original, "album": "Sen III",
+            **_verified_file(source_path(image, source), movies[source]["sha"]),
+        })
     data = {
         "version": VERSION, "image": str(image), "executable": executable,
         "research": {name: sha256(value).hexdigest() for name, value in inputs.items()},
@@ -242,6 +255,8 @@ def prepare_lookup(image: Path, research: Path = RESEARCH):
             temp = Path(stream.name)
             json.dump(data, stream, ensure_ascii=False, indent=2, sort_keys=True)
             stream.write("\n")
+        if temp.stat().st_size > LOOKUP_LIMIT:
+            raise ValueError("Prepared Sen3 lookup exceeds the runtime limit")
         temp.replace(output)
     finally:
         if temp is not None:
@@ -260,7 +275,8 @@ def load_lookup(image: Path) -> dict[str, Entry]:
         lookup = _json(data)
         if lookup.pop("checksum") != _checksum(lookup):
             return {}
-        if type(lookup["version"]) is not int or lookup["version"] != VERSION or Path(lookup["image"]) != image:
+        version = lookup["version"]
+        if type(version) is not int or version not in (1, VERSION) or Path(lookup["image"]) != image:
             return {}
         executable = lookup["executable"]
         if executable["sha256"] != IMAGE_SHA256 or tuple(executable["stamp"]) != file_stamp(image):
@@ -270,9 +286,10 @@ def load_lookup(image: Path) -> dict[str, Entry]:
             return {}
         records = lookup["entries"]
         actual = {path.stem for path in source_path(image, "ed8001").parent.glob("*.opus")}
-        if (len(records) != BGM_COUNT + 1 or "ed83_op" not in records
-                or "ed8606" not in records or not TITLE_ONLY.issubset(records)
-                or set(records) != actual | {"ed83_op"}):
+        movies = {"ed83_op"} if version == 1 else set(MOVIES)
+        if (len(actual) != BGM_COUNT or not all(SOURCE.fullmatch(source) for source in actual)
+                or "ed8606" not in records or not actual.issuperset(TITLE_ONLY)
+                or set(records) != actual | movies):
             return {}
         entries = {source: _entry(source, record) for source, record in records.items()}
         if any(entry.stamp != file_stamp(source_path(image, source)) for source, entry in entries.items()):

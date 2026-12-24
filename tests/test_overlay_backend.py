@@ -1,6 +1,7 @@
 import io
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 from queue import Queue
 from tempfile import TemporaryDirectory, TemporaryFile
@@ -10,23 +11,73 @@ from unittest.mock import Mock, patch
 from uuid import UUID
 
 from shizuru import overlay_backend
+from shizuru.music import Observation, _Announcements
 
 
 class OverlayBackendTests(unittest.TestCase):
     def test_ost_enabled_forwarded_to_capture_only_on_opt_in(self):
-        for enabled in (False, True):
+        for enabled, cards in ((False, False), (True, False), (False, True), (True, True)):
             with (
                 patch.object(overlay_backend.sys, "stdout", io.StringIO()),
                 patch.object(overlay_backend.sys, "stderr", io.StringIO()),
                 patch.object(overlay_backend, "Thread"),
                 patch.object(overlay_backend, "run_capture") as capture,
             ):
-                overlay_backend.run_overlay_backend(Mock(), ost=enabled)
+                overlay_backend.run_overlay_backend(Mock(), ost=enabled, ost_cards=cards)
                 capture.assert_called_once()
+                self.assertEqual("music_updates" in capture.call_args.kwargs, enabled and cards)
                 if enabled:
                     self.assertIs(capture.call_args.kwargs["ost"], True)
                 else:
                     self.assertNotIn("ost", capture.call_args.kwargs)
+
+    def test_music_records_preserve_sample_age_and_sequence_across_renewals_and_clears(self):
+        protocol = io.StringIO()
+        lines = []
+
+        def capture(frida, adapter, *, source, overlay, stop, ost, music_updates):
+            with overlay(123, None) as diagnostic:
+                send = music_updates(diagnostic.session_id)
+                display = _Announcements("generation", lines.append, send)
+                sample = Observation("generation", 1, 10, 12.5, "candidate", "cue", "reads",
+                                     track="work", title="曲", album="アルバム", cover="release", hashes=("a" * 64,))
+                display.observe(sample, 10.5)
+                display.observe(replace(sample, sequence=2, observed_at=10.5), 10.5)
+                display.observe(replace(sample, generation="old", sequence=3, track="late"), 10.5)
+                display.observe(replace(sample, sequence=3, observed_at=10.5, expires_at=13), 10.5)
+                display.expire(13)
+                display.observe(replace(sample, sequence=4, observed_at=10.75, expires_at=11), 13)
+                display.observe(replace(sample, sequence=5, observed_at=13, expires_at=15.5, title=None), 13)
+                display.observe(Observation("generation", 6, 13, 13, "unknown", "", "conflict"), 13)
+                display.observe(Observation("generation", 7, 13, 14, "stopped", "", "stop"), 13)
+                display.clear("observer ended")
+
+        with (
+            patch.object(overlay_backend.sys, "stdout", protocol),
+            patch.object(overlay_backend.sys, "stderr", io.StringIO()),
+            patch.object(overlay_backend, "Thread"),
+            patch.object(overlay_backend, "run_capture", side_effect=capture),
+            patch.object(overlay_backend, "monotonic", side_effect=[10.5] * 2 + [13] * 5),
+            patch.object(overlay_backend, "time_ns", side_effect=[100_500_000_000] * 2 + [103_000_000_000] * 5),
+        ):
+            overlay_backend.run_overlay_backend(Mock(), ost=True, ost_cards=True)
+
+        start, *rows, end = list(map(json.loads, protocol.getvalue().splitlines()))
+        self.assertEqual((start["type"], end["type"]), ("session-start", "session-end"))
+        self.assertTrue(all(r["session_id"] == start["session_id"] and r["type"] == "music" for r in rows))
+        self.assertEqual([r["sequence"] for r in rows], list(range(1, 8)))
+        self.assertEqual([r["state"] for r in rows],
+                         ["candidate", "candidate", "unknown", "candidate", "unknown", "stopped", "unknown"])
+        self.assertEqual(rows[0], {
+            "type": "music", "session_id": start["session_id"], "sequence": 1, "state": "candidate",
+            "observed_ms": 100000, "expires_ms": 102500, "track": "work", "title": "曲", "album": "アルバム",
+            "cover": "release", "hashes": ["a" * 64],
+        })
+        self.assertEqual((rows[1]["observed_ms"], rows[1]["expires_ms"]), (100500, 103000))
+        self.assertEqual((rows[2]["observed_ms"], rows[2]["expires_ms"]), (103000, 103000))
+        self.assertIsNone(rows[3]["title"])
+        self.assertTrue(all("track" not in row for row in rows if row["state"] != "candidate"))
+        self.assertEqual(sum("streaming candidate" in line for line in lines), 2)
 
     def test_collection_receives_dialogue_translation_placement_and_final_writer_receipt_before_ack(self):
         from shizuru.engines.phyre.sen3.sen3_collection import session_evidence

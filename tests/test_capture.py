@@ -188,10 +188,19 @@ class MusicCaptureTests(unittest.TestCase):
                 cancel.wait(2)
 
         self.adapter.observe_music = provider
+        updates = []
+        sessions = Mock(side_effect=[Mock(ocr=None, session_id="one"), Mock(ocr=None, session_id="two")])
+
+        def publish(session):
+            return lambda event: updates.append((session, event.source if event else None))
+
         with patch.object(capture, "time_ns", side_effect=[11, 12]), \
                 self.assertRaisesRegex(capture.CaptureError, "script failure: end"):
-            capture.run_capture(self.frida, self.adapter, source="script", ost=True)
+            capture.run_capture(self.frida, self.adapter, source="script", diagnostics_factory=sessions,
+                                ost=True, music_updates=publish)
         old, new = contexts
+        self.assertTrue(old.cards and new.cards)
+        self.assertEqual(updates, [("one", "old"), ("one", None), ("two", "new"), ("two", None)])
         self.assertNotEqual(old.generation, new.generation)
         self.assertEqual((old.started_ns, new.started_ns), (11, 12))
         for context in contexts:

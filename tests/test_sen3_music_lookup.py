@@ -28,6 +28,8 @@ class MusicLookupTests(unittest.TestCase):
         for disc, count in enumerate(lookup.DISC_LENGTHS, 1):
             for track in range(1, count + 1):
                 metadata = {"Title": f"Fixture catalogue {disc}.{track:02}", "TrackNumber": f"{track:02}"}
+                if not catalog:
+                    metadata["Title"] = lookup.PRE_ORIGINAL
                 catalog.append({"i": len(catalog), "metadata": metadata})
                 positions.append((f"{disc}.{track:02}", metadata["Title"]))
         self.write_json("catalog.json", catalog)
@@ -52,6 +54,7 @@ class MusicLookupTests(unittest.TestCase):
                            title="Earlier fixture")
                 if source in lookup.TITLE_ONLY:
                     row["album"] = "Sen I Super Arrange"
+                    row["disc_track"] = lookup.TITLE_ONLY[source]
             self.rows.append(row)
         self.write_rows()
         files.update({f"c{i:02}": {"sha256": "b" * 64, "bytes": 10} for i in range(len(catalog))})
@@ -59,10 +62,17 @@ class MusicLookupTests(unittest.TestCase):
         opening = lookup.source_path(self.image, "ed83_op")
         opening.parent.mkdir(parents=True)
         opening.write_bytes(b"fixture movie")
-        self.write_json("movie-check.json", {"ed83_op": {
-            "sha": sha256(opening.read_bytes()).hexdigest(),
-            "candidates": {"c01": {"wave": [[i * 4, 391, .99] for i in range(33)]}},
-        }})
+        self.pre = lookup.source_path(self.image, "ed83_pre")
+        self.pre.write_bytes(b"fixture pre-opening")
+        self.movies = {
+            "ed83_op": {"sha": sha256(opening.read_bytes()).hexdigest(),
+                        "candidates": {"c01": {"wave": [[i * 4, 391, .99] for i in range(33)]}}},
+            "ed83_pre": {"sha": sha256(self.pre.read_bytes()).hexdigest(),
+                         "candidates": {"c00": {"wave": [[i * 4, 42, .99] for i in range(32)]},
+                                        "c83": {"wave": [[i * 4, 99, .24] for i in range(32)]}}},
+        }
+        self.enterContext(patch.object(lookup, "PRE_REVIEW", lookup._checksum(self.movies["ed83_pre"])))
+        self.write_json("movie-check.json", self.movies)
 
     def write_json(self, name, data):
         (self.research / name).write_text(json.dumps(data), encoding="utf-8")
@@ -79,18 +89,72 @@ class MusicLookupTests(unittest.TestCase):
     def test_prepare_and_load_preserve_stable_identity_and_original_labels(self):
         entries = self.prepare()
         self.assertEqual(entries, lookup.load_lookup(self.image))
-        self.assertEqual(len(entries), 106)
+        self.assertEqual(len(entries), 107)
         first, variant = entries["ed9000"], entries["ed9086"]
         self.assertEqual(first.track, variant.track)
         self.assertNotEqual(first.variant, variant.variant)
         self.assertEqual(first.title, "Fixture revised label")
-        self.assertEqual(first.original_title, "Fixture catalogue 1.01")
+        self.assertEqual(first.original_title, lookup.PRE_ORIGINAL)
         self.assertEqual(entries["ed83_op"].track, "sen3:1.02")
+        pre = entries["ed83_pre"]
+        self.assertEqual((pre.track, pre.variant, pre.album), ("sen3:1.01", "ed83_pre", "Sen III"))
+        self.assertEqual(pre.title, "Spiral of Erebos -Pre Opening Size-")
+        self.assertEqual(pre.original_title, "Spiral of Erebos -PreOpening Size-")
         self.assertIsNone(entries["ed8606"].title)
         for source in lookup.TITLE_ONLY:
             self.assertEqual(entries[source].track, source)
             self.assertIsNone(entries[source].album)
             self.assertEqual(entries[source].title, "Earlier fixture")
+
+    def test_v1_is_still_usable_without_the_pre_opening_but_cannot_admit_it(self):
+        entries = self.prepare()
+        data = json.loads(self.output.read_bytes())
+        self.assertEqual(data["version"], 2)
+        data["version"] = 1
+        data.pop("checksum")
+
+        def save():
+            self.output.write_text(json.dumps({**data, "checksum": lookup._checksum(data)}), encoding="utf-8")
+
+        save()
+        self.assertEqual(lookup.load_lookup(self.image), {})
+        del data["entries"]["ed83_pre"], entries["ed83_pre"]
+        save()
+        self.pre.unlink()
+        self.assertEqual(lookup.load_lookup(self.image), entries)
+        prior = self.output.read_bytes()
+        with self.assertRaises(FileNotFoundError):
+            self.prepare()
+        self.assertEqual(self.output.read_bytes(), prior)
+        data["version"] = 2
+        save()
+        self.assertEqual(lookup.load_lookup(self.image), {})
+
+    def test_pre_opening_requires_reviewed_comparison_title_and_installed_file(self):
+        self.prepare()
+        prior = self.output.read_bytes()
+
+        def rejected():
+            with self.assertRaises(ValueError):
+                self.prepare()
+            self.assertEqual(self.output.read_bytes(), prior)
+
+        candidates = self.movies["ed83_pre"]["candidates"]
+        with patch.dict(candidates, c00=candidates["c83"]):
+            self.write_json("movie-check.json", self.movies)
+            rejected()
+        self.write_json("movie-check.json", self.movies)
+        catalog = json.loads((self.research / "catalog.json").read_bytes())
+        with patch.dict(catalog[0]["metadata"], Title="Spiral of Erebos"):
+            self.write_json("catalog.json", catalog)
+            rejected()
+        self.write_json("catalog.json", catalog)
+        self.pre.write_bytes(b"wrong installed movie")
+        self.assertEqual(lookup.load_lookup(self.image), {})
+        rejected()
+        self.movies["ed83_pre"]["sha"] = sha256(self.pre.read_bytes()).hexdigest()
+        self.write_json("movie-check.json", self.movies)
+        rejected()
 
     def test_missing_corrupt_and_malicious_metadata_degrade(self):
         self.assertEqual(lookup.load_lookup(self.image), {})

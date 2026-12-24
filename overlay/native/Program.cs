@@ -85,6 +85,21 @@ internal static class Program
                     case 15 when !tracker.Rewrite:
                         window.Invoke(() => tracker.MoveCollection(argument, width));
                         break;
+                    case 16 when !tracker.Rewrite:
+                        window.Invoke(tracker.ClearMusic);
+                        break;
+                    case 17 when !tracker.Rewrite && (width, height) is (400, 108) or (496, 128):
+                        int token = reader.ReadInt32(), top = reader.ReadInt32();
+                        var limit = new MusicDeadline(reader.ReadInt64());
+                        var evidence = new MusicDeadline(reader.ReadInt64());
+                        var card = new byte[width * height * 4];
+                        stream.ReadExactly(card);
+                        window.Invoke(() => tracker.SetMusic(argument, token, top, width, height, limit, evidence, card));
+                        break;
+                    case 18 when !tracker.Rewrite:
+                        var renewal = new MusicDeadline(reader.ReadInt64());
+                        window.Invoke(() => tracker.RenewMusic(argument, width, height, renewal));
+                        break;
                     default:
                         throw new InvalidDataException("Invalid presenter command.");
                 }
@@ -106,7 +121,7 @@ internal static class Program
     }
 }
 
-internal sealed class Tracker : IDisposable
+internal sealed partial class Tracker : IDisposable
 {
     private readonly LayeredOverlay window;
     private readonly LayeredOverlay subtitles;
@@ -206,7 +221,8 @@ internal sealed class Tracker : IDisposable
     {
         try
         {
-            Refresh(forceEpoch);
+            var current = Refresh(forceEpoch);
+            if (musicFrame is not null) UpdateMusic(current);
         }
         catch (Exception error)
         {
@@ -242,6 +258,7 @@ internal sealed class Tracker : IDisposable
             ConcealOverlay();
             ConcealSubtitles();
             ClearCollection();
+            ClearMusic();
             epoch++;
             // Python's Windows perf_counter_ns uses the same system-wide performance counter.
             epochNs = ((Int128)Stopwatch.GetTimestamp() * 1_000_000_000 / Stopwatch.Frequency).ToString();
@@ -251,6 +268,7 @@ internal sealed class Tracker : IDisposable
             window.MoveAlong(snapshot.X, snapshot.Y);
             subtitles.MoveAlong(snapshot.X, snapshot.Y);
             MoveCollection(snapshot);
+            MoveMusic(snapshot);
         }
         if (last != snapshot || forceEpoch)
         {
@@ -262,7 +280,7 @@ internal sealed class Tracker : IDisposable
                 snapshot.Width, snapshot.Height, snapshot.Dpi,
                 rewriteClient = snapshot.Client,
                 hwnd = snapshot.Target.ToInt64().ToString(),
-                subtitleLayer = true, collectionLayer = !Rewrite, rewriteInput = Rewrite, rewriteSubtitles = Rewrite,
+                subtitleLayer = true, collectionLayer = !Rewrite, musicLayer = !Rewrite, rewriteInput = Rewrite, rewriteSubtitles = Rewrite,
             }));
             last = snapshot;
         }
@@ -576,6 +594,7 @@ internal sealed class Tracker : IDisposable
             }
         }
         if (!held && shift) lookupHold++;
+        if (held && musicFrame is not null) ClearMusic();
         var keys = new List<string>();
         // Rewrite+ already moves the physical cursor in response to arrows.
         // Only CS3 needs a separate keyboard navigation and scrolling path.
@@ -720,6 +739,8 @@ internal sealed class Tracker : IDisposable
         timer.Dispose();
         inputTimer.Dispose();
         collection?.Dispose();
+        ClearMusic();
+        musicWindow?.Dispose();
         subtitlePermit?.Dispose();
         popup.HidePopup();
         try { CloseMouse(); }

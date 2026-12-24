@@ -474,13 +474,14 @@ shizuru -sen3 -debug
 shizuru -sen3 -nosubs
 shizuru -sen3 -debug -nosubs
 shizuru -sen3 -ost
+shizuru -sen3 -ost-terminal
 ```
 
 Choose one game first. The optional switches can follow in any order, once each. Use the full names.
 
 - Both games enable English by default. **`-nosubs`** disables all Shizuru subtitles, including CS3 dialogue, Active Voice and in-battle English. It skips the CS3 English index or the Rewrite+ reader, index, corrections, archives and English identity checks. Capture and dictionary controls stay enabled.
 - **`-debug`** replaces `--gameplay` with `--indices` to show character borders, indices and the persistent status panel, independently of subtitles.
-- **`-ost`** enables [terminal music candidates](#optional-sen3-music-detection) for CS3. It has no effect on Rewrite+.
+- For [CS3 music](#optional-sen3-music-detection), choose **`-ost`** for cards and terminal output or **`-ost-terminal`** for terminal output alone. Both are optional and have no effect on Rewrite+.
 
 All presets run from the repository root and save [full logs](#automatic-overlay-diagnostic-logs) in `.local/logs/`. Keep these logs private. Press **Ctrl+C** in the terminal to detach. When npm exits, the launcher restores your directory and environment.
 
@@ -524,7 +525,22 @@ Open a new PowerShell 7 window and check `Get-Command shizuru`. To unregister, r
 
 ### Optional Sen3 music detection
 
-Music detection is off by default. On the Japanese Steam build, [prepare the private lookup](docs/specifications/cs3-music.md#prepare-the-lookup) once. Then run `shizuru -sen3 -ost` for the ordinary preset, or `shizuru -sen3 -debug -nosubs -ost` for diagnostics without subtitles. Both presets keep collection enabled. Plain console capture also accepts `.\.venv\Scripts\python.exe -m shizuru --ost`.
+Music detection is **off by default**. On the Japanese Steam build, [prepare or upgrade the private lookup](docs/specifications/cs3-music.md#prepare-the-lookup) to include the pre-opening. For cards, close Shizuru and run these commands once from the repository root in PowerShell 7.
+
+```powershell
+npm.cmd --prefix overlay run build:native
+pwsh -NoProfile -File tools/preload-sen3-art.ps1
+```
+
+The [cover setup](docs/specifications/cs3-music.md#preload-the-covers) downloads missing or damaged covers from Falcom. To prefer local copies, add `-LocalArtwork <folder>` on the first run. You can play offline and skip the cover step for text-only cards.
+
+| PowerShell command | Result |
+| --- | --- |
+| `shizuru -sen3 -ost` | Show a click-through card for up to **five seconds** per track change and print terminal updates. |
+| `shizuru -sen3 -ost-terminal` | Print the same candidates without cards. |
+| `shizuru -sen3 -debug -nosubs -ost` | Show cards with the diagnostic panel, borders and indices, without English subtitles. |
+
+These presets keep collection enabled. Use either music option with `-debug` or `-nosubs`. Plain console capture accepts `.\.venv\Scripts\python.exe -m shizuru --ost` and prints candidates only.
 
 For the [owner-assisted check](#agent-assisted-live-validation) without collection, run this from the repository root.
 
@@ -532,7 +548,9 @@ For the [owner-assisted check](#agent-assisted-live-validation) without collecti
 npm.cmd --prefix overlay start -- --full-client --indices --yomitan --mouse-lookup --hybrid-ocr --official-english --official-index .local/i42/reading.json.gz --log --ost
 ```
 
-Wait for `sen3: ready` before testing dialogue. Hold **Shift** to request dictionary OCR. Music runs independently. A **streaming candidate** means a reviewed BGM file or the opening movie showed repeated read progress. Buffering can put reads ahead of what you hear. **Unknown** clears the last candidate and makes no claim about silence. A missing or outdated lookup leaves reading available. Keep terminal logs private because they can include track titles. Press **Ctrl+C** once to detach.
+Replace `--ost` with `--ost-terminal` for terminal output alone. Wait for `sen3: ready` before testing dialogue. Hold **Shift** for dictionary lookup and OCR. The card gives reading and lookup priority. Its five seconds include the fade. A new track, loss of evidence or loss of focus can clear it earlier.
+
+A **streaming candidate** means a reviewed BGM file, the opening or the pre-opening showed repeated read progress. Buffering can put reads ahead of what you hear. **Unknown** clears the last candidate and makes no claim about silence. A missing or outdated lookup leaves reading available. Keep terminal logs private because they can include track titles. Press **Ctrl+C** once to detach.
 
 ### Official English subtitles
 

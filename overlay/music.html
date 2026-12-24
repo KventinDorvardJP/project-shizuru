@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'">
+  <link rel="stylesheet" href="music.css">
+  <title>Shizuru OST</title>
+</head>
+<body>
+  <aside hidden>
+    <canvas id="art" hidden></canvas>
+    <div id="labels">
+      <div id="kind" lang="en">
+        <svg width="20" height="16" viewBox="0 0 20 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <path d="M2 7v3 M6 4v8 M10 1v14 M14 5v6 M18 7v2"/>
+        </svg>
+        OST <span>Streaming candidate</span>
+      </div>
+      <div id="title"></div>
+      <div id="album"></div>
+    </div>
+  </aside>
+  <canvas id="marker" width="1" height="1"></canvas>
+  <script src="music.js"></script>
+</body>
+</html>

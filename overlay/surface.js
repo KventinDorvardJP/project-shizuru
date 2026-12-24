@@ -182,7 +182,7 @@ function drawCollection(collection) {
 function drawScene() {
   if (!pendingScene || innerWidth !== pendingScene.width || innerHeight !== pendingScene.height) return;
   const { token, width, height, boundaries, indices, cells = [], status, statusTop, watchPopup, selection, notice, targetBanner,
-    collection, subtitle, subtitlePage, subtitleStatus = status } = pendingScene;
+    collection, subtitle, subtitlePage, subtitleStatus = status, watchMusic } = pendingScene;
   pendingScene = null;
   if (canvas.width !== width) canvas.width = width;
   if (canvas.height !== height) canvas.height = height;
@@ -250,11 +250,12 @@ function drawScene() {
     context.strokeRect(x, y, width, height);
   }
   const bounds = drawSubtitle(subtitle, subtitleStatus);
-  if (bounds || subtitlePage) {
+  if (bounds || subtitlePage || watchMusic) {
+    const visibleBox = watchMusic && !officialSubtitle.hidden ? officialSubtitle.getBoundingClientRect().toJSON() : null;
     window.shizuru.subtitleBounds(token, bounds, subtitlePage ? {
       edge: officialSubtitle.hidden ? null : officialSubtitle.dataset.position,
       empty: !officialSubtitle.textContent.trim(),
-    } : undefined);
+    } : undefined, visibleBox);
   }
   setLookupSelection(selection, watchPopup);
   drawCollection(collection);

@@ -125,6 +125,9 @@ exit /b 0
             $ostTail = if ($game -eq '-sen3') { ' --ost' } else { '' }
             Assert-Launch @($game, '-ost') 0 "$gameplay$ostTail" $limits
             Assert-Launch @($game, '-ost', '-debug', '-nosubs') 37 "$debugWithoutSubtitles$ostTail" $limits
+            $terminalTail = if ($game -eq '-sen3') { ' --ost-terminal' } else { '' }
+            Assert-Launch @($game, '-ost-terminal') 0 "$gameplay$terminalTail" $limits
+            Assert-Launch @($game, '-debug', '-nosubs', '-ost-terminal') 37 "$debugWithoutSubtitles$terminalTail" $limits
 
             if ($game -eq '-sen3') {
                 $index = Join-Path $repo $cs3Files['Custom official English index']
@@ -165,8 +168,9 @@ exit /b 0
             @('-sen3', '-nosubs', '-NoSubs'), @('-rewrite', '-nosubs', '-nosubs'), @('-sen3', '-debug', '-debug'),
             @('-rewrite', '-debug', '-debug'), @('-sen3', '-nosubs', '-rewrite'), @('-rewrite', '-nosubs', $true),
             @('-sen3', '-nosubs:true'), @('-rewrite', '-nosubs', '-debug', 'extra'),
+            @('-sen3', '-ost', '-ost-terminal'), @('-sen3', '-ost-terminal', '-OST-terminal'), @('-sen3', '-ost-t'),
             @('-sen3', '-ost', '-OST'), @('-rewrite', '-os'), @('-sen3', '-ost', '-debug', '-nosubs', 'extra'))) {
-            Assert-LaunchFailure -Switches $invalid -ExpectedExitCode 2 -ExpectedError 'Usage: shizuru -sen3 [-debug] [-nosubs] [-ost] or shizuru -rewrite [-debug] [-nosubs] [-ost].'
+            Assert-LaunchFailure -Switches $invalid -ExpectedExitCode 2 -ExpectedError 'Usage: shizuru -sen3 [-debug] [-nosubs] [-ost | -ost-terminal] or shizuru -rewrite [-debug] [-nosubs].'
         }
 
         Remove-Item -LiteralPath $fakeNpm

@@ -222,7 +222,8 @@ def attach(frida, device, process, path, adapter, source, diagnostics, stop, rec
         script.on("message", lambda message, data: events.put(("message", message)))
         script.load()
         if music is not None:
-            music.start(process.pid, path, started_ns, detached, stop)
+            music.start(process.pid, path, started_ns, detached, stop,
+                        session_id=getattr(diagnostics, "session_id", None))
         receive(events, adapter.GAME_ID, diagnostics, detached, stop=stop,
                 specimen_message=specimen_message if recorder else None,
                 specimen_diagnostics=record_during_shutdown if recorder else None,
@@ -267,14 +268,14 @@ def attach(frida, device, process, path, adapter, source, diagnostics, stop, rec
 
 
 def run_capture(frida, adapter, *, source=None, diagnostics_factory=None, overlay=None, stop=None,
-                specimen_factory=None, ost=False):
+                specimen_factory=None, ost=False, music_updates=None):
     if source is None:
         source = adapter.capture_source() if hasattr(adapter, "capture_source") else adapter.SCRIPT.read_text(encoding="utf-8")
     device = frida.get_local_device()
     music = None
     if ost and callable(getattr(adapter, "observe_music", None)):
         from .music import MusicObserver
-        music = MusicObserver(adapter, status)
+        music = MusicObserver(adapter, status, updates=music_updates)
     waiting = False
     def wait():
         if stop is None:

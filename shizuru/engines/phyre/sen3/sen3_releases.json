@@ -1,0 +1,37 @@
+{
+  "sen3-upper": {
+    "album": "閃の軌跡III オリジナルサウンドトラック 上巻",
+    "url": "https://www.falcom.co.jp/page/wp-content/uploads/2018/11/thumb-2.jpg",
+    "sha256": "30fc59f7b2404952d5e81e86386f508e2e5a36ee836746e1b91e6656e55d0a4a"
+  },
+  "sen3-lower": {
+    "album": "閃の軌跡III オリジナルサウンドトラック 下巻",
+    "url": "https://www.falcom.co.jp/page/wp-content/uploads/2018/11/thumb-1.jpg",
+    "sha256": "ed4d136c67af1e29bda886b496d45f99434eaa2b284bb19304dfc0bc42471757"
+  },
+  "sen1": {
+    "album": "閃の軌跡 オリジナルサウンドトラック",
+    "url": "https://www.falcom.co.jp/page/wp-content/uploads/2019/01/thumb-9.png",
+    "sha256": "a85c693bbf63e521a564b4534750a6f558982f3db9bd663971caaf3d6efdc3b3"
+  },
+  "sen2": {
+    "album": "閃の軌跡II オリジナルサウンドトラック",
+    "url": "https://www.falcom.co.jp/page/wp-content/uploads/2019/01/thumb-4.jpg",
+    "sha256": "e3d1a335895540fc2ffc4ccdb4336875d957b24d06091dda1aa0c38b26f93632"
+  },
+  "azure": {
+    "album": "碧の軌跡 オリジナルサウンドトラック",
+    "url": "https://www.falcom.co.jp/page/wp-content/uploads/2019/01/thumb-20.jpg",
+    "sha256": "b5da0e28097b779c6a6ab856be4c26b813951aa4ac1351cf9a59ae0b2a1b390b"
+  },
+  "zero": {
+    "album": "零の軌跡 オリジナルサウンドトラック",
+    "url": "https://www.falcom.co.jp/page/wp-content/uploads/2019/01/thumb-23.jpg",
+    "sha256": "c3e320b1c1c40e53c9f68176a962dd674b21fd76cd00b0c1a6f8683feabf2111"
+  },
+  "sen-sav": {
+    "album": "閃の軌跡 スーパーアレンジバージョン",
+    "url": "https://www.falcom.co.jp/sen/product/img/m079.jpg",
+    "sha256": "38a5d0e00911a61e8aca8aa039d8fdbb0da546e826720616ae088c135ab6a6db"
+  }
+}

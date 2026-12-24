@@ -40,11 +40,22 @@ class ConsoleTests(unittest.TestCase):
         with patch("shizuru.overlay_backend.run_overlay_backend") as overlay:
             self.invoke("--overlay-backend", "--ost")
             self.assertIs(overlay.call_args.kwargs["ost"], True)
+            self.assertIs(overlay.call_args.kwargs["ost_cards"], False)
+            self.invoke("--overlay-backend", "--ost", "--overlay-ost-cards")
+            self.assertIs(overlay.call_args.kwargs["ost_cards"], True)
         frida, run = self.invoke("--game", "rewrite", "--ost")
         run.assert_called_once_with(frida, rewrite)
         with patch("shizuru.overlay_backend.run_rewrite_overlay_backend") as overlay:
             frida, run = self.invoke("--game", "rewrite", "--overlay-backend", "--ost")
             overlay.assert_called_once_with(frida, logging=False, lookup=False, english=None)
+
+    def test_ost_cards_require_the_opted_in_sen3_overlay(self):
+        for options in (("--ost",), ("--overlay-backend",), ("--game", "rewrite", "--overlay-backend", "--ost")):
+            with (self.subTest(options=options), patch.object(sys, "argv", ["shizuru", *options, "--overlay-ost-cards"]),
+                  redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as exit_code):
+                cli.main()
+            self.assertEqual(exit_code.exception.code, 2)
+            self.assertIn("--overlay-ost-cards", err.getvalue())
 
     def test_rewrite_indices_is_explicit(self):
         frida, run = self.invoke("--game", "rewrite", "--indices")

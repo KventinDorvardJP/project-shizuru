@@ -53,6 +53,16 @@ class AnnouncementTests(unittest.TestCase):
         self.display.observe(replace(stop, sequence=6, evidence="stop"), 11)
         self.assertEqual(self.lines[-1], "stopped.")
 
+    def test_broken_card_output_does_not_interrupt_terminal_announcements(self):
+        emit = Mock(side_effect=OSError("private detail"))
+        lines = []
+        display = _Announcements("new", lines.append, emit)
+        display.observe(self.sample, 10)
+        display.expire(12)
+        emit.assert_called_once()
+        self.assertEqual(lines, ["cards unavailable (OSError).",
+                                 "streaming candidate [mixer] cue (work) [short] — 曲名", "unknown (expired)."])
+
 
 class ObserverTests(unittest.TestCase):
     def setUp(self):

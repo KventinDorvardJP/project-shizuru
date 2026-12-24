@@ -6,7 +6,7 @@ import sys
 from contextlib import contextmanager, redirect_stdout
 from functools import partial
 from threading import Event, Lock, Thread
-from time import perf_counter_ns
+from time import monotonic, perf_counter_ns, time_ns
 
 from .engines.phyre.sen3 import sen3
 from .capture import run_capture, status
@@ -91,9 +91,38 @@ def run_rewrite_overlay_backend(frida, *, logging=False, lookup=False, english=N
                 subtitles.close()
 
 
+def _music_updates(session_id, *, emit):
+    # The observer serializes renewals, source changes and locally generated
+    # clears. The latter have no provider sequence, so number the output here.
+    sequence = 0
+
+    def publish(event):
+        nonlocal sequence
+        sequence += 1
+        # Translate both monotonic timestamps with one offset. Time spent
+        # sampling, dispatching or waiting for the pipe consumes validity.
+        wall_ms = time_ns() / 1_000_000
+        now = monotonic()
+        state = event.state if event else "unknown"
+        observed = event.observed_at if event else now
+        expires = observed if state == "unknown" else event.expires_at
+        record = {
+            "type": "music", "session_id": session_id, "sequence": sequence, "state": state,
+            "observed_ms": int(wall_ms + (observed - now) * 1000),
+            "expires_ms": int(wall_ms + (expires - now) * 1000),
+        }
+        if state == "candidate":
+            record.update(track=event.track or event.source, title=event.title, album=event.album,
+                          cover=event.cover, hashes=list(event.hashes))
+        emit(record)
+
+    return publish
+
+
 def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, specimens=None, ocr=False,
-                        hybrid_ocr=False, official_index=None, auto_subtitles=False, mouse_lookup=None, ost=False):
-    collector_options = {}
+                        hybrid_ocr=False, official_index=None, auto_subtitles=False, mouse_lookup=None,
+                        ost=False, ost_cards=False):
+    capture_options = {}
     collection = None
     viewport = None
     if specimens is not None or ocr or auto_subtitles:
@@ -101,7 +130,7 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
         viewport = ViewportHistory()
     if specimens is not None:
         from .engines.phyre.sen3.sen3_specimens import SpecimenWriter
-        collector_options["specimen_factory"] = lambda *args: SpecimenWriter(
+        capture_options["specimen_factory"] = lambda *args: SpecimenWriter(
             specimens, *args, viewport=viewport, ocr=ocr, collection=collection)
 
     def parent_event(event):
@@ -239,9 +268,12 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
             translations = PageTranslations(emit_translation, output="official-en", provider="cs3-local")
             for surface in readers:
                 providers[surface] = PageTranslations(emit_occurrence, output="official-en", provider=f"cs3-{surface}")
+        if ost:
+            capture_options["ost"] = True
+            if ost_cards:
+                capture_options["music_updates"] = partial(_music_updates, emit=emit)
         try:
-            run_capture(frida, sen3, source=source, overlay=session, stop=stop,
-                        **collector_options, **({"ost": True} if ost else {}))
+            run_capture(frida, sen3, source=source, overlay=session, stop=stop, **capture_options)
         finally:
             if translations is not None:
                 translations.close()

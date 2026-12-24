@@ -3,14 +3,14 @@ $valid = $args.Count -ge 1 -and $args.Count -le 4 -and $args[0] -is [string] -an
 $seen = @()
 for ($i = 1; $valid -and $i -lt $args.Count; $i++) {
     $switch = $args[$i]
-    if ($switch -isnot [string] -or $switch -notin '-debug', '-nosubs', '-ost' -or $switch -in $seen) {
+    if ($switch -isnot [string] -or $switch -notin '-debug', '-nosubs', '-ost', '-ost-terminal' -or $switch -in $seen) {
         $valid = $false
     } else {
         $seen += $switch
     }
 }
-if (-not $valid) {
-    Write-Error 'Usage: shizuru -sen3 [-debug] [-nosubs] [-ost] or shizuru -rewrite [-debug] [-nosubs] [-ost].' -ErrorAction Continue
+if (-not $valid -or ('-ost' -in $seen -and '-ost-terminal' -in $seen)) {
+    Write-Error 'Usage: shizuru -sen3 [-debug] [-nosubs] [-ost | -ost-terminal] or shizuru -rewrite [-debug] [-nosubs].' -ErrorAction Continue
     exit 2
 }
 
@@ -20,7 +20,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $isRewrite = $args[0] -eq '-rewrite'
 $mode = if ('-debug' -in $args) { '--indices' } else { '--gameplay' }
 $subtitles = '-nosubs' -notin $args
-[string[]]$ostArgs = if ('-ost' -in $args -and -not $isRewrite) { @('--ost') } else { @() }
+[string[]]$ostArgs = if ('-ost' -in $args) { @('--ost') } elseif ('-ost-terminal' -in $args) { @('--ost-terminal') } else { @() }
 $exitCode = 1
 
 try {

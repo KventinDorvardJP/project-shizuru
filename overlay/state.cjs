@@ -371,8 +371,29 @@ class OverlayState {
     return this.subtitleArea?.viewport_epoch === this.view.epoch && validArea(this.subtitleArea.area);
   }
 
+  musicObstacles() {
+    if (!this.view?.musicLayer || !admittedViewport(this.viewportStatus()) ||
+        this.description || this.activeVoice?.openedNs != null) return null;
+    if (!this.page || this.page.state === 'invalidated') return [];
+    // A pending page or a failed map has no safe default corner. Protect
+    // measured dialogue even in gameplay mode with boundaries switched off.
+    if (this.pagePresentation()) return null;
+    if (this.page.state === 'sampled' && this.page.dismissal_bound === true && !this.presentation()) {
+      return [this.projectArea(nativeTextArea(this.page.cells))];
+    }
+    return this.hasFallbackArea() ? [this.projectArea(this.subtitleArea.area)] : null;
+  }
+
+  projectArea(area) {
+    const scale = this.view.Width / MAX_WIDTH;
+    return {
+      left: Math.floor(area.left * scale), top: Math.floor(area.top * scale),
+      right: Math.ceil(area.right * scale), bottom: Math.ceil(area.bottom * scale),
+    };
+  }
+
   subtitle() {
-    const { official, page, view, options } = this;
+    const { official, page, options } = this;
     const position = options.subtitlePosition;
     if (!position || official?.state !== 'available' || typeof official.text !== 'string' ||
         !official.text.trim() || this.pagePresentation()) return null;
@@ -386,11 +407,7 @@ class OverlayState {
     }
     if (!area) return null;
     // These are protected rectangles in the same client-local units as the subtitle DOM.
-    const scale = view.Width / MAX_WIDTH;
-    return { text: official.text, position, area: {
-      left: Math.floor(area.left * scale), top: Math.floor(area.top * scale),
-      right: Math.ceil(area.right * scale), bottom: Math.ceil(area.bottom * scale),
-    } };
+    return { text: official.text, position, area: this.projectArea(area) };
   }
 
   fixedSubtitle(occurrence) {

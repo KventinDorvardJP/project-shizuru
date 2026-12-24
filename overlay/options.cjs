@@ -18,6 +18,7 @@ function parseOptions(args) {
       gameplay: { type: 'boolean' },
       'shadow-native': { type: 'boolean' },
       ost: { type: 'boolean' },
+      'ost-terminal': { type: 'boolean' },
       specimens: { type: 'boolean' },
       ocr: { type: 'boolean' },
       'hybrid-ocr': { type: 'boolean' },
@@ -32,6 +33,7 @@ function parseOptions(args) {
       log: { type: 'boolean' },
     },
   });
+  if (values.ost && values['ost-terminal']) throw new Error('Choose --ost or --ost-terminal.');
   if (values.game !== undefined && !['sen3', 'rewrite'].includes(values.game)) {
     throw new Error('Use --game sen3 (default) or --game rewrite.');
   }

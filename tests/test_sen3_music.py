@@ -1,6 +1,7 @@
 """Synthetic Sen3 streams and read-only sampling of this Python process."""
 
 import ctypes
+from dataclasses import replace
 import os
 from pathlib import Path
 import sys
@@ -87,11 +88,12 @@ class ProviderTests(unittest.TestCase):
         self.image = self.game / "bin/x64" / sen3.IMAGE_NAME
         self.context = MusicContext("sen3", sen3.IMAGE_SHA256, 42, self.image, "session", 123)
         self.lookup = {}
-        for source in ("ed0001", "ed0001b", "ed83_op", "ed8606"):
+        for source in ("ed0001", "ed0001b", "ed83_op", "ed83_pre", "ed8606", "ed8311", "ed8468"):
             path = source_path(self.image, source)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"synthetic")
-            self.lookup[source] = SimpleNamespace(track="test", variant=source, stamp=file_stamp(path),
+            track = {"ed83_op": "sen3:1.02", "ed83_pre": "sen3:1.01"}.get(source, source)
+            self.lookup[source] = SimpleNamespace(track=track, variant=source, stamp=file_stamp(path),
                                                   title=None if source == "ed8606" else "題名")
         self.identify = music._identifier(self.image, self.lookup)
 
@@ -107,9 +109,12 @@ class ProviderTests(unittest.TestCase):
 
     def test_unsupported_movie_or_unreviewed_bgm_invalidates_the_scan(self):
         for name in ("data/movie/webm/other.webm", "data/movie/other.mp4",
-                     "wrong/ed83_op.webm", "data/bgm/opus/ed0002.opus"):
+                     "wrong/ed83_op.webm", "wrong/ed83_pre.webm", "data/bgm/opus/ed0002.opus"):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 self.identify(self.game / name)
+        del self.lookup["ed83_pre"]
+        with self.assertRaises(ValueError):
+            music._identifier(self.image, self.lookup)(self.game / "data/movie/webm/ed83_pre.webm")
 
     def run_provider(self, scans, lookup, *, running=None, cancelled=None, duration=0.01):
         reader = Mock()
@@ -134,17 +139,59 @@ class ProviderTests(unittest.TestCase):
                 sampler.return_value.__exit__.assert_called_once()
 
     def test_provider_identity_transitions_and_unknowns(self):
-        sources = ("ed0001", "ed83_op", "ed0001b", "ed8606")
+        sources = ("ed0001", "ed83_op", "ed83_pre", "ed0001b", "ed8606")
         scans = [[(name, 7, i)] for name in sources for i in range(3)] + [None, []]
-        events = self.run_provider(scans, self.lookup)
+        with patch.object(music, "_read_releases") as releases:
+            events = self.run_provider(scans, self.lookup)
+        releases.assert_not_called()
         self.assertEqual([e.sequence for e in events], list(range(1, len(scans) + 1)))
         self.assertTrue(all(e.generation == "session" for e in events))
         candidates = [e for e in events if e.state == "candidate"]
         self.assertEqual([e.variant for e in candidates], list(sources))
         self.assertEqual([e.source for e in candidates], list(sources))
-        self.assertEqual([e.title for e in candidates], ["題名", "題名", "題名", None])
-        self.assertEqual([e.evidence for e in candidates], ["bgm-read", "movie-read", "bgm-read", "bgm-read"])
+        self.assertEqual([e.title for e in candidates], ["題名"] * 4 + [None])
+        self.assertEqual([e.evidence for e in candidates],
+                         ["bgm-read", "movie-read", "movie-read", "bgm-read", "bgm-read"])
         self.assertTrue(all(e.state == "unknown" and not e.source for e in events if e not in candidates))
+
+    def test_card_releases_follow_reviewed_positions_and_passages(self):
+        releases = music._read_releases()
+        for track, slug in (("sen3:1.01", "sen3-upper"), ("sen3:2.22", "sen3-upper"),
+                            ("sen3:3.01", "sen3-lower"), ("sen3:4.14", "sen3-lower"),
+                            ("sen1:3.18", "sen1"), ("sen2:1.28", "sen2"),
+                            ("azure:2.22", "azure"), ("zero:2.03", "zero"), ("ed8468", "sen-sav")):
+            with self.subTest(track=track):
+                label, cover, hashes = music._release(SimpleNamespace(track=track), releases)
+                self.assertEqual(cover, slug)
+                self.assertEqual(label, releases[slug]["album"])
+                self.assertEqual(hashes, (releases[slug]["sha256"],))
+        for track in ("ed8311", "ed8606", "unknown", "sen3:5.01"):
+            self.assertEqual(music._release(SimpleNamespace(track=track), releases), (None, None, ()))
+
+    def test_movie_cards_require_continuous_reads_and_clear_on_competition(self):
+        self.context = replace(self.context, cards=True)
+        scans = [[("ed83_pre", 42, i)] for i in range(4)]
+        scans += [scans[-1] + bgm(0), [], *[[("ed8311", 42, i)] for i in range(3)]]
+        events = self.run_provider(scans, self.lookup)
+        self.assertEqual([e.state for e in events], ["unknown", "unknown", "candidate", "candidate",
+                                                     "unknown", "unknown", "unknown", "unknown", "candidate"])
+        self.assertEqual((events[2].track, events[2].cover), ("sen3:1.01", "sen3-upper"))
+        self.assertTrue(events[2].album and events[2].hashes)
+        self.assertEqual((events[-1].title, events[-1].album, events[-1].cover, events[-1].hashes),
+                         ("題名", None, None, ()))
+
+    def test_missing_or_malformed_releases_preserve_music_and_titles(self):
+        self.context = replace(self.context, cards=True)
+        manifest = self.game / "test.json"
+        scans = [[("ed83_pre", 42, i)] for i in range(3)]
+        ambiguous = '{"sen3-upper":null,"sen3-upper":{"album":"Fixture","sha256":"' + "a" * 64 + '"}}'
+        for data in (None, "{", "[]", ambiguous, '{"sen3-upper":{"album":"Fixture","sha256":"bad"}}'):
+            with self.subTest(data=data), patch.object(music, "_RELEASES", manifest):
+                if data is not None:
+                    manifest.write_text(data, encoding="utf-8")
+                candidate = self.run_provider(scans, self.lookup)[-1]
+                self.assertEqual((candidate.title, candidate.album, candidate.cover, candidate.hashes),
+                                 ("題名", None, None, ()))
 
     def test_missing_lookup_fails_closed_and_releases_sampler(self):
         event, = self.run_provider([bgm(0)], {})
