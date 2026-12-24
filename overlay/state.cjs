@@ -371,15 +371,27 @@ class OverlayState {
     return this.subtitleArea?.viewport_epoch === this.view.epoch && validArea(this.subtitleArea.area);
   }
 
-  musicObstacles() {
+  musicObstacles({ reopening = false } = {}) {
     if (!this.view?.musicLayer || !admittedViewport(this.viewportStatus()) ||
         this.description || this.activeVoice?.openedNs != null) return null;
-    if (!this.page || this.page.state === 'invalidated') return [];
+    const { page } = this;
+    if (!page || page.state === 'invalidated') return [];
+    // The adapter can identify an unbound menu heading that has no close
+    // event. It must not reserve the corner indefinitely, even across focus
+    // changes. Ordinary dialogue can produce the same failure without the hint.
+    if (page.music_menu_heading === true && page.state === 'unavailable' &&
+        page.position_source === 'native-qualified' && page.position_revision === 1 &&
+        page.dismissal_bound === false && page.visits === 0 && Array.isArray(page.cells) && !page.cells.length &&
+        this.official?.state !== 'available' && this.subtitleArea?.viewport_epoch !== this.view.epoch) {
+      // The pending measurement can have hidden the preceding track before
+      // the music observer sees a transition. Never redisplay that card.
+      return reopening ? null : [];
+    }
     // A pending page or a failed map has no safe default corner. Protect
     // measured dialogue even in gameplay mode with boundaries switched off.
     if (this.pagePresentation()) return null;
-    if (this.page.state === 'sampled' && this.page.dismissal_bound === true && !this.presentation()) {
-      return [this.projectArea(nativeTextArea(this.page.cells))];
+    if (page.state === 'sampled' && page.dismissal_bound === true && !this.presentation()) {
+      return [this.projectArea(nativeTextArea(page.cells))];
     }
     return this.hasFallbackArea() ? [this.projectArea(this.subtitleArea.area)] : null;
   }

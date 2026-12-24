@@ -26,3 +26,13 @@ def script_resources(image):
 def observe_music(context, cancel):
     from .sen3_music import observe
     return observe(context, cancel)
+
+
+def is_music_menu_heading(text, event):
+    # #76 Backstory heading can persist after returning to the title screen.
+    # Ordinary story text can have the same unsupported-controls result.
+    return (text == "【プレストーリー】" and event.get("type") == "active-page"
+            and event.get("state") == "unavailable" and event.get("position_source") == "native-qualified"
+            and event.get("position_revision") == 1 and event.get("dismissal_bound") is False
+            and event.get("visits") == 0 and event.get("cells") == []
+            and event.get("detail") == "page uses controls outside the ordinary geometry path")

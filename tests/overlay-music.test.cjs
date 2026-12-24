@@ -148,3 +148,89 @@ test('the left corner yields to dialogue, OCR, subtitles, descriptions and unsaf
   state.viewport({ ...view, epoch: 5, Width: 1600, Height: 900 });
   assert.equal(state.musicObstacles(), null);
 });
+
+function menuFixture() {
+  const state = new OverlayState({ fullClient: true, status: true, indices: true, boundaries: true,
+    collection: true, lookup: true, subtitlePosition: 'auto' });
+  const page = { type: 'active-page', session_id: 'first', page_id: 1, visibility: 'unverified', cells: [] };
+  const pending = { ...page, state: 'pending', captured_ns: '101', script_identity_status: 'execution-conflict' };
+  const unavailable = { ...page, state: 'unavailable', position_revision: 1, position_source: 'native-qualified',
+    dismissal_bound: false, visits: 0, detail: 'page uses controls outside the ordinary geometry path' };
+  const view = { revision: 1, epoch: 2, pid: 3, epoch_ns: '100', State: 'fullscreen-window',
+    Width: 1920, Height: 1080, Dpi: 96, musicLayer: true };
+  state.backend({ type: 'session-start', session_id: page.session_id, pid: view.pid });
+  state.viewport(view);
+  return { state, view, pending, unavailable };
+}
+
+test('Backstory heading without a close event allows a new track and the title return, never the concealed card', () => {
+  const { state, view, pending, unavailable } = menuFixture();
+  const { send } = stream();
+  const a = send(0, 'A');
+  assert.equal(musicOffset(view.Width, state.musicObstacles()), 18);
+  state.backend(pending);
+  assert.equal(state.musicObstacles(), null);
+  state.backend({ ...unavailable, music_menu_heading: true }, 100);
+  assert.equal(state.musicObstacles({ reopening: true }), null);
+  assert.equal(state.lookupPage(), null);
+  const scene = state.scene(null, 110);
+  assert.ok(scene.notice && scene.status && scene.indices && scene.boundaries);
+  assert.deepEqual(scene.cells, []);
+  assert.equal(send(500), null);
+  const b = send(2000, 'B');
+  assert.ok(b && b !== a);
+  assert.equal(musicOffset(view.Width, state.musicObstacles()), 18);
+  assert.equal(send(3000), null);
+  const returning = send(4500, 'A');
+  assert.ok(returning && returning !== a);
+  assert.equal(musicOffset(view.Width, state.musicObstacles()), 18);
+  state.backend({ ...pending, page_id: 2, captured_ns: '102' });
+  const waiting = send(6000, 'B');
+  assert.equal(state.musicObstacles(), null);
+  state.backend({ ...unavailable, page_id: 2, music_menu_heading: true });
+  assert.deepEqual(state.musicObstacles({ reopening: waiting.submitted }), []);
+  state.viewport({ ...view, epoch: 3, epoch_ns: '200', State: 'background' });
+  assert.equal(state.musicObstacles(), null);
+  state.viewport({ ...view, epoch: 4, epoch_ns: '300' });
+  assert.equal(state.pagePresentation(), 'waiting for a fresh page');
+  assert.equal(state.musicObstacles({ reopening: true }), null);
+  assert.deepEqual(state.musicObstacles(), []);
+  state.backend({ ...pending, page_id: 3, captured_ns: '301' });
+  assert.equal(state.musicObstacles(), null);
+  state.backend({ ...unavailable, page_id: 3 });
+  assert.equal(state.musicObstacles(), null, 'ordinary unsupported dialogue carries no hint');
+});
+
+test('an unbound or unsupported result alone never proves a heading', () => {
+  for (const change of [
+    { music_menu_heading: undefined }, { music_menu_heading: 'true' }, { dismissal_bound: true },
+    { visits: 1 }, { cells: [{}] }, { position_revision: 2 }, { position_source: 'ocr', viewport_epoch: 2 },
+  ]) {
+    const { state, pending, unavailable } = menuFixture();
+    state.backend({ ...pending, music_menu_heading: true });
+    assert.equal(state.musicObstacles(), null);
+    state.backend({ ...unavailable, music_menu_heading: true, ...change });
+    assert.equal(state.musicObstacles(), null);
+  }
+});
+
+test('the heading exception yields to active reading, subtitle measurement and fresh native positions', () => {
+  const { state, pending, unavailable } = menuFixture();
+  state.backend(pending);
+  state.backend({ ...unavailable, music_menu_heading: true });
+  const voice = { type: 'active-voice', session_id: 'first', occurrence_id: 1, captured_ns: '102' };
+  state.backend({ ...voice, state: 'pending' });
+  assert.equal(state.musicObstacles(), null);
+  state.backend({ ...voice, state: 'invalidated' });
+  assert.deepEqual(state.musicObstacles(), []);
+  state.backend({ type: 'translation-page', session_id: 'first', page_id: 1,
+    output: 'official-en', state: 'available', text: 'Test' });
+  assert.equal(state.musicObstacles(), null);
+  const area = { left: 20, top: 20, right: 900, bottom: 480 };
+  state.backend({ type: 'subtitle-area', session_id: 'first', page_id: 1, viewport_epoch: 2, attempt: 1, area });
+  assert.deepEqual(state.musicObstacles(), [area]);
+  assert.equal(musicOffset(1920, state.musicObstacles()), null);
+  state.backend({ ...unavailable, state: 'sampled', position_revision: 2, dismissal_bound: true,
+    cells: [{ char_index: 0, left: 150, right: 190, top: 350, bottom: 390 }] });
+  assert.equal(state.musicObstacles()[0].top, 270);
+});

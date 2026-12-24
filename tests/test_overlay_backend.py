@@ -15,6 +15,49 @@ from shizuru.music import Observation, _Announcements
 
 
 class OverlayBackendTests(unittest.TestCase):
+    def test_music_menu_heading_is_scoped_to_one_overlay_result_without_changing_terminal(self):
+        heading = "【プレストーリー】"
+        detail = "page uses controls outside the ordinary geometry path"
+
+        def capture(frida, adapter, *, source, overlay, stop, **options):
+            with overlay(123, None) as diagnostics:
+                for page, text in enumerate((heading, heading + "続き", "【別の見出し】", "通常の台詞"), 1):
+                    diagnostics.handle({"type": "dialogue", "game": adapter.GAME_ID, "text": text, "pageId": page})
+                    for _ in range(2):
+                        diagnostics.handle({"type": "page-runs", "pageId": page, "visits": 0,
+                                            "dismissalBound": False, "error": detail})
+                    diagnostics.clear("native-close")
+
+        for logging, ost, cards in ((False, True, True), (True, True, True), (True, True, False), (False, False, False)):
+            protocol, terminal = io.StringIO(), io.StringIO()
+            with (self.subTest(logging=logging, ost=ost, cards=cards),
+                  patch.object(overlay_backend.sys, "stdout", protocol),
+                  patch.object(overlay_backend.sys, "stderr", terminal),
+                  patch.object(overlay_backend, "Thread"),
+                  patch.object(overlay_backend, "run_capture", side_effect=capture)):
+                overlay_backend.run_overlay_backend(Mock(), logging=logging, lookup=True, ost=ost, ost_cards=cards)
+                rows = list(map(json.loads, protocol.getvalue().splitlines()))
+                marked = [r for r in rows if "music_menu_heading" in r]
+                self.assertEqual(marked, [rows[2]] if cards else [])
+                if cards:
+                    self.assertIs(rows[2]["music_menu_heading"], True)
+                    self.assertEqual((rows[2]["state"], rows[2]["position_revision"]), ("unavailable", 1))
+                if not logging:
+                    self.assertTrue(all("text" not in r and "lookup_text" not in r for r in rows))
+                    self.assertNotIn(heading, terminal.getvalue())
+                self.assertNotIn("music_menu_heading", terminal.getvalue())
+                self.assertTrue(all("music_menu_heading" not in r.get("terminal_diagnostic", "") for r in rows))
+
+    def test_music_menu_heading_rejects_other_native_or_ocr_results(self):
+        event = dict(type="active-page", state="unavailable", position_source="native-qualified",
+                     position_revision=1, dismissal_bound=False, visits=0, cells=[],
+                     detail="page uses controls outside the ordinary geometry path")
+        for field, value in dict(type="position-native", state="pending", position_source="ocr",
+                                 position_revision=2, dismissal_bound=True, visits=1, cells=[{}],
+                                 detail="unrelated failure").items():
+            with self.subTest(field=field):
+                self.assertFalse(overlay_backend.sen3.is_music_menu_heading("【プレストーリー】", {**event, field: value}))
+
     def test_ost_enabled_forwarded_to_capture_only_on_opt_in(self):
         for enabled, cards in ((False, False), (True, False), (False, True), (True, True)):
             with (

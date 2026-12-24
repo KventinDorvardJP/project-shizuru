@@ -304,7 +304,8 @@ function updateMusic() {
       Math.min(card.deadline, card.limit) - performance.now());
     musicTimeout = setTimeout(updateMusic, Math.max(1, Math.ceil(remaining)));
   }
-  const obstacles = card && card.art !== undefined && !ocrHeld && !lookup.selection() && state.musicObstacles();
+  const obstacles = card && card.art !== undefined && !ocrHeld && !lookup.selection() &&
+    state.musicObstacles({ reopening: card.submitted && !scene });
   const subtitle = subtitleLayer.scene;
   const view = state.view;
   // Never guess at the height of a wrapped subtitle awaiting measurement.
@@ -497,6 +498,7 @@ function paint(layer, image) {
   command(kind, rewriteSubtitle || scene.mapped || scene.selection ? scene.lookupGate : epoch, width, scene.pixelHeight ?? height);
   if (layer === musicLayer) {
     musicGuard(scene, music.card, true);
+    music.card.submitted = true;
     log?.record('music-frame', { session_id: music.session, sequence: music.card.id, viewport_epoch: epoch,
       width, height, offset: scene.offset, art_supplied: Boolean(scene.music.art),
       expires_ms: scene.expires, until_ms: music.card.until });

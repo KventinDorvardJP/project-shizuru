@@ -196,6 +196,8 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
                 emit(summary)
                 return
             terminal = json.dumps(summary, ensure_ascii=False, allow_nan=False)
+            if ost and ost_cards and sen3.is_music_menu_heading(text, event):
+                event["music_menu_heading"] = True
             if logging:
                 event["terminal_diagnostic"] = terminal
                 if event["state"] == "unavailable":
