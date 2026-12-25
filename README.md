@@ -380,7 +380,9 @@ Wait for `sen3: ready` and the `vm-hook` ready report. If the preview was alread
 
 With `--official-english`, the original English strip appears below the preview. It stays when you release Shift and yields to a popup that would overlap it. Omit `--official-english` and `--official-index` for lookup alone. English alone needs neither Yomitan nor OCR. Both paths prepare from installed files in memory. There is no VM index to build.
 
-In diagnostic mode, use the small guide below the card for block and character indices. Report the session, **VM occurrence**, **card key**, block and index shown during lookup. A revisit can show the same key with a new occurrence number. [Installed checks and coverage](docs/investigations/cs3-vm-preview/README.md) · [Positioning](docs/specifications/cs3-positioning-contract.md#vantage-masters) · [English](docs/specifications/cs3-local-official-english.md#vantage-masters)
+With `--indices`, the guide below the card shows **B0** for the skill and **B1** for the ability. Magic cards have one effect, **B0**. Wrapped lines repeat the block label. The numbers count Japanese character positions from zero within each block. A line break takes a position without a box, so the numbers can skip. Yellow marks the current lookup.
+
+To report a problem, note the session, **VM occurrence**, **card key**, block and highlighted index. A revisit can show the same key with a new occurrence number. [Installed checks and coverage](docs/investigations/cs3-vm-preview/README.md) · [Positioning](docs/specifications/cs3-positioning-contract.md#vantage-masters) · [English](docs/specifications/cs3-local-official-english.md#vantage-masters)
 
 ### In-battle monster descriptions
 
