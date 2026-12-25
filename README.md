@@ -366,6 +366,22 @@ The two options work independently. Releasing Shift closes the popup and leaves 
 
 Quest lookup uses native positions only. Blank lines keep their character offsets without adding targets. Hidden, locked or unverified text stays unavailable. After switching away or changing the display, make a fresh selection. For a miss, report the session and Quest number from the status panel, the field and the character index. [Lookup details](docs/specifications/cs3-positioning-contract.md#quests) · [Official names](docs/specifications/cs3-local-official-english.md#quest-names)
 
+### Vantage Masters selected card
+
+On Japanese Steam CS3 build 16668702, use **1920 × 1080 borderless**. Select a card in a match and leave the normal full-size preview open on the right. Keep gamepad **X** released. Shizuru reads the printed effect bodies in that preview. The opening hand, small board cards, deck and enlarged panel are outside this feature.
+
+Use the existing [Yomitan setup](#in-game-yomitan-lookup) and [official English options](#official-english-subtitles). For example, from the repository root with the prepared custom dialogue index, run
+
+```powershell
+npm.cmd --prefix overlay start -- --full-client --indices --yomitan --mouse-lookup --hybrid-ocr --official-english --official-index .local/i42/reading.json.gz --log
+```
+
+Wait for `sen3: ready` and the `vm-hook` ready report. If the preview was already open when Shizuru attached, select a card again. Hold **Shift** and point at the Japanese body text. With the mouse still, **Left/Right** step through eligible characters. Queries can cross a printed line break within one effect. Headings, colored costs, stats and icons have no targets. The boxes are estimated from audited print. No OCR runs on the strip. A character can be selected even if the dictionary has no entry.
+
+With `--official-english`, the original English strip appears below the preview. It stays when you release Shift and yields to a popup that would overlap it. Omit `--official-english` and `--official-index` for lookup alone. English alone needs neither Yomitan nor OCR. Both paths prepare from installed files in memory. There is no VM index to build.
+
+In diagnostic mode, use the small guide below the card for block and character indices. Report the session, **VM occurrence**, **card key**, block and index shown during lookup. A revisit can show the same key with a new occurrence number. [Installed checks and coverage](docs/investigations/cs3-vm-preview/README.md) · [Positioning](docs/specifications/cs3-positioning-contract.md#vantage-masters) · [English](docs/specifications/cs3-local-official-english.md#vantage-masters)
+
 ### In-battle monster descriptions
 
 Open a monster's **full-screen information panel during battle**. Shizuru reads the Japanese description in the bottom-left box. With `--yomitan` it maps the characters for dictionary lookup. With `--official-english` the corresponding installed English appears at **top center**, even with Auto or Bottom selected for dialogue. Either option works independently. No new index is needed.

@@ -427,7 +427,10 @@ class OcrFallback(_OcrSurface):
                            self.dictionary_ocr, subtitle_placement=False)
 
     def current_surfaces(self):
-        # Quests use native rows exclusively and cover any older dialogue or menu.
+        # A selected VM strip uses audited cells only. Both surfaces cover
+        # any older dialogue or menu and must not schedule dictionary OCR.
+        if self.active.vm is not None and self.active.vm.occurrence is not None:
+            return ()
         if self.active.quest is not None and self.active.quest.occurrence is not None:
             return ()
         for description in (self.active.notebook, self.active.battle):

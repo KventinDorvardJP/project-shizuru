@@ -16,6 +16,7 @@ from .engines.phyre.sen3.sen3_active_voice import open_active_voice
 from .engines.phyre.sen3.sen3_battle import open_battle
 from .engines.phyre.sen3.sen3_quest import open_quest
 from .engines.phyre.sen3.sen3_translation import open_official_english
+from .engines.phyre.sen3.sen3_vm import VmPreview
 from .translation import PageTranslations
 
 
@@ -135,7 +136,9 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
     capture_options = {}
     collection = None
     viewport = None
-    if specimens is not None or ocr or auto_subtitles:
+    official = official_index is not None
+    vm = lookup or official
+    if specimens is not None or ocr or auto_subtitles or vm:
         from .engines.phyre.sen3.sen3_specimens import ViewportHistory
         viewport = ViewportHistory()
     if specimens is not None:
@@ -163,6 +166,11 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
     @contextmanager
     def session(pid, image):
         def publish(event):
+            # VM is a private atomic display, outside dialogue recording,
+            # translation and terminal output (including --log).
+            if event["type"] in ("vm", "vm-hook"):
+                emit(event)
+                return
             if collection is not None:
                 collection.observe(event)
             if event["type"] in ("position-ocr", "subtitle-area", "mouse-lookup", "active-voice-hook",
@@ -225,6 +233,8 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
                 status(terminal)
 
         diagnostic = ActivePageDiagnostics(emit=publish, shadow=shadow, **surfaces)
+        if vm:
+            diagnostic.vm = VmPreview(diagnostic, pid, viewport, image, lookup=lookup, english=official)
         if ocr or auto_subtitles:
             from .engines.phyre.sen3.sen3_ocr import OcrFallback
             diagnostic.ocr = OcrFallback(diagnostic, pid, viewport, lookup, specimens.controls if specimens else 0,
@@ -253,10 +263,9 @@ def run_overlay_backend(frida, *, logging=False, lookup=False, shadow=False, spe
                 collection.detach()
             emit({"type": "session-end", **identity})
 
-    official = official_index is not None
     surfaces = dict(active_voice=official, notebook=lookup, battle=official, battle_lookup=lookup,
                     book=lookup, profile=lookup, quest=official, quest_lookup=lookup)
-    flags = dict(shadow=shadow, specimens=specimens is not None, ocr=ocr or auto_subtitles, **surfaces)
+    flags = dict(shadow=shadow, specimens=specimens is not None, ocr=ocr or auto_subtitles, vm=vm, **surfaces)
     mouse_source_error = None
     try:
         source = positioning_source(**flags, mouse_lookup=mouse_lookup)

@@ -179,10 +179,36 @@ function drawCollection(collection) {
   collectionWarning.textContent = warnings.join(' · ');
 }
 
+function drawVmIndices(rows, selection) {
+  // The printed rows have too little leading for inline labels. Match the
+  // reading order in a small guide over the deck backs.
+  context.save();
+  context.fillStyle = 'rgba(5, 23, 26, .94)';
+  context.fillRect(1491, 1014, 308, rows.length * 14 + 4);
+  context.font = '11px Consolas, monospace';
+  context.textAlign = 'center';
+  rows.forEach(({ block, labels }, row) => {
+    const y = 1017 + row * 14;
+    context.fillStyle = '#a9fff5';
+    context.fillText(`B${block}`, 1508, y);
+    for (const { x, index } of labels) {
+      const active = selection?.box.blockIndex === block && selection.box.index === index;
+      if (active) {
+        context.fillStyle = '#fff0a1';
+        context.fillRect(x - 6, y - 1, 12, 13);
+      }
+      context.fillStyle = active ? '#05171a' : '#e3fffc';
+      context.fillText(String(index), x, y, 10);
+    }
+  });
+  context.restore();
+}
+
 function drawScene() {
   if (!pendingScene || innerWidth !== pendingScene.width || innerHeight !== pendingScene.height) return;
+  if (pendingScene.subtitle?.position === 'vm' && !pendingScene.image) return;
   const { token, width, height, boundaries, indices, cells = [], status, statusTop, watchPopup, selection, notice, targetBanner,
-    collection, subtitle, subtitlePage, subtitleStatus = status, watchMusic } = pendingScene;
+    collection, subtitle, subtitlePage, subtitleStatus = status, watchMusic, vmRows, image } = pendingScene;
   pendingScene = null;
   if (canvas.width !== width) canvas.width = width;
   if (canvas.height !== height) canvas.height = height;
@@ -199,13 +225,14 @@ function drawScene() {
       context.strokeRect(left, top, Math.round(cell.x + cell.width) + 0.5 - left,
         Math.round(cell.y + cell.height) + 0.5 - top);
     }
-    if (indices) {
+    if (indices && !vmRows) {
       context.strokeStyle = '#072627';
       context.strokeText(String(cell.index), cell.x + 2, cell.y + 1);
       context.fillText(String(cell.index), cell.x + 2, cell.y + 1);
       context.strokeStyle = 'rgba(44, 235, 226, 0.85)';
     }
   }
+  if (vmRows) drawVmIndices(vmRows, selection);
   if (status) {
     context.font = '11px Consolas, monospace';
     const { left, right, top, bottom } = statusPanel(status.length, statusTop, width, height);
@@ -248,7 +275,18 @@ function drawScene() {
     context.strokeStyle = '#fff0a1';
     context.strokeRect(x, y, width, height);
   }
-  const bounds = drawSubtitle(subtitle, subtitleStatus);
+  if (image) {
+    // The atlas carries translucent paper and lettering. Give it an opaque
+    // backing so deck graphics cannot show through. Keep the pixels at 1:1.
+    const { left, top } = subtitle;
+    context.fillStyle = '#191410';
+    context.fillRect(left - 4, top - 4, image.width + 8, image.height + 8);
+    context.fillStyle = '#efe6d8';
+    context.fillRect(left, top, image.width, image.height);
+    context.drawImage(image, left, top);
+    image.close();
+  }
+  const bounds = drawSubtitle(image ? null : subtitle, subtitleStatus);
   if (bounds || subtitlePage || watchMusic) {
     const visibleBox = watchMusic && !officialSubtitle.hidden ? officialSubtitle.getBoundingClientRect().toJSON() : null;
     window.shizuru.subtitleBounds(token, bounds, subtitlePage ? {
@@ -273,14 +311,36 @@ if (typeof window === 'undefined') {
   collectionPanel = document.getElementById('collection');
   collectionWarning = document.getElementById('collection-warning');
   window.addEventListener('resize', drawScene);
-  window.shizuru.dismissLookup(() => { pendingScene = null; });
-  window.shizuru.onScene(scene => {
+  window.shizuru.dismissLookup(() => { pendingScene?.image?.close(); pendingScene = null; });
+  window.shizuru.onScene(async scene => {
+    pendingScene?.image?.close();
     pendingScene = scene;
     if (!scene) {
       drawSubtitle(null, null);
       drawCollection(null);
       context.clearRect(0, 0, canvas.width, canvas.height);
       return;
+    }
+    if (scene.subtitle?.position === 'vm') {
+      // Never tag a bitmap until this very scene has finished decoding.
+      context.clearRect(0, 0, canvas.width, canvas.height);
+      drawSubtitle(null, null);
+      let image;
+      try {
+        const bytes = Uint8Array.fromBase64(scene.subtitle.png);
+        image = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+      } catch { /* Withhold the image and report only the scene token. */ }
+      if (pendingScene !== scene) {
+        image?.close();
+        return;
+      }
+      if (image?.width !== 300 || image.height !== 160) {
+        image?.close();
+        pendingScene = null;
+        window.shizuru.subtitleBounds(scene.token, null, { invalidStrip: true });
+        return;
+      }
+      scene.image = image;
     }
     drawScene();
   });

@@ -36,7 +36,7 @@ def native_cells_in_bounds(cells):
 
 def positioning_source(*, shadow=False, specimens=False, ocr=False, mouse_lookup=None,
                        active_voice=False, notebook=False, battle=False, battle_lookup=False, book=False, profile=False,
-                       quest=False, quest_lookup=False):
+                       quest=False, quest_lookup=False, vm=False):
     names = ("sen3_sample.js", "sen3_active.js")
     if shadow:
         names += ("sen3_shadow.js",)
@@ -55,7 +55,8 @@ def positioning_source(*, shadow=False, specimens=False, ocr=False, mouse_lookup
                                      (battle or battle_lookup, "Battle panel", "sen3_battle.js"),
                                      (book, "Book", "sen3_book.js"),
                                      (profile, "Character profile", "sen3_profile.js"),
-                                     (quest or quest_lookup, "Quest", "sen3_quest.js")):
+                                     (quest or quest_lookup, "Quest", "sen3_quest.js"),
+                                     (vm, "Vantage Masters", "sen3_vm.js")):
         if enabled:
             try:
                 flags += sen3.SCRIPT.with_name(filename).read_text(encoding="utf-8") + "\n"
@@ -456,6 +457,7 @@ class ActivePageDiagnostics:
         self.notebook = self.battle = None
         self.book = ReadingDisplay(self, "book") if book and emit is not None else None
         self.profile = ReadingDisplay(self, "profile") if profile and emit is not None else None
+        self.vm = None
         self.quest = None
         if (quest or quest_lookup) and emit is not None:
             self.quest = ReadingDisplay(self, "quest", lookup=quest_lookup, english=quest)
@@ -484,7 +486,7 @@ class ActivePageDiagnostics:
         diagnostics.ocr = None
         diagnostics.active_voice = False
         diagnostics.notebook = diagnostics.battle = diagnostics.book = diagnostics.profile = None
-        diagnostics.quest = None
+        diagnostics.quest = diagnostics.vm = None
         return diagnostics
 
     @staticmethod
@@ -549,6 +551,8 @@ class ActivePageDiagnostics:
         # The capture host clears the attachment before draining the OCR worker.
         if reason is None:
             self.retire_voice("session-end")
+            if self.vm is not None:
+                self.vm.close()
             for description in (self.notebook, self.battle, self.book, self.profile, self.quest):
                 if description is not None:
                     description.retire("session-end")
@@ -592,6 +596,10 @@ class ActivePageDiagnostics:
 
     def handle(self, payload):
         kind = payload.get("type")
+        if kind in ("vm", "vm-hook"):
+            if self.vm is not None and payload.get("game") == sen3.GAME_ID:
+                self.vm.handle(payload)
+            return
         if kind in ("notebook", "notebook-hook", "battle", "battle-hook", "book", "book-hook",
                     "profile", "profile-hook", "quest", "quest-hook"):
             description = getattr(self, kind.removesuffix("-hook"))

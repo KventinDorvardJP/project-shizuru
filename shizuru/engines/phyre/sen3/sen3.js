@@ -1458,9 +1458,10 @@ function installHooks() {
     optional("active-voice-hook", typeof installActiveVoice === "function" && installActiveVoice);
     const onPass = optional("notebook-hook", typeof installNotebook === "function" && installNotebook);
     optional("battle-hook", typeof installBattle === "function" && installBattle);
-    optional("book-hook", typeof installBook === "function" && installBook);
+    const bookPass = optional("book-hook", typeof installBook === "function" && installBook);
     optional("profile-hook", typeof installProfile === "function" && installProfile);
     optional("quest-hook", typeof installQuest === "function" && installQuest, onPass);
+    optional("vm-hook", typeof installVm === "function" && installVm, bookPass);
     send({ type: "ready" });
     for (const report of observers) send(report);
     if (typeof SHIZURU_MOUSE_EVENT !== "undefined") {

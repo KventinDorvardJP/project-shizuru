@@ -40,6 +40,7 @@ if (!process.versions.electron) {
   const screenshots = collection && process.argv.includes('--screenshots');
   if (collection) process.env.SHIZURU_COLLECTION_ROOT = profile;
   const wheel = selector === 'wheel';
+  const vm = selector === 'vm';
   const composition = selector === 'prefix-composition';
   const subtitleOnly = selector === 'rewrite-only';
   const noSubs = selector === 'rewrite-no-subs';
@@ -148,6 +149,9 @@ if (!process.versions.electron) {
       }
       frame.pixels = frame.kind === 17 ? { marker: pixel(0, 0), body: pixel(width - 25, 25) }
         : frame.kind === 14 ? { hud: pixel(width - 25, 25) }
+        : vm ? { boundary: pixel(1540, 703), guide: pixel(1494, 1019), status: pixel(10, 1070),
+          corner: pixel(1491, 841), backing: pixel(1495, 845), english: pixel(1794, 1004), outside: pixel(1799, 1005),
+          popup: pixel(1510, 530) }
         : collection ? { notice: pixel(width - 25, 25), status: pixel(10, height - 10),
         gutter: pixel(width - 25, 135), article: pixel(155, 80),
         popup: pixel(width - 30, 80), top: pixel(width / 2, Math.round(height * .065)) }
@@ -1100,6 +1104,87 @@ if (!process.versions.electron) {
     if (rewriteCards) await checkIndependentLayers(active, result, panel);
   }
 
+  async function checkVm() {
+    const { preview, png } = require('./vm-fixture.cjs');
+    const show = (id, fields) => backend.send(preview(id, { session_id, ...fields }));
+    assert.ok(viewportWrites, 'VM needs the viewport even without OCR or Auto placement');
+    const start = records.length;
+    backend.send({ type: 'vm-hook', session_id, state: 'ready' });
+    show(25);
+    const gate = await waitFor(3, start, event => event.id > 0);
+    const english = await waitFor(8, start);
+    assert.equal(english.pixels.backing, 0xffefe6d8);
+    assert.equal(english.pixels.english, 0xff123456);
+    assert.equal(english.pixels.outside, 0);
+    assert.equal(english.pixels.boundary, 0);
+    const guide = await waitFor(2, start, event => event.pixels.boundary);
+    assert.ok(guide.pixels.status && guide.pixels.guide && !guide.pixels.english);
+    assert.ok(await lookupContents.executeJavaScript(
+      'context.getImageData(1541, 697, 14, 16).data.every(value => value === 0)'));
+    input(gate.id, true, [], [1559, 702]);
+    const selected = await waitFor(10, start, event => event.request > 0);
+    assert.equal(await lookupContents.executeJavaScript('lookupTarget.textContent'), '野川');
+    await lookupContents.executeJavaScript(`
+      const vmPopup = document.createElement('iframe');
+      vmPopup.className = 'yomitan-popup';
+      Object.assign(vmPopup.style, {position:'fixed', left:'1280px', top:'290px', width:'640px', height:'390px',
+        border:'0', background:'tan'});
+      document.body.append(vmPopup);
+      function vmReply(id) {
+        window.dispatchEvent(new MessageEvent('message', {source:vmPopup.contentWindow,
+          origin:'chrome-extension://fixture', data:{type:'shizuru-yomitan-content', id, query:'野川', ready:true}}));
+      }
+      vmReply(request);
+    `);
+    await waitFor(10, start, event => event.popupWidth === 640 && event.pixels.popup);
+    assert.deepEqual(subtitleCommands(start), [english]);
+    const conflict = records.length;
+    await lookupContents.executeJavaScript("vmPopup.style.top = '630px'");
+    await waitFor(7, conflict);
+    await lookupContents.executeJavaScript("vmPopup.style.top = '290px'");
+    assert.equal((await waitFor(8, conflict)).pixels.english, 0xff123456);
+
+    // Hold a real decoded bitmap over a card change. The older image must
+    // neither reach the presenter nor overwrite the new renderer canvas.
+    await subtitleContents.executeJavaScript(`
+      const decode = window.createImageBitmap.bind(window);
+      let releaseStrip, started;
+      const waiting = new Promise(resolve => { started = resolve; });
+      window.createImageBitmap = async blob => {
+        window.createImageBitmap = decode;
+        const bitmap = await decode(blob);
+        return new Promise(resolve => { releaseStrip = () => resolve(bitmap); started(); });
+      };
+      true;
+    `);
+    const changed = records.length;
+    show(26);
+    await subtitleContents.executeJavaScript('waiting');
+    await waitFor(7, changed);
+    show(27, { card_key: 43, english_png: png(0x78) });
+    assert.equal((await waitFor(8, changed)).pixels.english, 0xff783456);
+    await subtitleContents.executeJavaScript('releaseStrip()');
+    input(gate.id, true, [], [1559, 702]);
+    await lookupContents.executeJavaScript(`vmReply(${selected.request})`);
+    await delay(100);
+    assert.deepEqual(subtitleCommands(changed).map(event => event.kind), [7, 8]);
+    assert.equal(await subtitleContents.executeJavaScript('context.getImageData(1500,850,1,1).data[0]'), 0x78);
+    assert.equal(await lookupContents.executeJavaScript('lookupTarget.textContent'), '');
+    assert.ok(!records.slice(changed).some(frame => frame.kind === 10));
+    const dismissed = records.length;
+    show(27, { state: 'invalidated', reason: 'hidden' });
+    await Promise.all([waitFor(7, dismissed), waitFor(3, dismissed, event => event.id === 0)]);
+    const raw = readFileSync(logPath, 'utf8');
+    assert.doesNotMatch(raw, /iVBOR|english_png|lookup_text|𠮷|野川/);
+    const logs = raw.trim().split('\n').map(line => JSON.parse(line));
+    assert.ok(logs.some(row => row.type === 'vm-selection' && row.input === 'mouse' && row.card_key === 0 &&
+      row.occurrence_id === 25 && row.captured_index === 1 && row.block_index === 0 && row.source === 'estimated'));
+    assert.ok(logs.some(row => row.type === 'vm-popup' && row.request === selected.request &&
+      row.visible && row.matched && row.captured_index === 1));
+    assert.ok(logs.some(row => row.type === 'vm-strip-submitted' && row.occurrence_id === 25 && row.card_key === 0));
+    assert.ok(!logs.some(row => row.type === 'vm-strip-submitted' && row.occurrence_id === 26));
+  }
+
   async function check() {
     open('101');
     const start = records.length;
@@ -1392,7 +1477,7 @@ if (!process.versions.electron) {
     require('node:child_process').spawn = (program, args, options) => {
       if (program.endsWith('Presenter.exe')) {
         if (rewrite) assert.deepEqual(args, ['--rewrite']);
-        else setImmediate(() => tracker.send({ mouseCapability: true, popupWheel: wheel || gameplay }));
+        else setImmediate(() => tracker.send({ mouseCapability: true, popupWheel: wheel || gameplay || vm }));
         return tracker;
       }
       if (args[1] === 'shizuru.sen3_archive') {
@@ -1442,7 +1527,7 @@ if (!process.versions.electron) {
         backend.send({ type: 'session-start', session_id, pid: view.pid, game: rewrite ? 'rewrite' : 'sen3' });
         if (!rewrite || !ost) tracker.send({ ...view, epoch, epoch_ns: '100' });
         if (!rewrite) backend.send({ type: 'mouse-lookup', session_id, state: 'ready' });
-        void (collection ? checkCollection() : rewrite ? checkRewrite() : wheel ? checkWheel() : check()).then(() => {
+        void (collection ? checkCollection() : rewrite ? checkRewrite() : wheel ? checkWheel() : vm ? checkVm() : check()).then(() => {
           const log = readFileSync(logPath, 'utf8').trim().split('\n').map(line => JSON.parse(line));
           assert.equal(log[0].configuration.ost, observeMusic ? true : undefined);
           assert.equal(log[0].configuration.ost_cards, observeMusic ? ost : undefined);
@@ -1461,7 +1546,7 @@ if (!process.versions.electron) {
       });
       return backend;
     };
-    if (rewrite || collection) {
+    if (rewrite || collection || vm) {
       const surface = require('../overlay/surface.cjs');
       const create = surface.createSurface;
       surface.createSurface = (...args) => {
@@ -1472,7 +1557,7 @@ if (!process.versions.electron) {
         } else if (collection && args[1]?.height === 320) {
           assert.ok(!window.isFocusable() && !window.isVisible());
           panelContents = window.webContents;
-        } else if (rewrite) subtitleContents = window.webContents;
+        } else if (rewrite || vm) subtitleContents = window.webContents;
         return window;
       };
     }
@@ -1487,7 +1572,7 @@ if (!process.versions.electron) {
     const flags = collection ? ['--specimens', '--yomitan', ...(gameplay ? ['--gameplay', '--mouse-lookup'] : ['--indices'])]
       : rewrite ? ['--game', 'rewrite', ...(noSubs ? ['--gameplay', '--yomitan'] : subtitleOnly ? ['--gameplay']
       : ['--indices', '--yomitan', '--rewrite-policy', 'record-candidate'])]
-      : ['--indices', '--yomitan', '--mouse-lookup', ...(wheel ? [] : ['--test-target', selector])];
+      : ['--indices', '--yomitan', '--mouse-lookup', ...(wheel ? [] : vm ? ['--subtitle-position', 'bottom'] : ['--test-target', selector])];
     process.argv.splice(2, Infinity, `--control-pipe=${pipe}`, '--full-client', ...(noSubs || collectionNoSubs ? [] : ['--official-english']),
       ...(collection && !gameplay ? [] : ['--log']), ...flags, ...(ost ? ['--ost'] : []),
       ...(terminal ? ['--ost-terminal'] : []));

@@ -115,6 +115,12 @@ The current [quest display](cs3-positioning-contract.md#quests) supplies one nat
 
 The `cs3-quest` worker sends `translation-quest` for the current session and occurrence. One fixed top-center name follows the selected notebook entry, envelope highlight or open sheet. Hover, keyboard lookup and Shift release leave the name alone. Back restores the current envelope selection. The foreground quest owns the subtitle layer even if its name is unavailable. Retirement rejects late results. No quest prose or metadata goes to a translation provider and no quest placement OCR runs. [Record evidence](../investigations/cs3-quests/README.md#official-source-and-presentation) · [Presentation decision](https://github.com/KventinDorvardJP/project-shizuru/issues/59)
 
+### Vantage Masters
+
+With `--official-english`, the [selected match preview](cs3-positioning-contract.md#vantage-masters) uses the English version of the printed strip. The [installed reader](../../shizuru/engines/phyre/sen3/sen3_vm_assets.py) verifies the executable, Japanese card table and Japanese source member. It separately verifies the localized `data/asset/D3D11_us/I_MG08_CARD.pkg` and decodes the top-level `mg08_card.dds.phyre` pixels. For key `k` the 300 × 160 region starts at `(300 × (k mod 6), 2576 + 160 × floor(k / 6))` in top-down coordinates in both textures. Require an occupied slot. Recheck file identity when opening a new display.
+
+The host sends the selected English RGBA strip as lossless PNG with the occurrence. It has no dependency on Japanese position estimates, dictionary results, the dialogue index or subtitle placement OCR. Preserve the complete original image, including printed differences from the enlarged text. A missing or changed English resource suppresses that image independently. The overlay draws it at original size on an opaque backing at (1495, 845) over the deck backs, clear of the deck count and Japanese card. A conflicting lookup popup takes priority. [Source checks and limits](../investigations/cs3-vm-preview/README.md)
+
 ### In-battle monster descriptions
 
 On Japanese Steam build 16668702, `--official-english` enables [a read-only battle reader](../../shizuru/engines/phyre/sen3/sen3_battle.py). Only a qualifying [current panel draw](cs3-positioning-contract.md#in-battle-monster-descriptions) can request this output. The Battle Notebook remains dictionary-only. No dialogue index change, script PC, dictionary match or placement request is needed for the panel.

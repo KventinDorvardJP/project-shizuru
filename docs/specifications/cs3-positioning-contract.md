@@ -146,6 +146,14 @@ On Japanese Steam build 16668702, `--yomitan` and `--official-english` independe
 
 Quest blocks use native positioning only. The observer checks current opaque draws and known menu states. These checks do not detect every possible object drawn later over the game. [Research and qualification limits](../investigations/cs3-quests/README.md) · [Implementation assignment](https://github.com/KventinDorvardJP/project-shizuru/issues/59)
 
+## Vantage Masters
+
+On Japanese Steam build 16668702, `--yomitan` or `--official-english` enables the [selected preview observer](../../shizuru/engines/phyre/sen3/sen3_vm.js). Limit it to the normal right-hand match preview on a foreground 1920 × 1080 borderless client. Require the selection setter, typed owner and panel, active table row, matching seven Japanese fields, held state, opacity and visibility, exact texture dimensions and UVs, and successful sprite return in the same complete draw pass. Opening-hand, deck and enlarged draws cannot establish a preview. The sole admitted Japanese destination is `[1495,1795) × [660,820)`.
+
+The [host](../../shizuru/engines/phyre/sen3/sen3_vm.py) issues one `vm` display with the session, occurrence, capture clock, viewport epoch, card key, strip rectangle and enabled payloads. The occurrence number is independent of the key and dialogue pages. Read the skill body before the ability, or the single magic effect. Each block retains its own scalar offsets and printed line feeds. A line feed contributes no cell. Estimated boxes come from the [audited print](../investigations/cs3-vm-preview/README.md), with no native text measurement or OCR. The existing input gate spans the available blocks and a dictionary query stays inside its selected block. [English](cs3-local-official-english.md#vantage-masters) can appear without blocks.
+
+An unchanged complete redraw renews visibility. A new item, changed binding, missing draw, enlargement, interrupted pass, timeout or detach retires the old preview. The overlay rejects earlier displays, clears the input gate and popup on replacement, and hides both layers on focus or viewport loss. A fresh complete draw in the new foreground epoch can reopen the same card with a new occurrence. A delayed dictionary response or image decode cannot restore it.
+
 ## Lookup projection
 
 `lookup_text` contains the captured text with confirmed invisible command spans removed. An optional `lookup_indices` array maps each projected scalar index back to its captured scalar index. An absent array means the identity mapping. Authored newlines remain in both index spaces and are flattened in the Yomitan DOM adapter for scanning across rows. The adapter converts the selected projected scalar to UTF-16 at the DOM boundary, so supplementary characters retain their correct offsets.

@@ -292,6 +292,7 @@ function installBook(image, captureTime) {
         return at(rva);
     }
 
+    let afterPass;
     const rowCall = guard(0x458bad, "e8 de 82 ea ff");
     const selected = () => frame ?? current;
     const close = c => { if (selected()?.menu.equals(c.rcx)) retire("menu-close"); };
@@ -314,11 +315,16 @@ function installBook(image, captureTime) {
             }],
             [0x398475, "48 89 6c 24 10", close],
             [0x398710, "48 89 5c 24 08", close],
-            [0x2e31dd, "49 8b e3 41 5f", finishPass],
+            [0x2e31dd, "49 8b e3 41 5f", (c, threadId) => {
+                finishPass();
+                afterPass?.(c, threadId);
+            }],
         ]) listeners.push(Interceptor.attach(guard(rva, signature), observe(callback)));
         Interceptor.flush();
     } catch (error) {
         for (const listener of listeners) listener.detach();
         throw error;
     }
+    // Share this guarded FieldMap exit with the optional VM observer.
+    return callback => { afterPass = callback; };
 }

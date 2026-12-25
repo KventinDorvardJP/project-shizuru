@@ -93,7 +93,9 @@ const frameTiming = { scenes_painted: 0, bitmaps_sent: 0, bytes_sent: 0,
   equivalent_updates_skipped: 0 };
 
 function sendViewport(snapshot) {
-  if ((!rewrite && !values.specimens && !values.ocr && !autoSubtitles) || stopping) return;
+  // The VM observer renews a selected preview on a fresh foreground epoch,
+  // including dictionary-only and fixed-position English sessions.
+  if ((!rewrite && !values.specimens && !values.ocr && !state.options.lookup && !state.options.subtitlePosition) || stopping) return;
   if (snapshot) viewportPending = rewrite ? { ...snapshot, session_id: state.session.session_id } : snapshot;
   if (!backendChild || viewportWriting || !viewportPending) return;
   const current = viewportPending;
@@ -381,6 +383,7 @@ function readingIdentity() {
   const description = state.description;
   const block = selectedBlock();
   return description ? { session_id, surface: description.type, occurrence_id: description.occurrence_id,
+    ...(state.vm ? { card_key: state.vm.card_key } : {}),
     ...(block ? { block_index: block.block_index } : {}) }
     : { session_id, page_id: state.page.page_id };
 }
@@ -416,7 +419,7 @@ function update() {
   }
   const selection = lookup.selection();
   const next = state.scene(selection, undefined, { lookupHeld: targetLookupHeld, lookupBlocked: !lookup.page,
-    logInterrupted: collection && log.fd === undefined });
+    logInterrupted: collection && log.fd === undefined, popupBounds: lookup.popupBounds });
   const key = next?.overlayKey ?? null;
   if ((overlayLayer.scene?.key ?? null) !== key) {
     const targetKey = next?.target ? lookup.page.key : undefined;
@@ -433,7 +436,7 @@ function update() {
     // renderer won't repeat an unchanged popup's bounds for that selection.
     const previous = selection && overlayLayer.scene?.selection?.id === selection.id ? overlayLayer.scene : null;
     renderLayer(overlayLayer, next && { ...next, targetKey, subtitle: null, subtitlePage: undefined, collection: null,
-      lookupGate: lookup.gate, lookupHold, wheel: Boolean(wheel), watchPopup: Boolean(wheel || collection),
+      lookupGate: lookup.gate, lookupHold, wheel: Boolean(wheel), watchPopup: Boolean(wheel || collection || state.vm?.subtitle),
       popupRect: wheel ? previous?.popupRect : null, collectionPopup: previous?.collectionPopup }, key);
   }
   if (collection) updateCollection(next);
@@ -452,7 +455,7 @@ function suppressFrame(layer, reason) {
     return;
   }
   const session = state.session.session_id;
-  const description = layer === overlayLayer && state.description;
+  const description = layer === overlayLayer ? state.description : state.vm;
   const label = description ? readingLabel() : `page ${state.page?.page_id ?? '—'}`;
   overlayMessage(`Overlay suppressed (session ${session} ${label}): ${reason}.`);
   if (!description) log?.suppression(session, state.page?.page_id, reason);
@@ -560,6 +563,10 @@ function paint(layer, image) {
   }
   tracker.stdin.write(bitmap, error => {
     writingFrame = false;
+    if (!error && !stopping && layer.scene === scene && scene.subtitle?.position === 'vm' && state.vm) {
+      log?.record('vm-strip-submitted', { session_id: state.session.session_id, occurrence_id: state.vm.occurrence_id,
+        card_key: state.vm.card_key, viewport_epoch: scene.epoch, left: scene.subtitle.left, top: scene.subtitle.top });
+    }
     if (!stopping && layer === subtitleLayer && scene.subtitlePage && layer.scene === scene) {
       if (error) scene.frameError = 'presenter-write-failed';
       else scene.submitted = true;
@@ -594,6 +601,10 @@ async function stop(code) {
   music?.reset();
   if (music && tracker?.stdin.writable) conceal(musicLayer);
   if (collection && tracker?.stdin.writable) conceal(collectionLayer);
+  if (state.vm && tracker?.stdin.writable) {
+    conceal(overlayLayer);
+    conceal(subtitleLayer);
+  }
   if ((rewrite ? state.map : lookup.page) && tracker?.stdin.writable) command(3);
   if (lookup.setPage(null) && surface && !surface.isDestroyed() && !surface.webContents.isDestroyed()) {
     surface.webContents.send('dismiss-lookup');
@@ -703,7 +714,7 @@ async function start() {
     scrollPopup = require('./yomitan.cjs').attachPopup(contents, runtime, overlayMessage);
     contents.ipc.on('lookup-popup', (event, popup) => {
       if (stopping || event.senderFrame !== contents.mainFrame || mapExpired() ||
-          !lookup.setPopup(popup.id, popup.visible)) return;
+          !lookup.setPopup(popup.id, popup.visible, popup.bounds)) return;
       if (collection && overlayLayer.scene?.selection?.id === popup.id) {
         overlayLayer.scene.collectionPopup = popup.visible ? popup.bounds : null;
         moveCollection();
@@ -726,8 +737,17 @@ async function start() {
           form, source: state.page.position_source, request: popup.id, visible: popup.visible });
       }
       if (state.description) {
-        log?.record(`${state.description.type}-popup`, { ...readingIdentity(), request: popup.id, visible: popup.visible });
+        const details = { ...readingIdentity(), request: popup.id, visible: popup.visible };
+        if (state.vm && popup.visible) {
+          // Record evidence of correspondence without logging either string.
+          const { text, box } = lookup.selection();
+          const suffix = Array.from(text).slice(box.index).join('').replace(/[\r\n]/gu, '');
+          details.captured_index = box.index;
+          details.matched = typeof popup.query === 'string' && popup.query.length > 0 && suffix.startsWith(popup.query);
+        }
+        log?.record(`${state.description.type}-popup`, details);
       }
+      if (state.vm?.subtitle) update();
       if (popup.visible) {
         const label = state.description ? readingLabel() : popup.query;
         overlayMessage(`Yomitan result ${popup.id}: ${label} at ${JSON.stringify(popup.bounds)}.`, true);
@@ -750,6 +770,7 @@ async function start() {
     const renderer = layer.surface.webContents;
     if (layer === subtitleLayer && !rewrite) renderer.ipc.on('subtitle-bounds', (event, id, bounds, decision, visibleBox) => {
       if (!stopping && event.senderFrame === renderer.mainFrame && layer.scene?.token === id) {
+        if (decision?.invalidStrip) return suppressFrame(layer, 'VM English image unavailable');
         layer.scene.subtitleBounds = bounds;
         layer.scene.visibleBox = visibleBox;
         updateMusic();
@@ -958,6 +979,26 @@ async function start() {
         update();
         overlayMessage(`Mouse lookup unavailable (${event.reason}). Keyboard lookup remains available.`);
       } else enableMouseIfReady();
+      return;
+    }
+    if (event.type === 'vm' || event.type === 'vm-hook') {
+      if (stopping || !state.session || event.session_id !== state.session.session_id) return;
+      // Never spread the payload into logs. It contains both private text and
+      // the original localized pixels, neither of which belongs in diagnostics.
+      const { type, session_id, state: status, reason, occurrence_id, captured_ns, viewport_epoch, card_key } = event;
+      const detail = { session_id, state: status, reason, occurrence_id, captured_ns, viewport_epoch, card_key };
+      if (type === 'vm') {
+        const previous = state.vm;
+        state.backend(event);
+        if (status === 'displayed') {
+          const vm = state.vm !== previous ? state.vm : null;
+          Object.assign(detail, { accepted: Boolean(vm), position_source: vm?.position_source,
+            block_count: vm?.blocks.length, cell_count: vm?.cells.length, english: Boolean(vm?.subtitle) });
+        }
+        update();
+      }
+      log?.record(type, detail);
+      console.error(JSON.stringify({ type, ...detail }));
       return;
     }
     if (['notebook', 'notebook-hook', 'notebook-ocr', 'notebook-native',

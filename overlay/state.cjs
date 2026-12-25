@@ -1,7 +1,8 @@
 const MAX_WIDTH = 1920;
 const MAX_HEIGHT = 1080;
 const NATIVE_FAILURE_NOTICE_MS = 2500;
-const DESCRIPTION_LABELS = { notebook: 'Notebook', battle: 'Battle', book: 'Book', profile: 'Profile', quest: 'Quest' };
+const DESCRIPTION_LABELS = { notebook: 'Notebook', battle: 'Battle', book: 'Book', profile: 'Profile', quest: 'Quest', vm: 'VM' };
+const { vmPreview, vmSubtitle, vmViewport } = require('./vm.cjs');
 const prefixCompositions = require('../shizuru/engines/phyre/sen3/sen3_prefix_compositions.json');
 
 function pendingTier(total) {
@@ -131,6 +132,21 @@ class OverlayState {
     }
     if (event.type === 'position-native') {
       this.nativeFailure(event, now);
+      return;
+    }
+    if (event.type === 'vm') {
+      // A preview arrives in one event. A rejected replacement or a retirement
+      // still consumes its ID, so a late copy cannot reopen an old target.
+      const id = event.occurrence_id;
+      if ((!this.options.lookup && !this.options.subtitlePosition) ||
+          !Number.isSafeInteger(id) || id <= 0 || id < this.lastDescriptionId.vm) return;
+      if (event.state === 'invalidated') {
+        this.lastDescriptionId.vm = id;
+        this.vm = null;
+      } else if (event.state === 'displayed' && id > this.lastDescriptionId.vm) {
+        this.lastDescriptionId.vm = id;
+        this.vm = vmPreview(event, this.view, this.options);
+      }
       return;
     }
     if (event.type === 'translation-battle' || event.type === 'translation-quest') {
@@ -271,6 +287,7 @@ class OverlayState {
     if (view.revision === this.revision && view.pid === this.session?.pid &&
         (!this.view || view.epoch >= this.view.epoch)) {
       this.view = view;
+      if (this.vm && (!vmViewport(view) || this.vm.viewport_epoch !== view.epoch)) this.vm = null;
       for (const surface of Object.keys(DESCRIPTION_LABELS)) {
         if (this[surface] && this[surface].openedNs <= BigInt(view.epoch_ns)) this[surface] = null;
       }
@@ -291,7 +308,7 @@ class OverlayState {
   // A displayed description owns lookup even while OCR is pending. Dialogue
   // keeps its own positioning, translation and retirement state underneath.
   get description() {
-    return this.quest ?? this.notebook ?? this.battle ?? this.book ?? this.profile;
+    return this.vm ?? this.quest ?? this.notebook ?? this.battle ?? this.book ?? this.profile;
   }
 
   get reading() {
@@ -429,8 +446,9 @@ class OverlayState {
     return { text: result.text, position: 'top' };
   }
 
-  scene(selection = null, now = performance.now(), { lookupHeld = false, lookupBlocked = false, logInterrupted = false } = {}) {
-    const { view, reading: page, session, options } = this;
+  scene(selection = null, now = performance.now(), { lookupHeld = false, lookupBlocked = false,
+    logInterrupted = false, popupBounds = null } = {}) {
+    const { view, reading: page, session, options, vm } = this;
     if (!session || !view) return null;
     // A debug panel can explain a missing operator confirmation in an otherwise suitable window.
     const viewport = viewportStatus(view, true);
@@ -448,18 +466,20 @@ class OverlayState {
     if (suppression) selection = null;
     const notice = !this.description && !suppression && this.notice?.epoch === view.epoch && now < this.notice.expires
       ? this.notice : null;
-    // The foreground quest owns the layer even while its name is unavailable.
-    // Hover, block arrivals and dialogue placement cannot change the selection.
-    const ordinary = this.quest ? null : this.subtitle();
-    const voice = this.quest ? null : this.fixedSubtitle(this.activeVoice);
-    const subtitle = this.quest ? this.fixedSubtitle(this.quest) : ordinary ?? voice ?? this.fixedSubtitle(this.battle);
+    // A foreground preview or quest owns the English layer, even when its
+    // resource is unavailable. Keep the underlying dialogue independent.
+    const foreground = vm ?? this.quest;
+    const ordinary = foreground ? null : this.subtitle();
+    const voice = foreground ? null : this.fixedSubtitle(this.activeVoice);
+    const subtitle = vm ? vmSubtitle(vm, popupBounds) : this.quest ? this.fixedSubtitle(this.quest)
+      : ordinary ?? voice ?? this.fixedSubtitle(this.battle);
     const target = lookupBlocked ? null : this.testTarget();
     const targetBanner = target && !lookupHeld && !selection ? `${target} · Page ${page.page_id}` : null;
     const collection = this.collection && logInterrupted ? { ...this.collection, logInterrupted } : this.collection;
     if (!options.status && !cells.length && !selection && !notice && !subtitle && !collection) return null;
     const overlayIdentity = [this.revision, view.epoch, selection?.id, notice?.expires];
     const subtitleKey = subtitle && JSON.stringify([this.revision, view.epoch,
-      this.quest ? this.readingId : ordinary ? this.page.page_id :
+      foreground ? this.readingId : ordinary ? this.page.page_id :
         voice ? `active-voice:${this.activeVoice.id}` : `battle:${this.battle.occurrence_id}`,
       subtitle.position, subtitle.text, options.status]);
     if (!options.gameplay) overlayIdentity.push(this.readingId, this.readingRevision, outcome, binding, detail,
@@ -478,6 +498,7 @@ class OverlayState {
       height: view.Height,
       boundaries: options.boundaries,
       indices: options.indices,
+      ...(vm && eligible && options.indices ? { vmRows: vm.rows } : {}),
       cells,
       selection,
       target,
@@ -488,10 +509,11 @@ class OverlayState {
       subtitle,
       status: options.status ? [
         `Session ${session.session_id}   ${this.description
-          ? `${DESCRIPTION_LABELS[page.type]} ${page.occurrence_id}` : `Page ${page?.page_id ?? '—'}`}`,
+          ? `${DESCRIPTION_LABELS[page.type]} ${page.occurrence_id}` : `Page ${page?.page_id ?? '—'}`}${vm ? `   Key ${vm.card_key}` : ''}`,
         `Backend ${outcome}${page?.position_source === 'ocr' ? ' (OCR)' : page?.position_source === 'mixed' ? ' (native + OCR)' : ''}   Cells ${page?.cells?.length ?? 0}   Visits ${page?.visits ?? '—'}   Dismissal ${binding}`,
         `Overlay ${suppression ?? (eligible ? 'eligible' : 'waiting for bound cells')}   ${viewport}   ${view.Width}×${view.Height}   DPI ${view.Dpi}`,
-        'Native visibility unverified',
+        !vm ? 'Native visibility unverified' : !vm.cells.length ? 'VM English only'
+          : `VM estimated positions   ${selection ? `Block ${selection.box.blockIndex}   Index ${selection.box.index}` : 'No selection'}`,
         ...(detail ? [`Backend detail ${detail}`] : []),
         ...(options.testTarget ? [`Test target ${options.testTarget}   ${target ?? 'Waiting'}   Source ${page?.position_source ?? '—'}`] : []),
       ] : null,

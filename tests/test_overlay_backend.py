@@ -697,8 +697,9 @@ class OverlayBackendTests(unittest.TestCase):
         with (
             patch.object(overlay_backend.sys, "stdout", protocol),
             patch.object(overlay_backend.sys, "stderr", io.StringIO()),
-            patch.object(overlay_backend.sys, "stdin", Mock()),
-            patch.object(overlay_backend.os, "read", return_value=b""),
+            # Lookup now receives viewport snapshots even with OCR disabled.
+            TemporaryFile() as stdin,
+            patch.object(overlay_backend.sys, "stdin", stdin),
             patch.object(overlay_backend, "Thread", thread),
             patch.object(overlay_backend, "run_capture", side_effect=capture),
         ):

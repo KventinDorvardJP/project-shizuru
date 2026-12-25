@@ -57,6 +57,7 @@ class LookupState {
     if (position === this.position) return;
     this.position = position;
     this.popup = false;
+    this.popupBounds = null;
     this.request++;
   }
 
@@ -122,9 +123,10 @@ class LookupState {
     return this.popup ? scroll : 0;
   }
 
-  setPopup(id, visible) {
+  setPopup(id, visible, bounds) {
     if (this.position < 0 || id !== this.request) return false;
     this.popup = visible;
+    this.popupBounds = visible ? bounds ?? {} : null;
     return true;
   }
 
