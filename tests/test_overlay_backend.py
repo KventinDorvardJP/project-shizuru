@@ -1,6 +1,8 @@
 import io
 import json
+import math
 import os
+import sys
 from dataclasses import replace
 from pathlib import Path
 from queue import Queue
@@ -73,6 +75,38 @@ class OverlayBackendTests(unittest.TestCase):
                     self.assertIs(capture.call_args.kwargs["ost"], True)
                 else:
                     self.assertNotIn("ost", capture.call_args.kwargs)
+
+    def test_rewrite_card_scheduling_leaves_other_modes_and_shorter_intervals_alone(self):
+        with (patch.object(overlay_backend, "Thread"), patch.object(overlay_backend, "run_capture"),
+              patch.object(sys, "getswitchinterval", return_value=0.005) as interval,
+              patch.object(sys, "setswitchinterval") as change):
+            for options in ({}, {"english": "strict"}, {"english": "strict", "ost": True},
+                            {"english": "strict", "ost_cards": True}, {"ost": True, "ost_cards": True}):
+                overlay_backend.run_rewrite_overlay_backend(None, **options)
+            overlay_backend.run_overlay_backend(None, ost=True, ost_cards=True, official_index="fixture")
+            for prior in (0.0005, 0.001):
+                interval.return_value = prior
+                overlay_backend.run_rewrite_overlay_backend(None, ost=True, ost_cards=True, english="strict")
+            change.assert_not_called()
+
+    def test_rewrite_cards_with_english_restore_exact_interval_on_return_and_interrupt(self):
+        self.addCleanup(sys.setswitchinterval, math.nextafter(sys.getswitchinterval(), math.inf))
+        sys.setswitchinterval(0.007)  # The float returned by CPython is just below 7 ms.
+        prior = sys.getswitchinterval()
+        observed = []
+
+        def capture(*args, **kwargs):
+            observed.append(sys.getswitchinterval())
+            if len(observed) == 2:
+                raise KeyboardInterrupt
+
+        with (patch.object(overlay_backend, "Thread"), patch.object(overlay_backend, "run_capture", capture)):
+            overlay_backend.run_rewrite_overlay_backend(None, ost=True, ost_cards=True, english="strict")
+            self.assertEqual(sys.getswitchinterval(), prior)
+            with self.assertRaises(KeyboardInterrupt):
+                overlay_backend.run_rewrite_overlay_backend(None, ost=True, ost_cards=True, english="record-candidate")
+            self.assertEqual(sys.getswitchinterval(), prior)
+        self.assertEqual(observed, [0.001, 0.001])
 
     def test_music_records_keep_same_track_variants_across_renewals(self):
         rows, lines = [], []

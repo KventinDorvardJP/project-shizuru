@@ -45,7 +45,8 @@ if (!process.versions.electron) {
   const noSubs = selector === 'rewrite-no-subs';
   const rewrite = selector === 'rewrite' || subtitleOnly || noSubs;
   const oldPresenter = rewrite && process.argv.includes('--old-presenter');
-  const rewriteCards = rewrite && ost && !oldPresenter;
+  const oldMusic = rewrite && process.argv.includes('--old-music');
+  const rewriteCards = rewrite && ost && !oldPresenter && (!oldMusic || noSubs);
   const setPath = app.setPath.bind(app);
   app.setPath = (key, value) => setPath(key, key === 'userData' ? profile : value);
 
@@ -87,7 +88,7 @@ if (!process.versions.electron) {
     if (!frame) {
       assert.equal(bytes.length, 16);
       const [kind, id, width, height] = [0, 4, 8, 12].map(offset => bytes.readInt32LE(offset));
-      if (oldPresenter) assert.ok(kind < 16, 'an old presenter must never receive music commands');
+      if (rewrite && !rewriteCards) assert.ok(kind < 16, 'unsupported presenter received music commands');
       frame = { kind, id, width, height };
       if ([2, 4, 8, 9, 10, 11, 12, 14, 17, 18].includes(kind)) return;
       if (kind === 0) overlayPixels = null;
@@ -139,6 +140,7 @@ if (!process.versions.electron) {
       assert.equal(bytes.length, width * height * 4);
       const pixel = (x, y) => bytes.readUInt32LE(4 * (y * width + x));
       if (frame.kind === 17) card = { ...frame, bytes };
+      else if (frame.kind === 12) subtitlePixels = bytes;
       else if (collection) {
         if (frame.kind === 14) panel = { ...frame, bytes };
         else if (frame.kind === 8) subtitlePixels = bytes;
@@ -180,7 +182,8 @@ if (!process.versions.electron) {
   let hold = 0;
   let session_id = rewrite ? '0123456789abcdef'.repeat(2) : 'subtitle-fixture';
   const view = rewrite ? { pid: 123, revision, State: 'windowed', subtitleLayer: true, rewriteInput: true,
-    rewriteSubtitles: true, musicLayer: !oldPresenter, rewriteMusicPlacement: !oldPresenter,
+    rewriteSubtitles: true, musicLayer: !oldPresenter,
+    ...(oldMusic ? { rewriteMusicPlacement: true } : oldPresenter ? {} : { rewriteMusicAboveEnglish: true }),
     hwnd: '100', X: 0, Y: 0, Width: 1280, Height: 720, Dpi: 96 }
     : { pid: 123, revision, State: 'fullscreen-window', subtitleLayer: true, collectionLayer: true, musicLayer: true,
     X: 0, Y: 0, Width: 1920, Height: 1080, Dpi: 96 };
@@ -713,11 +716,11 @@ if (!process.versions.electron) {
     await delay(noSubs ? 280 : 30);
     const last = noSubs ? track('rewrite:BGM001') : observed;
     tracker.send({ ...view, epoch: ++epoch, epoch_ns: '100' });
-    if (oldPresenter) return;
+    if (!rewriteCards) return;
     const frame = await waitFor(17, first);
     assert.equal(frame.until, observed + 5000);
     assert.equal(frame.expires, last + 500);
-    assert.deepEqual([frame.width, frame.height, frame.offset], [400, 108, noSubs || subtitleOnly ? 12 : 56]);
+    assert.deepEqual([frame.width, frame.height, frame.offset], [400, 108, noSubs || subtitleOnly ? 12 : 70]);
     await inspectCard();
     const next = records.length;
     track('rewrite:BGM001');
@@ -795,9 +798,9 @@ if (!process.versions.electron) {
       tracker.send({ ...view, epoch: ++epoch, epoch_ns: '500', ...(scaled ? {
         X: -1750, Width: 1600, Height: 900, rewriteClient: { width: 1280, height: 720, awareness: 0, monitorDpi: 120 },
       } : {}) });
-      let y = scaled ? 700 : 560;
-      const sample = () => active('sampled', { position_revision: 1, position_source: 'native', dismissal_bound: true,
-        lookup_text: subtitleOnly ? undefined : '日', cells: [{ index: 0, x: 400, y, width: 30, height: 30 }] });
+      const sample = (y = scaled ? 700 : 560, height = 30) => active('sampled', {
+        position_revision: 1, position_source: 'native', dismissal_bound: true,
+        lookup_text: subtitleOnly ? undefined : '日', cells: [{ index: 0, x: 240, y, width: 30, height }] });
       let key = 'before-page';
       const reads = coverReads;
       const start = records.length;
@@ -825,76 +828,69 @@ if (!process.versions.electron) {
         assert.deepEqual(frames.map(row => row.type), ['music-frame', 'music-resume']);
         assert.equal(frames[0].sequence, frames[1].sequence);
 
-        // A new track qualifies on an existing map. English arrives later.
-        // Force paint to beat the measurement on the second pass.
+        // The resumed card now meets wrapped English. Check alpha from
+        // both real bitmaps inside the same client area, in either order.
         const text = 'A longer translation wrapping across the upper left quarter. '.repeat(5);
-        for (const late of [false, true]) {
-          if (late) {
-            active('invalidated');
-            page_id++;
-            active('pending');
-            sample();
-          }
-          const changed = records.length;
-          key = late ? 'paint-first' : 'bounds-first';
-          const observed = track(key);
-          const submitted = await waitFor(17, changed);
-          const ipc = subtitleContents.ipc;
-          const [deliver] = ipc.listeners('subtitle-bounds');
-          let held;
-          const holdBounds = (...args) => { held = args; };
-          if (late) {
-            ipc.off('subtitle-bounds', deliver);
-            ipc.on('subtitle-bounds', holdBounds);
-          }
-          const english = records.length;
-          try {
-            result({ text });
-            const shown = await waitFor(12, english);
-            const measured = await panel();
-            assert.ok(measured.overflow <= 1 && measured.notice === 'none' && measured.lineCount >= 3);
-            const moved = records.slice(english, records.indexOf(shown)).filter(row => row.kind === 18).at(-1);
-            assert.ok(moved && moved.width === submitted.token && moved.height === card.offset);
-            assert.ok(card.offset >= Math.floor(measured.bottom) + 8 && card.offset <= Math.ceil(measured.bottom) + 8);
-            assert.ok(card.offset + card.height > shown.height / 3 && card.offset + card.height <= y - 8);
-            if (late) {
-              assert.ok(held);
-              // A delayed result for that token cannot replace pixel bounds.
-              deliver(...held.slice(0, 4), { left: 0, top: 0, right: 1200, bottom: y });
-              y = Math.ceil(measured.bottom) + 20;
+        const inset = scaled ? 18 : 12;
+        const anchor = subtitleOnly ? inset : 70;
+        const english = records.length;
+        assert.equal(subtitleContents.ipc.listenerCount('subtitle-bounds'), 0);
+        result({ text });
+        const shown = await waitFor(12, english);
+        const measured = await panel();
+        assert.equal(measured.text, text);
+        assert.ok(measured.overflow <= 1 && measured.notice === 'none' && measured.lineCount >= 3);
+        function checkOverlap() {
+          assert.equal(card.offset, anchor);
+          for (let y = 0; y < card.height; y++) {
+            for (let x = 0; x < card.width; x++) {
+              if (card.bytes[4 * (y * card.width + x) + 3] &&
+                  subtitlePixels[4 * ((y + anchor) * shown.width + inset + x) + 3]) return;
             }
-            track(key);
-            assert.equal(card.until, observed + 5000);
-            assert.equal(card.token, submitted.token);
-            assert.ok(!records.slice(english).some(row => row.kind === 16 || row.kind === 17));
-          } finally {
-            if (late) {
-              ipc.off('subtitle-bounds', holdBounds);
-              ipc.on('subtitle-bounds', deliver);
-            }
+          }
+          assert.fail('real card and English bitmaps did not overlap');
+        }
+        function checkAnchored(from, token, until) {
+          assert.equal(card.offset, anchor);
+          assert.equal(card.token, token);
+          assert.equal(card.until, until);
+          for (const row of records.slice(from)) {
+            assert.ok(row.kind !== 16 && row.kind !== 17, 'English cleared or restarted music');
+            if (row.kind === 18) assert.deepEqual([row.width, row.height], [token, anchor]);
           }
         }
+        checkOverlap();
+        checkAnchored(english, initial.token, qualified + 5000);
+        assert.equal(coverReads, reads + 1);
+        const underlying = subtitlePixels;
+        const end = records.length;
+        key = null;
+        track(key);
+        await waitFor(16, end);
+        assert.equal(card, null);
+        assert.equal(subtitlePixels, underlying);
+        key = 'after-english';
+        const observed = track(key);
+        const submitted = await waitFor(17, end);
+        checkOverlap();
+        assert.equal(subtitlePixels, underlying);
+        assert.ok(!records.slice(end).some(row => row.kind === 7 || row.kind === 12));
+        const withdrawal = records.length;
+        result({ state: 'unavailable', reason: 'storage-changed' });
+        await waitFor(7, withdrawal);
+        track(key);
+        await waitFor(11, records.length);
+        checkAnchored(withdrawal, submitted.token, observed + 5000);
 
-        // The same text leaves no room between English and the new map.
-        // Yield before presenting English and never revive upon withdrawal.
+        // Japanese cells remain protected even without English.
         active('invalidated');
         page_id++;
         active('pending');
-        sample();
-        const changed = records.length;
-        key = 'conflict';
-        track(key);
-        await waitFor(17, changed);
+        sample(110, 100);
         const conflict = records.length;
-        result({ text });
-        const english = await waitFor(12, conflict);
-        assert.ok(records.slice(conflict, records.indexOf(english)).some(row => row.kind === 16));
-        assert.equal(card, null);
-        const end = records.length;
-        result({ state: 'unavailable', reason: 'storage-changed' });
-        await waitFor(7, end);
-        track(key);
-        await waitFor(11, records.length);
+        key = 'japanese-conflict';
+        track(key, { cover: null });
+        await delay(160);
         assert.ok(!records.slice(conflict).some(row => row.kind === 17));
       } finally {
         clearInterval(map);
@@ -1025,10 +1021,10 @@ if (!process.versions.electron) {
       assert.equal(long.notice, '"TEXT CLIPPED"');
       if (rewriteCards) {
         assert.ok(long.left < 412);
-        const blocked = records.length;
+        const clipped = records.length;
         track('clipped-subtitle');
-        await delay(160);
-        assert.ok(!records.slice(blocked).some(row => row.kind === 17), 'tall English has priority');
+        assert.equal((await waitFor(17, clipped)).offset, subtitleOnly ? 12 : 70);
+        assert.ok(!records.slice(clipped).some(row => row.kind === 7 || row.kind === 12));
       }
       const lost = records.length;
       tracker.send({ ...view, State: 'background', epoch: ++epoch, epoch_ns: '200' });
@@ -1058,7 +1054,7 @@ if (!process.versions.electron) {
           assert.ok(candidate.left < 514);
           track('scaled');
           const large = await waitFor(17, scaled, row => row.id === epoch);
-          assert.deepEqual([large.width, large.height, large.offset], [496, 128, Math.ceil(candidate.bottom) + 8]);
+          assert.deepEqual([large.width, large.height, large.offset], [496, 128, 70]);
           await inspectCard();
         }
         input(english.id, true, [], [338, 719]);
@@ -1452,8 +1448,10 @@ if (!process.versions.electron) {
           assert.equal(log[0].configuration.ost_cards, observeMusic ? ost : undefined);
           if ((musicTest && ost) || rewriteCards) assert.ok(log.some(row => row.type === 'music-frame' && row.art_supplied));
           else assert.ok(!records.some(row => [16, 17, 18].includes(row.kind)));
-          if (oldPresenter && ost) assert.ok(log.some(row => row.source === 'overlay' &&
+          if (rewrite && ost && !rewriteCards) assert.ok(log.some(row => row.source === 'overlay' &&
             /OST cards unavailable.*npm.cmd --prefix overlay run build:native.*terminal announcements/.test(row.message)));
+          if (oldMusic && !noSubs && ost) assert.ok(log.some(row => row.source === 'overlay' &&
+            /to show Rewrite\+ cards above English/.test(row.message)));
           assert.equal(log.filter(row => row.type === 'console' && row.source === 'backend' &&
             row.stream === 'stderr' && row.message === marker).length, observeMusic ? 1 : 0);
           clearTimeout(timeout);

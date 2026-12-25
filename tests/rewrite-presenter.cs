@@ -236,7 +236,7 @@ internal static class Fixture
         events.GetStringBuilder().Clear();
         tracker.SetTarget(42, 1);
         Check(events.ToString().Contains("\"musicLayer\":true"), "missing card capability");
-        Check(events.ToString().Contains($"\"rewriteMusicPlacement\":{(rewrite ? "true" : "false")}"), "incorrect placement capability");
+        Check(events.ToString().Contains($"\"rewriteMusicAboveEnglish\":{(rewrite ? "true" : "false")}"), "incorrect stacking capability");
 
         void Send(int kind = 17, int epoch = 1, int token = 1, int top = 12,
             int limit = 5000, int evidence = 2500, bool large = false, Action? duringRead = null)
@@ -263,7 +263,7 @@ internal static class Fixture
         Send(epoch: 0);
         Send(large: true);
         Send(top: -1);
-        Send(top: rewrite ? 613 : 133);
+        Send(top: 133);
         Send(limit: -1);
         Send(evidence: 50, duringRead: () => Thread.Sleep(80));
         Check(LayeredOverlay.Latest is null, "stale or wrong-size card reached the window");
@@ -281,13 +281,49 @@ internal static class Fixture
         Send(16);
         Send(18);
         Check(!card.Shown, "renewal revived cleared card");
-        if (rewrite)
+        void Stacking(int epoch)
         {
-            Send(top: 202);
-            Check(card.Shown && card.Origin == new Point(56, 243), "missing card below wrapped English");
-            Send(18, top: 613);
-            Check(!card.Shown, "720p card clipped by client");
+            var session = Guid.NewGuid().ToString("N");
+            using var mapping = MemoryMappedFile.CreateNew($@"Local\ShizuruRewrite-{session}", 4);
+            using var permit = mapping.CreateViewAccessor();
+            permit.Write(0, 1u);
+            var (width, height) = (Win32.Physical.X, Win32.Physical.Y);
+            void English(byte sample)
+            {
+                tracker.RenewRewriteMap(epoch, epoch, false, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 300);
+                using var stream = new MemoryStream();
+                using var writer = new BinaryWriter(stream);
+                foreach (var value in new[] { 12, epoch, width, height, 1 }) writer.Write(value);
+                writer.Write(Convert.FromHexString(session));
+                var pixels = new byte[width * height * 4];
+                pixels[0] = sample;
+                writer.Write(pixels);
+                stream.Position = 0;
+                Program.ReadCommands(stream, window, tracker);
+                Check(tracker.ExitCode == 0 && subtitles.Shown && subtitles.Sample == sample, "missing subtitle");
+            }
+            foreach (var musicFirst in new[] { true, false })
+            {
+                Send(16);
+                tracker.ConcealSubtitles();
+                if (!musicFirst) English(1);
+                Send(epoch: epoch, large: width == 1600, limit: 230);
+                var origin = card.Origin;
+                int paints = card.Presentations, clears = card.Conceals;
+                if (musicFirst) English(1);
+                Check(card.Shown && card.Opacity < 255 && subtitles.PlaceBelow == card, "missing order during fade");
+                tracker.ConcealSubtitles();
+                English(2);
+                Check(card.Shown && card.Conceals == clears && card.Presentations == paints && card.Origin == origin &&
+                    subtitles.PlaceBelow == card, "English replacement moved, cleared or restarted the card");
+                int englishPaints = subtitles.Presentations;
+                Send(16);
+                Check(!card.Shown && subtitles.Shown && subtitles.Sample == 2 && subtitles.Presentations == englishPaints,
+                    "card removal altered the underlying English");
+            }
+            tracker.SetLookupGate(0, 0);
         }
+        if (rewrite) Stacking(1);
         Send(limit: 190);
         Check(card.Shown && card.Opacity is > 0 and < 255, "card did not fade");
         Send(18);
@@ -302,7 +338,7 @@ internal static class Fixture
         Thread.Sleep(80);
         Timer.Fire(25);
         Check(!card.Shown, "evidence expiry depended on Electron");
-        if (rewrite) tracker.RenewRewriteMap(1, 1, true, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 300);
+        if (rewrite) tracker.RenewRewriteMap(2, 1, true, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 300);
         else tracker.EnableOcrInput();
         Send();
         Win32.Shift = true;
@@ -335,10 +371,9 @@ internal static class Fixture
             Win32.Origin = new(50, 20);
             Send(18, epoch: 4, top: 172);
             Check(card.Origin == new Point(68, 192), "double-scaled card inset or movement");
-            Send(18, epoch: 4, top: 244);
-            Check(card.Shown && card.Origin == new Point(68, 264), "scaled move below wrapped English");
-            Send(18, epoch: 4, top: 773);
-            Check(!card.Shown, "scaled card clipped by client");
+            Send(18, epoch: 4, top: 173);
+            Check(!card.Shown, "card left upper third");
+            Stacking(4);
             Send(epoch: 4, large: true);
             Check(card.Shown, "missing scaled card");
         }
@@ -780,6 +815,7 @@ internal sealed class LayeredOverlay : IDisposable
     public nint Handle => 2;
     public bool Shown;
     public bool Showing => Shown;
+    public LayeredOverlay? PlaceBelow { get; set; }
     public byte Sample;
     public int Conceals;
     public int Presentations;

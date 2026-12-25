@@ -1,9 +1,10 @@
 """Private stdio transport for the opt-in overlay companion."""
 
 import json
+import math
 import os
 import sys
-from contextlib import contextmanager, redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stdout
 from functools import partial
 from threading import Event, Lock, Thread
 from time import monotonic, perf_counter_ns, time_ns
@@ -78,18 +79,24 @@ def run_rewrite_overlay_backend(frida, *, logging=False, lookup=False, english=N
 
     source = rewrite_source(english=english is not None)
     overlay = RewriteOverlay(logging=logging, lookup=lookup)
-    with _transport(logging, overlay.viewport, acknowledge=True) as (emit, stop):
+    cards = ost and ost_cards
+    with _transport(logging, overlay.viewport, acknowledge=True) as (emit, stop), ExitStack() as cleanup:
         subtitles = None
         if english is not None:
             from .engines.siglus.rewrite.subtitles import RewriteSubtitles
             subtitles = RewriteSubtitles(emit, english)
-        try:
-            session = partial(overlay.session, emit=emit, subtitles=subtitles)
-            options = {"music_updates": partial(_music_updates, emit=emit)} if ost and ost_cards else {}
-            run_capture(frida, rewrite, source=source, overlay=session, stop=stop, ost=ost, **options)
-        finally:
-            if subtitles:
-                subtitles.close()
+            cleanup.callback(subtitles.close)
+        # A cold English lookup can starve the music reader between file checks.
+        # Limit GIL contention in this backend without extending evidence leases.
+        if cards and english is not None:
+            interval = sys.getswitchinterval()
+            if interval > 0.001:
+                # CPython truncates to microseconds. Its getter can round down by one ULP.
+                cleanup.callback(sys.setswitchinterval, math.nextafter(interval, math.inf))
+                sys.setswitchinterval(0.001)
+        session = partial(overlay.session, emit=emit, subtitles=subtitles)
+        options = {"music_updates": partial(_music_updates, emit=emit)} if cards else {}
+        run_capture(frida, rewrite, source=source, overlay=session, stop=stop, ost=ost, **options)
 
 
 def _music_updates(session_id, *, emit):

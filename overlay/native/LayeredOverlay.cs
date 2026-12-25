@@ -15,6 +15,8 @@ internal sealed class LayeredOverlay : Form
     private static readonly IntPtr Topmost = new(-1);
     private bool showing;
     public bool Showing => showing;
+    [DefaultValue(null)]
+    public LayeredOverlay? PlaceBelow { get; set; }
 
     public LayeredOverlay()
     {
@@ -89,8 +91,18 @@ internal sealed class LayeredOverlay : Form
             // once at the destination while still hidden, before first show.
             bool Fits() => Win32.GetClientRect(handle, out var r) && r.Right == size.X && r.Bottom == size.Y;
             if (!showing && !Fits() && (!Upload() || !Fits())) return false;
+            // Joining the topmost group behind its last member can leave
+            // this HWND non-topmost. Join while hidden, then show directly
+            // behind the upper layer without flashing in front of it.
+            if (!showing && PlaceBelow is { Showing: true })
+            {
+                if (!SetWindowPos(handle, Topmost, 0, 0, 0, 0, KeepPositionAndSize | 0x0010))
+                    throw new Win32Exception();
+                if (current is not null && !current()) return false;
+            }
+            var insertAfter = PlaceBelow is { Showing: true } upper ? upper.Handle : Topmost;
             if ((!showing || opacity == 255) &&
-                !SetWindowPos(handle, Topmost, 0, 0, 0, 0, KeepPositionAndSize | ShowWithoutFocus))
+                !SetWindowPos(handle, insertAfter, 0, 0, 0, 0, KeepPositionAndSize | ShowWithoutFocus))
                 throw new Win32Exception();
             showing = true;
             return true;

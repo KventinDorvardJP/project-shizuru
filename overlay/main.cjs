@@ -13,7 +13,7 @@ const { OverlayState } = require('./state.cjs');
 const { configureSurface, createSurface } = require('./surface.cjs');
 const { LookupState, popupRect } = require('./lookup-state.cjs');
 const { RewriteState, RewriteLookup } = require('./rewrite.cjs');
-const { sameVisibleSubtitle, subtitlePixelBounds } = require('./subtitle-placement.js');
+const { sameVisibleSubtitle } = require('./subtitle-placement.js');
 const { MusicCards, readCover, musicSize, musicOffset } = require('./music.cjs');
 const { collectionSize, collectionOffset, collectionSettings, collectionEnvironment,
   finalizeCollection, PlacementRecorder } = require('./collection.cjs');
@@ -325,13 +325,12 @@ function updateMusic() {
   }
   const obstacles = card && card.art !== undefined && !ocrHeld && !lookup.selection() &&
     state.musicObstacles({ reopening: card.submitted && !scene });
-  const subtitle = subtitleLayer.scene;
+  // Rewrite+ stacks the card above English. Only Sen3 needs subtitle
+  // measurements to place or renew a card.
+  const subtitle = !rewrite && subtitleLayer.scene;
   const view = state.view;
-  // Rewrite+ resolves placement before delivering English pixels. Until
-  // then only the already visible layers need clearance.
-  const box = subtitle?.visibleBox;
-  const offset = !obstacles ? null : rewrite ? state.musicOffset(obstacles, box)
-    : !subtitle || box !== undefined ? musicOffset(view.Width, [...obstacles, box]) : null;
+  const offset = obstacles && (!subtitle || subtitle.visibleBox !== undefined)
+    ? musicOffset(view.Width, [...obstacles, subtitle?.visibleBox]) : null;
   if (offset === null) {
     if (rewrite && obstacles) music.card = null; // A measured conflict is final.
     if (scene) renderLayer(musicLayer, null, null);
@@ -374,7 +373,7 @@ function updateSubtitle(next) {
   renderLayer(subtitleLayer, next && { subtitle: next.subtitle, subtitleKey: next.subtitleKey,
     ...(next.subtitlePage ? { subtitlePage: next.subtitlePage } : {}),
     ...(rewrite && next.subtitle ? { lookupGate: lookup.gate, sessionId: state.map.session_id, pageId: state.map.page_id } : {}),
-    watchMusic: Boolean(music), subtitleStatus: Boolean(next.status), width: next.width, height: next.height, epoch: next.epoch }, key);
+    watchMusic: !rewrite && Boolean(music), subtitleStatus: Boolean(next.status), width: next.width, height: next.height, epoch: next.epoch }, key);
 }
 
 function readingIdentity() {
@@ -502,13 +501,6 @@ function paint(layer, image) {
     return;
   }
   bitmap.fill(0, 0, 4);
-  if (rewriteSubtitle && music && scene.visibleBox === undefined) {
-    // Offscreen paint and renderer IPC are independently scheduled. When
-    // paint wins, place against the actual pixels and queue any move/clear
-    // ahead of command 12. A late measurement cannot override this frame.
-    scene.visibleBox = subtitlePixelBounds(bitmap, width, height);
-    updateMusic();
-  }
   if (layer === collectionLayer) {
     // Keep the measured bottom edge for collision checks. This runs only on
     // changes to the small panel, never on pointer or Shift transitions.
@@ -756,11 +748,8 @@ async function start() {
   }
   await Promise.all(layers.filter(layer => layer.surface).map(layer => {
     const renderer = layer.surface.webContents;
-    if (layer === subtitleLayer) renderer.ipc.on('subtitle-bounds', (event, id, bounds, decision, visibleBox) => {
+    if (layer === subtitleLayer && !rewrite) renderer.ipc.on('subtitle-bounds', (event, id, bounds, decision, visibleBox) => {
       if (!stopping && event.senderFrame === renderer.mainFrame && layer.scene?.token === id) {
-        if (rewrite && (layer.scene.visibleBox !== undefined || !visibleBox ||
-            ![visibleBox.left, visibleBox.right, visibleBox.top, visibleBox.bottom].every(Number.isFinite) ||
-            visibleBox.right <= visibleBox.left || visibleBox.bottom <= visibleBox.top)) return;
         layer.scene.subtitleBounds = bounds;
         layer.scene.visibleBox = visibleBox;
         updateMusic();
@@ -878,7 +867,9 @@ async function start() {
     state.viewport(snapshot);
     if (music && state.view === snapshot) {
       if (snapshot.musicLayer !== true) disableMusic('Rebuild the native presenter with npm.cmd --prefix overlay run build:native.');
-      else if (rewrite) {
+      else if (rewrite && state.options.rewritePolicy && snapshot.rewriteMusicAboveEnglish !== true) {
+        disableMusic('Rebuild the native presenter with npm.cmd --prefix overlay run build:native to show Rewrite+ cards above English.');
+      } else if (rewrite) {
         if (mutedRewriteViewport() || (!awaitingMusicTarget && previousView?.epoch !== snapshot.epoch)) music.card = null;
         if (snapshot.State !== 'no-target') awaitingMusicTarget = false;
       } else if (!['windowed', 'fullscreen-window'].includes(snapshot.State)) music.card = null;

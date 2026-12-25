@@ -21,23 +21,4 @@ function statusPanel(lines, atTop, width, height) {
   return { left: 8, right: width - 8, top, bottom: top + panelHeight };
 }
 
-// Only needed if the composited subtitle arrives before the DOM bounds.
-// The main process has already checked dimensions and erased the 1px token.
-function subtitlePixelBounds(bitmap, width, height) {
-  let left = width, right = 0, top = height, bottom = 0;
-  for (let y = 0; y < height; y++) {
-    const alpha = y * width * 4 + 3;
-    let first = 0;
-    while (first < width && !bitmap[alpha + first * 4]) first++;
-    if (first === width) continue;
-    let last = width - 1;
-    while (last > first && !bitmap[alpha + last * 4]) last--;
-    left = Math.min(left, first);
-    right = Math.max(right, last + 1);
-    top = Math.min(top, y);
-    bottom = y + 1;
-  }
-  return bottom ? { left, right, top, bottom } : null;
-}
-
-if (typeof module !== 'undefined') module.exports = { pickSubtitlePosition, sameVisibleSubtitle, statusPanel, subtitlePixelBounds };
+if (typeof module !== 'undefined') module.exports = { pickSubtitlePosition, sameVisibleSubtitle, statusPanel };

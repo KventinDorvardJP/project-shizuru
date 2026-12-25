@@ -1,7 +1,6 @@
 const { OverlayState } = require('./state.cjs');
 const { LookupState } = require('./lookup-state.cjs');
 const { statusPanel } = require('./subtitle-placement.js');
-const { musicOffset, musicSize } = require('./music.cjs');
 
 // Match the Rewrite+ host. Transit time consumes the lease. Never buy
 // additional time from a small Windows clock skew or a wall clock adjustment.
@@ -165,18 +164,6 @@ class RewriteState extends OverlayState {
     return card.pageId === page.page_id;
   }
 
-  musicOffset(obstacles, subtitle) {
-    const { Width, Height, rewriteMusicPlacement } = this.view;
-    const original = musicOffset(Width, obstacles);
-    if (!subtitle || !this.map) return original;
-    const offset = musicOffset(Width, [...obstacles, subtitle], rewriteMusicPlacement === true ? Height : undefined);
-    if (offset === null || offset === original) return offset;
-    // Only a move for English needs additional space above the dialogue.
-    // Never jump past the first line into the Japanese text box, even
-    // when the visible characters start to the right of the card.
-    return offset + musicSize(Width).height <= this.map.cells[0].y - 8 ? offset : null;
-  }
-
   musicObstacles({ reopening = false } = {}) {
     // The host has projected the validated half-open edges to physical
     // client pixels already. Never run these through the CS3 transform.
@@ -185,9 +172,10 @@ class RewriteState extends OverlayState {
     if (page && !map && page.reason !== 'native invalidation') return null;
     const obstacles = [];
     if (this.options.status) {
-      // The panel always starts inside the card column. Reserve its full
-      // row span even when the canvas hasn't measured the text width yet.
-      obstacles.push(statusPanel(this.scene().status.length, true, view.Width, view.Height));
+      // Reserve the optional English status row up front so a result or
+      // withdrawal cannot move the card into or out of the reading area.
+      const rows = Math.max(this.scene().status.length, this.options.rewritePolicy ? 3 : 0);
+      obstacles.push(statusPanel(rows, true, view.Width, view.Height));
     }
     if (map) {
       const { cells } = map;

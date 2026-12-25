@@ -50,8 +50,27 @@ In the [initial foreground check](https://github.com/KventinDorvardJP/project-sh
 
 Both windows already existed separately. The shared placement check treated temporary missing geometry like a final dismissal. I reproduced both event orders in isolated Electron with synthetic text, continuing 500 ms evidence leases and the usual gameplay settings. The first case left the card hidden after measurement. The second sent a clear before the English frame.
 
-The [correction](../specifications/rewrite-music.md#card-behavior) distinguishes those cases. A waiting Japanese page temporarily hides the card until a safe map arrives. English layout leaves the card in place and resolves movement before its own pixels reach the presenter. The original deadline still includes the wait. A real conflict gives priority to reading.
+The [first correction at `d9065ea`](https://github.com/KventinDorvardJP/project-shizuru/issues/80#issuecomment-8050823965) distinguished those cases. A waiting Japanese page temporarily hid the card until a safe map arrived. English layout could move a card down before its own pixels reached the presenter. The original deadline still included the wait.
 
 I repeated the two event orders at both display scales. The first reused the same token and artwork after the map became valid. In the second, short and wrapped subtitles reached the presenter after the card moved, without a card clear or a second submission. Delaying the bounds message by 350 ms forced placement from the actual subtitle pixels. Both variants kept the original five-second deadline.
 
-For a separate Windows check, I passed the offscreen bitmaps through two real layered windows from the installed Release assembly on an inactive desktop. The wrapped English fixture ended at pixel row 134 at 1280 × 720 and 167 at 1600 × 900. The card began at rows 143 and 176 respectively. No nontransparent subtitle pixel fell inside the card. Its opacity changes and concealment left the English window visible at the same bounds. Confirmation of the corrected behavior during foreground gameplay remains open.
+For a separate Windows check on that build, I passed the offscreen bitmaps through two real layered windows from the installed Release assembly on an inactive desktop. The wrapped English fixture ended at pixel row 134 at 1280 × 720 and 167 at 1600 × 900. The card began at rows 143 and 176 respectively. No nontransparent subtitle pixel fell inside the card. Its opacity changes and concealment left the English window visible at the same bounds.
+
+## Stacking and music expiry
+
+In the [second owner-assisted check](https://github.com/KventinDorvardJP/project-shizuru/issues/80#issuecomment-8050929214) at `d9065ea`, both 034 and 014 resumed after the Japanese map became available. The original deadlines had 2.702 s and 2.660 s left. The owner still saw the card interrupted and requested that music appear above English.
+
+**Stacking.** The [current design](../specifications/rewrite-music.md#card-behavior) keeps music in its corner over English. A long subtitle can remain partly obscured until the card fades. The two layers retain independent lifetimes. The [Windows fixture](../../tests/overlay-music-presenter.cs) checks both arrival orders, repeated presentation, movement, fading, withdrawal, click-through and focus. I separately tested the installed assembly with wrapped English and card bitmaps rendered in Electron. At 1280 × 720 and 1600 × 900 respectively the two bitmaps had 16,449 and 24,056 nontransparent pixels in common. In both cases Windows placed the card immediately above English. Concealing the card left English visible.
+
+**Timing.** The 014 observer reported expiry 139 ms before the English result. It reacquired the same source 254 ms after expiry without starting a new card. English lookup took 794 ms. The live log alone cannot attribute this expiry to a particular call.
+
+I [replayed the verified English result](https://github.com/KventinDorvardJP/project-shizuru/issues/80#issuecomment-8050997116) with the decoded scene pair evicted between requests. The production scan of 35 file handles took 1.4–1.8 ms in ten initial checks. During three cold lookups, nine scans took 70.5–236.9 ms. Next I used one passive attachment with the production observer, alternating the CPython thread switch interval in four phases of three uncached lookups each. I checked that every lookup returned the same source and timed native reads, file checks and the full poll. The game received no input.
+
+| Switch interval | Phase order | Overlapping polls | Longest poll | Expiries |
+| --- | --- | --- | --- | --- |
+| 5 ms | First and fourth | 16 | 266 ms | 1 |
+| 1 ms | Second and third | 19 | 78 ms | 0 |
+
+The slower poll included 250 ms in the file check. Three-lookup batches took 2.219–2.234 s at 5 ms and 2.312–2.672 s at 1 ms. More frequent switching can cost lookup time. The dedicated Rewrite+ backend caps the interval at 1 ms only for cards with English. It restores the original setting when capture ends. The 250 ms observation budget, file checks and 500 ms evidence lifetime are unchanged.
+
+In a separate check of the updated backend, nine cold lookups overlapped 28 polls with zero expiries. The backend restored 5 ms, detached normally and left no music or map expiry threads. This is a bounded scheduling result. Foreground appearance and timing with the new stacking order still require the owner.

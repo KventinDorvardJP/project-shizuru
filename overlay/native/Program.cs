@@ -280,7 +280,7 @@ internal sealed partial class Tracker : IDisposable
                 snapshot.Width, snapshot.Height, snapshot.Dpi,
                 rewriteClient = snapshot.Client,
                 hwnd = snapshot.Target.ToInt64().ToString(),
-                subtitleLayer = true, collectionLayer = !Rewrite, musicLayer = true, rewriteMusicPlacement = Rewrite,
+                subtitleLayer = true, collectionLayer = !Rewrite, musicLayer = true, rewriteMusicAboveEnglish = Rewrite,
                 rewriteInput = Rewrite, rewriteSubtitles = Rewrite,
             }));
             last = snapshot;
@@ -672,6 +672,7 @@ internal sealed partial class Tracker : IDisposable
             return;
         }
         subtitlePage = page;
+        subtitles.PlaceBelow = musicWindow;
         if (RewriteSubtitleCurrent() && Paint(subtitles, snapshot, pixels, gate))
             window.Raise();
         ExpireRewriteMap();

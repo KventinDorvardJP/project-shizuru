@@ -60,6 +60,7 @@ internal static class MusicPresenterFixture
         {
             var origin = new Point(display.Bounds.Left + 30, display.Bounds.Top + 30);
             var size = index++ % 2 == 0 ? new Point(496, 128) : new Point(400, 108);
+            VerifyStacking(display.Bounds.Location, size);
             var pixels = new byte[size.X * size.Y * 4];
             Array.Fill(pixels, (byte)255);
             void Verify()
@@ -115,6 +116,63 @@ internal static class MusicPresenterFixture
             if (interrupted.Present(new Point(20, 20), new Point(400, 108), new byte[400 * 108 * 4], Current) ||
                 checks != revokeAt || Win32.IsWindowVisible(interrupted.Handle))
                 throw new Exception($"A retry bypassed guard {revokeAt} after {checks} checks");
+        }
+    }
+
+    private static void VerifyStacking(Point client, Point size)
+    {
+        var viewport = size.X == 400 ? new Point(1280, 720) : new Point(1600, 900);
+        var pixels = new byte[viewport.X * viewport.Y * 4];
+        var artwork = new byte[size.X * size.Y * 4];
+        Array.Fill(artwork, (byte)255);
+        var focus = Win32.GetForegroundWindow();
+        foreach (bool musicFirst in new[] { true, false })
+        {
+            using var music = new LayeredOverlay();
+            using var english = new LayeredOverlay { PlaceBelow = music };
+            var origin = new Point(client.X + 18, client.Y + 18);
+            void English(byte alpha)
+            {
+                pixels[(viewport.X * 60 + 200) * 4 + 3] = alpha;
+                if (!english.Present(client, viewport, pixels)) throw new Exception("English frame rejected");
+            }
+            void Music(byte opacity = 255)
+            {
+                if (!music.Present(origin, size, artwork, () => true, opacity)) throw new Exception("Card rejected");
+            }
+            void Verify(bool visible = true)
+            {
+                Application.DoEvents();
+                if (focus != Win32.GetForegroundWindow() || !Win32.IsWindowVisible(english.Handle) ||
+                    Win32.IsWindowVisible(music.Handle) != visible)
+                    throw new Exception("Stacking changed visibility or focus");
+                foreach (var layer in new[] { music, english })
+                    if ((Win32.GetWindowLong(layer.Handle, -20) & 0x08080028) != 0x08080028)
+                        throw new Exception($"Missing topmost, layered, click-through or no-activate style on {(layer == music ? "music" : "English")}");
+                if (visible && Win32.GetWindow(english.Handle, 3 /* GW_HWNDPREV */) != music.Handle)
+                    throw new Exception("The visible card must be immediately above the English window");
+            }
+            if (musicFirst) Music();
+            English(160);
+            if (!musicFirst) Music();
+            Verify();
+            Music(160);
+            english.Conceal();
+            int checks = 0;
+            if (english.Present(client, viewport, pixels, () => ++checks < 3) ||
+                checks != 3 || Win32.IsWindowVisible(english.Handle))
+                throw new Exception("English became visible after revocation during stacking");
+            if (!Win32.IsWindowVisible(music.Handle)) throw new Exception("English withdrawal hid music");
+            English(255);
+            Verify();
+            client.Offset(5, 10);
+            origin.Offset(5, 10);
+            music.MoveAlong(origin.X, origin.Y);
+            english.MoveAlong(client.X, client.Y);
+            Music(32);
+            Verify();
+            music.Conceal();
+            Verify(false);
         }
     }
 }
