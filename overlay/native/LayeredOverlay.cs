@@ -76,10 +76,19 @@ internal sealed class LayeredOverlay : Form
             var source = new Point();
             var blend = new Blend { ConstantAlpha = opacity, AlphaFormat = 1 };
             var handle = Handle;
-            if (current is not null && !current()) return false;
-            if (!UpdateLayeredWindow(handle, IntPtr.Zero, ref origin, ref size, dc, ref source, 0, ref blend, 2))
-                throw new Win32Exception();
-            if (current is not null && !current()) return false;
+            bool Upload()
+            {
+                if (current is not null && !current()) return false;
+                if (!UpdateLayeredWindow(handle, IntPtr.Zero, ref origin, ref size, dc, ref source, 0, ref blend, 2))
+                    throw new Win32Exception();
+                return current is null || current();
+            }
+            if (!Upload()) return false;
+            // Moving a hidden WinForms HWND across DPI boundaries can leave
+            // its previous size in force despite a successful upload. Retry
+            // once at the destination while still hidden, before first show.
+            bool Fits() => Win32.GetClientRect(handle, out var r) && r.Right == size.X && r.Bottom == size.Y;
+            if (!showing && !Fits() && (!Upload() || !Fits())) return false;
             if ((!showing || opacity == 255) &&
                 !SetWindowPos(handle, Topmost, 0, 0, 0, 0, KeepPositionAndSize | ShowWithoutFocus))
                 throw new Win32Exception();

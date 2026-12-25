@@ -34,8 +34,11 @@ internal sealed partial class Tracker
         MusicDeadline limit, MusicDeadline evidence, byte[] pixels)
     {
         var view = Refresh();
+        // Refresh has already verified the logical client and DPI for the
+        // scaled Rewrite+ viewport. The bitmap and offset are physical.
         if (identity != epoch || view.State is not ("windowed" or "fullscreen-window") ||
-            (view.Width, view.Height, width, height) is not ((1280, 720, 400, 108) or (1920, 1080, 496, 128)) ||
+            !IsSupportedSize(view.Width, view.Height) ||
+            (width, height) != (view.Width == 1280 ? (400, 108) : (496, 128)) ||
             top < 0 || top > view.Height / 3 - height) return;
         ClearMusic();
         musicFrame = new(identity, token, top, width, height, limit, evidence, pixels);

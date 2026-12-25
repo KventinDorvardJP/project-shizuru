@@ -216,20 +216,23 @@ internal static class Fixture
         Cs3Wheel(window, subtitles, Poll);
         Check(Win32.ControlPolls == 0, "collector-off polled Ctrl");
         Cs3Collection(window, subtitles, events);
-        Cs3Music(window, subtitles, events);
+        Music(window, subtitles, events, rewrite: false);
+        Music(window, subtitles, events, rewrite: true);
         Console.SetOut(output);
         Console.WriteLine("Rewrite and CS3 presenter checks passed.");
     }
 
-    private static void Cs3Music(LayeredOverlay window, LayeredOverlay subtitles, StringWriter events)
+    private static void Music(LayeredOverlay window, LayeredOverlay subtitles, StringWriter events, bool rewrite)
     {
         Win32.Shift = Win32.LeftCtrl = false;
         Win32.Foreground = 1;
         Win32.Caption = true;
         Win32.Origin = new(30, 20);
-        Win32.Physical = new(1280, 720);
+        Win32.Physical = Win32.Logical = new(1280, 720);
+        Win32.Dpi = Win32.ProbeDpi = 96;
+        Win32.Awareness = 0;
         LayeredOverlay.Latest = null;
-        var tracker = new Tracker(window, subtitles, null, false);
+        var tracker = new Tracker(window, subtitles, null, rewrite);
         events.GetStringBuilder().Clear();
         tracker.SetTarget(42, 1);
         Check(events.ToString().Contains("\"musicLayer\":true"), "missing card capability");
@@ -258,6 +261,8 @@ internal static class Fixture
 
         Send(epoch: 0);
         Send(large: true);
+        Send(top: -1);
+        Send(top: 133);
         Send(limit: -1);
         Send(evidence: 50, duringRead: () => Thread.Sleep(80));
         Check(LayeredOverlay.Latest is null, "stale or wrong-size card reached the window");
@@ -289,7 +294,8 @@ internal static class Fixture
         Thread.Sleep(80);
         Timer.Fire(25);
         Check(!card.Shown, "evidence expiry depended on Electron");
-        tracker.EnableOcrInput();
+        if (rewrite) tracker.RenewRewriteMap(1, 1, true, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 300);
+        else tracker.EnableOcrInput();
         Send();
         Win32.Shift = true;
         Timer.Fire(10);
@@ -308,16 +314,44 @@ internal static class Fixture
         Send(epoch: 3);
         Check(card.Shown, "missed fresh card");
         Win32.Origin = new(0, 0);
-        Win32.Physical = new(1920, 1080);
+        Win32.Physical = rewrite ? new(1600, 900) : new(1920, 1080);
+        Win32.ProbeDpi = 120;
         Timer.Fire(25);
         Check(!card.Shown, "previous epoch survived resize");
+        Send(epoch: 4);
+        Check(!card.Shown, "small card on large viewport");
         Send(epoch: 4, top: 18, large: true);
-        Check(card.Shown && card.Origin == new Point(18, 18), "missing large card");
+        Check(card.Shown && card.Origin == new Point(18, 18) && card.Size == new Point(496, 128), "missing large card");
+        if (rewrite)
+        {
+            Win32.Origin = new(50, 20);
+            Send(18, epoch: 4, top: 172);
+            Check(card.Origin == new Point(68, 192), "double-scaled card inset or movement");
+            Send(18, epoch: 4, top: 173);
+            Check(!card.Shown, "card left upper third");
+            Send(epoch: 4, large: true);
+            Check(card.Shown, "missing scaled card");
+        }
         tracker.SetTarget(0, 2);
         Check(!card.Shown, "card survived detach");
         tracker.SetTarget(42, 3);
         Send(epoch: 6, top: 18, large: true);
         Check(card.Shown, "missing card after reattachment");
+        if (rewrite)
+        {
+            Win32.Logical = Win32.Physical;
+            Timer.Fire(25);
+            Send(epoch: 7, large: true);
+            Check(!card.Shown, "native 1600×900 accepted a card");
+            Win32.Logical = new(1280, 720);
+            Timer.Fire(25);
+            Send(epoch: 8, large: true, duringRead: () => Win32.Origin = new(-1, 30));
+            Check(!card.Shown, "clipped client accepted an in-flight card");
+            Win32.Origin = new(0, 0);
+            Timer.Fire(25);
+            Send(epoch: 10, large: true);
+            Check(card.Shown, "no card after returning to a measured client");
+        }
         tracker.Dispose();
         Check(!card.Shown && !Timer.Running(10) && !Timer.Running(25), "card survived shutdown");
     }

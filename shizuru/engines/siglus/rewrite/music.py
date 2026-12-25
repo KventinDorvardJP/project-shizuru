@@ -106,15 +106,21 @@ class BgmTracker:
             return source
         return None
 
-    def observation(self, generation, sequence, state, opened, at, elapsed, titles):
+    def observation(self, generation, sequence, state, opened, at, elapsed, titles, releases=None):
         source = self.observe(state, opened, at, elapsed)
         if source is None:
             return Observation(generation, sequence, at, at, "unknown", "", "no unique advancing BGM")
+        # #80 established the same title for a separate edit without its own
+        # menu panel. Retain the source ID for both card identity and artwork.
+        title = titles.get("BGM055" if source == "BGM051" else source)
+        art = releases.get(source, {}) if source in titles and releases else {}
         return Observation(generation, sequence, at, at + _LEASE, "candidate",
-                           f"{GAME_ID}:{source}", "native-position", title=titles.get(source))
+                           f"{GAME_ID}:{source}", "native-position", title=title, **art)
 
 
 def _poll(context, cancel, sources, native):
+    from .music_files import load_releases
+    releases = load_releases() if context.cards and sources.titles else {}
     tracker = BgmTracker([], sources.frames)
     for sequence in count(1):
         if cancel.is_set() or not sources.alive():
@@ -130,7 +136,7 @@ def _poll(context, cancel, sources, native):
         if cancel.is_set() or not sources.alive():
             return
         yield tracker.observation(context.generation, sequence, state, opened,
-                                  at, monotonic() - at, sources.titles)
+                                  at, monotonic() - at, sources.titles, releases)
         if cancel.wait(max(0, _POLL - (monotonic() - at))):
             return
 
@@ -138,9 +144,8 @@ def _poll(context, cancel, sources, native):
 def observe(context, cancel):
     if cancel.is_set():
         return
-    if (context.game != GAME_ID or context.build != IMAGE_SHA256
-            or context.cards or context.create_script is None):
-        raise ValueError("Requires a verified Rewrite+ terminal session")
+    if context.game != GAME_ID or context.build != IMAGE_SHA256 or context.create_script is None:
+        raise ValueError("Requires a verified Rewrite+ session")
 
     from .music_files import LookupUnavailable, open_sources
     try:

@@ -11,16 +11,41 @@ from .rewrite import GAME_ID, IMAGE_NAME, IMAGE_SHA256
 
 
 DEFAULT_LOOKUP = Path(__file__).resolve().parents[4] / ".local/rewrite-ost.json"
+RELEASE_MAP = DEFAULT_LOOKUP.with_name("rewrite-releases.json")
+MANIFEST = Path(__file__).with_name("releases.json")
 LOOKUP_LIMIT = 128 * 1024
 # Canonical #77 maps. BGM ID -> [file SHA-256, final Vorbis granule],
 # single-stream Theora filename -> file SHA-256, ID -> reviewed menu label.
 BGM_REVIEW = "02a0c653ae41ed33672ba6688ec3327dd8b57dc2b4634d8784ce911957ede4fd"
 VISUAL_REVIEW = "a63b2d61d195102648e3f4f6dcfc03b15283668c76096b5cfe348358a7cd597d"
 MENU_REVIEW = "71ca95d205993c0797b4ba4f5ea31687789318b84fd191a6485588cbb5ad969f"
+# #80 binds the private ID-to-release assignments to the exact public manifest.
+RELEASE_REVIEW = "323ccbdc5b0c8cfdeb28b2449f9e05ef4b2fd79d6030e98787112745372f7881"
 
 
 class LookupUnavailable(ValueError):
     """Missing, invalid or stale preparation for this installation."""
+
+
+def _read_metadata(path):
+    with path.open("rb") as stream:
+        raw = stream.read(LOOKUP_LIMIT + 1)
+    if len(raw) > LOOKUP_LIMIT:
+        raise LookupUnavailable()
+    return parse_lookup(raw)
+
+
+def load_releases():
+    """Optional card data. Never infer an edition from a matching title."""
+    try:
+        assignments = _read_metadata(RELEASE_MAP)
+        releases = _read_metadata(MANIFEST)
+        if checksum([assignments, releases]) != RELEASE_REVIEW:
+            return {}
+        return {source: dict(album=releases[slug]["album"], cover=slug, hashes=(releases[slug]["sha256"],))
+                for source, slug in assignments.items()}
+    except (OSError, ValueError, RecursionError):
+        return {}
 
 
 def _check_review(data):
@@ -83,11 +108,7 @@ def prepare_lookup(image: Path, labels: Path | None = None):
 
 class _Sources:
     def __init__(self, image, reader, cancel):
-        with DEFAULT_LOOKUP.open("rb") as stream:
-            raw = stream.read(LOOKUP_LIMIT + 1)
-        if len(raw) > LOOKUP_LIMIT:
-            raise LookupUnavailable()
-        data = parse_lookup(raw)
+        data = _read_metadata(DEFAULT_LOOKUP)
         if (data.pop("checksum") != checksum(data) or Path(data["image"]) != image
                 or tuple(data["executable"]) != file_stamp(image)):
             raise LookupUnavailable()

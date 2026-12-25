@@ -66,6 +66,35 @@ class RewriteSourceTests(unittest.TestCase):
                 self.assertFalse(sources.alive())
         self.assertEqual(self.sampler.return_value.__exit__.call_count, 2)
 
+    def test_optional_release_map_is_bound_to_reviewed_manifest_and_independent_of_title_lookup(self):
+        files.prepare_lookup(self.image, self.labels)
+        original = self.output.read_bytes()
+        mapping = self.root / "assignments.json"
+        manifest = self.root / "releases.json"
+        assignments = {"BGM001": "rewrite-fixture"}
+        releases = {"rewrite-fixture": {"album": "Fixture", "sha256": "a" * 64}}
+        self.enterContext(patch.multiple(files, RELEASE_MAP=mapping, MANIFEST=manifest,
+                                          RELEASE_REVIEW=checksum([assignments, releases])))
+        self.assertEqual(files.load_releases(), {})
+        mapping.write_text(json.dumps(assignments), encoding="utf-8")
+        self.assertEqual(files.load_releases(), {})
+        manifest.write_text(json.dumps(releases), encoding="utf-8")
+        self.assertEqual(files.load_releases(), {
+            "BGM001": dict(album="Fixture", cover="rewrite-fixture", hashes=("a" * 64,))})
+        for path, bad in ((mapping, b'{"BGM051":"rewrite-fixture"}'),
+                          (mapping, b'{"BGM001":"extra","BGM001":"rewrite-fixture"}'),
+                          (mapping, b'{' * (files.LOOKUP_LIMIT + 1)), (mapping, b'[' * 2000),
+                          (manifest, manifest.read_bytes().replace(b"a" * 64, b"b" * 64)),
+                          (manifest, b"null")):
+            with self.subTest(path=path):
+                good = path.read_bytes()
+                path.write_bytes(bad)
+                self.assertEqual(files.load_releases(), {})
+                with self.open() as sources:
+                    self.assertEqual(sources.titles, {"BGM001": "Fixture"})
+                path.write_bytes(good)
+        self.assertEqual(self.output.read_bytes(), original)
+
     def test_unreviewed_changes_never_replace_lookup(self):
         files.prepare_lookup(self.image)
         previous = self.output.read_bytes()

@@ -44,6 +44,8 @@ if (!process.versions.electron) {
   const subtitleOnly = selector === 'rewrite-only';
   const noSubs = selector === 'rewrite-no-subs';
   const rewrite = selector === 'rewrite' || subtitleOnly || noSubs;
+  const oldPresenter = rewrite && process.argv.includes('--old-presenter');
+  const rewriteCards = rewrite && ost && !oldPresenter;
   const setPath = app.setPath.bind(app);
   app.setPath = (key, value) => setPath(key, key === 'userData' ? profile : value);
 
@@ -85,6 +87,7 @@ if (!process.versions.electron) {
     if (!frame) {
       assert.equal(bytes.length, 16);
       const [kind, id, width, height] = [0, 4, 8, 12].map(offset => bytes.readInt32LE(offset));
+      if (oldPresenter) assert.ok(kind < 16, 'an old presenter must never receive music commands');
       frame = { kind, id, width, height };
       if ([2, 4, 8, 9, 10, 11, 12, 14, 17, 18].includes(kind)) return;
       if (kind === 0) overlayPixels = null;
@@ -135,9 +138,9 @@ if (!process.versions.electron) {
       const { width, height } = frame;
       assert.equal(bytes.length, width * height * 4);
       const pixel = (x, y) => bytes.readUInt32LE(4 * (y * width + x));
-      if (collection) {
-        if (frame.kind === 17) card = { ...frame, bytes };
-        else if (frame.kind === 14) panel = { ...frame, bytes };
+      if (frame.kind === 17) card = { ...frame, bytes };
+      else if (collection) {
+        if (frame.kind === 14) panel = { ...frame, bytes };
         else if (frame.kind === 8) subtitlePixels = bytes;
         else overlayPixels = bytes;
       }
@@ -175,9 +178,9 @@ if (!process.versions.electron) {
   let epoch = 1;
   let page_id = 1;
   let hold = 0;
-  const session_id = rewrite ? '0123456789abcdef'.repeat(2) : 'subtitle-fixture';
+  let session_id = rewrite ? '0123456789abcdef'.repeat(2) : 'subtitle-fixture';
   const view = rewrite ? { pid: 123, revision, State: 'windowed', subtitleLayer: true, rewriteInput: true,
-    rewriteSubtitles: true, hwnd: '100', X: 0, Y: 0, Width: 1280, Height: 720, Dpi: 96 }
+    rewriteSubtitles: true, musicLayer: !oldPresenter, hwnd: '100', X: 0, Y: 0, Width: 1280, Height: 720, Dpi: 96 }
     : { pid: 123, revision, State: 'fullscreen-window', subtitleLayer: true, collectionLayer: true, musicLayer: true,
     X: 0, Y: 0, Width: 1920, Height: 1080, Dpi: 96 };
   const bounds = (left, top) => ({ left, top, right: left + 40, bottom: top + 40 });
@@ -294,7 +297,7 @@ if (!process.versions.electron) {
   const hashes = {};
   function track(key, fields = {}) {
     const observed_ms = Date.now();
-    backend.send({ type: 'music', session_id, sequence: ++sequence, observed_ms, expires_ms: observed_ms + 2500,
+    backend.send({ type: 'music', session_id, sequence: ++sequence, observed_ms, expires_ms: observed_ms + (rewrite ? 500 : 2500),
       state: key ? 'candidate' : 'unknown', track: key, title, album, cover: 'test', hashes: [hashes.test], ...fields });
     return observed_ms;
   }
@@ -700,7 +703,88 @@ if (!process.versions.electron) {
     assert.equal(wheelLogs.filter(row => row.request === last && row.surface === 'quest' && row.block_index === 1).length, 6);
   }
 
+  async function checkRewriteCards() {
+    // The native target can lag the provider at attachment.
+    installArt();
+    tracker.send({ ...view, State: 'no-target', Width: 0, Height: 0, epoch, epoch_ns: '99' });
+    const first = records.length;
+    const observed = track('rewrite:BGM001');
+    await delay(noSubs ? 280 : 30);
+    const last = noSubs ? track('rewrite:BGM001') : observed;
+    tracker.send({ ...view, epoch: ++epoch, epoch_ns: '100' });
+    if (oldPresenter) return;
+    const frame = await waitFor(17, first);
+    assert.equal(frame.until, observed + 5000);
+    assert.equal(frame.expires, last + 500);
+    assert.deepEqual([frame.width, frame.height, frame.offset], [400, 108, noSubs || subtitleOnly ? 12 : 56]);
+    await inspectCard();
+    const next = records.length;
+    track('rewrite:BGM001');
+    assert.ok((await waitFor(18, next)).expires > frame.expires);
+    track(null, { sequence: 1 });
+    track(null, { session_id: 'obsolete' });
+    assert.ok(card);
+    track(null);
+    await waitFor(16, next);
+    const quiet = records.length;
+    track('rewrite:BGM001');
+    track('rewrite:BGM999', { title: null });
+    await delay(100);
+    assert.ok(!records.slice(quiet).some(row => row.kind === 17));
+
+    // A stalled decode must leave a timely text card. Completing it later
+    // must not replace that card, including on a same-track renewal.
+    await musicContents.executeJavaScript(`
+      window.decode = window.createImageBitmap;
+      window.createImageBitmap = (...args) => new Promise(resolve => {
+        window.finishDecode = () => resolve(window.decode(...args));
+      }); void 0`);
+    const delayed = records.length;
+    track('rewrite:BGM002', { variant: 'vocal' });
+    const renewal = setInterval(() => track('rewrite:BGM002', { variant: 'vocal' }), 200);
+    try {
+      await waitFor(17, delayed);
+      await inspectCard({ art: false });
+      await musicContents.executeJavaScript('window.createImageBitmap = window.decode; window.finishDecode(); void 0');
+      await delay(100);
+      await inspectCard({ art: false });
+      assert.equal(records.slice(delayed).filter(row => row.kind === 17).length, 1);
+    } finally {
+      clearInterval(renewal);
+    }
+    const changed = records.length;
+    track('rewrite:BGM002', { variant: 'instrumental', album: null, cover: null });
+    await waitFor(17, changed);
+    await inspectCard({ art: false, expectedAlbum: '' });
+    const lost = records.length;
+    tracker.send({ ...view, State: 'background', epoch: ++epoch, epoch_ns: '110' });
+    await waitFor(16, lost);
+    track('rewrite:BGM003');
+    tracker.send({ ...view, epoch: ++epoch, epoch_ns: '120' });
+    track('rewrite:BGM003');
+    await delay(120);
+    assert.ok(!records.slice(lost).some(row => row.kind === 17));
+    const detach = records.length;
+    track('rewrite:BGM001');
+    await waitFor(17, detach);
+    const old = session_id;
+    backend.send({ type: 'session-end', session_id, game: 'rewrite' });
+    await waitFor(16, detach);
+    session_id = 'b'.repeat(32);
+    sequence = 0;
+    view.revision += 2;
+    backend.send({ type: 'session-start', session_id, pid: view.pid, game: 'rewrite' });
+    tracker.send({ ...view, epoch: ++epoch, epoch_ns: '130' });
+    const fresh = records.length;
+    track('rewrite:BGM001');
+    track(null, { session_id: old, sequence: 1000 });
+    await waitFor(17, fresh, row => row.id === epoch);
+    track(null);
+    await waitFor(16, fresh);
+  }
+
   async function checkRewrite() {
+    if (ost) await checkRewriteCards();
     const active = (state, fields) => backend.send({ type: 'active-page', session_id, page_id, state,
       viewport_epoch: epoch, at: Date.now(), ...fields });
     const start = () => {
@@ -719,6 +803,7 @@ if (!process.versions.electron) {
       color: getComputedStyle(officialSubtitle, '::before').color,
       notice: getComputedStyle(officialSubtitle, '::after').content,
       top: officialSubtitle.getBoundingClientRect().top, height: officialSubtitle.offsetHeight,
+      left: officialSubtitle.getBoundingClientRect().left, bottom: officialSubtitle.getBoundingClientRect().bottom,
       center: officialSubtitle.getBoundingClientRect().left + officialSubtitle.getBoundingClientRect().width / 2,
       lineCount: Math.round(officialSubtitle.firstChild.clientHeight /
         parseFloat(getComputedStyle(officialSubtitle.firstChild).lineHeight)),
@@ -733,9 +818,14 @@ if (!process.versions.electron) {
       const gate = await waitFor(11, from);
       assert.equal(gate.height, Number(!subtitleOnly));
       if (noSubs) {
-        assert.equal(subtitleContents, lookupContents, 'lookup was the only renderer created');
+        assert.equal(subtitleContents, lookupContents, 'there was no subtitle renderer');
+        if (rewriteCards) {
+          track('no-subs');
+          assert.equal((await waitFor(17, from)).offset, 12);
+        }
         input(gate.id, true, [], [244, 563]);
         const lookup = await waitFor(10, from, command => command.request > 0);
+        assert.equal(card, null);
         assert.ok(lookup.pixels.cell && !lookup.pixels.status && !lookup.pixels.top);
         assert.equal(await lookupContents.executeJavaScript('lookupTarget.textContent'), '日本');
         await waitFor(11, records.length);
@@ -770,6 +860,14 @@ if (!process.versions.electron) {
             data: { type: 'shizuru-yomitan-content', id: request, query: '日本', ready: true } }));
         `);
         await waitFor(10, reading, command => command.popupWidth > 0);
+        if (rewriteCards) {
+          track('during-lookup');
+          tracker.send({ lookupInput: gate.id, epoch, lookupHold: hold, shift: true, keys: [], pointerActive: true,
+            request: lookup.request, wheel: -120 });
+          await waitFor(11, records.length);
+          assert.deepEqual(scrolls.at(-1), { id: lookup.request, steps: 1 });
+          assert.equal(card, null);
+        }
       } else {
         assert.equal(lookupContents, undefined);
         assert.ok(!records.slice(from).some(command => [2, 10].includes(command.kind)));
@@ -796,13 +894,20 @@ if (!process.versions.electron) {
       page_id++;
       start();
       result({ page_id: 2, text: 'Stale page' });
-      result({ text: 'Very long line\n'.repeat(200) });
+      result({ text: 'Very long line extending across the card column on a small viewport.\n'.repeat(200) });
       const next = await waitFor(12, withdrawn);
       assert.equal(next.page_id, 3);
       assert.ok(next.id > gate.id);
       const long = await panel();
       assert.ok(long.compact && long.overflow > 1 && long.height + long.top < 500);
       assert.equal(long.notice, '"TEXT CLIPPED"');
+      if (rewriteCards) {
+        assert.ok(long.left < 412);
+        const blocked = records.length;
+        track('clipped-subtitle');
+        await delay(160);
+        assert.ok(!records.slice(blocked).some(row => row.kind === 17), 'tall English has priority');
+      }
       const lost = records.length;
       tracker.send({ ...view, State: 'background', epoch: ++epoch, epoch_ns: '200' });
       await waitFor(7, lost);
@@ -817,7 +922,7 @@ if (!process.versions.electron) {
         active('sampled', { position_revision: 1, position_source: 'native', dismissal_bound: true,
           lookup_text: '日本', cells: [{ index: 0, x: 300, y: 700, width: 38, height: 38 },
             { index: 1, x: 338, y: 700, width: 37, height: 38 }] });
-        result({ text: 'Scaled candidate' });
+        result({ text: 'Scaled candidate occupying the corner of the music card.' });
         const english = await waitFor(12, scaled);
         assert.deepEqual([english.width, english.height, english.page_id], [1600, 900, page_id]);
         assert.ok(english.pixels.top && !english.pixels.scaledCell);
@@ -827,8 +932,16 @@ if (!process.versions.electron) {
         assert.equal(candidate.color, 'rgb(255, 205, 114)');
         const borders = await waitFor(10, scaled, frame => frame.hold === -1);
         assert.ok(borders.pixels.scaledCell && borders.pixels.seam && !borders.pixels.cell);
+        if (rewriteCards) {
+          assert.ok(candidate.left < 514);
+          track('scaled');
+          const large = await waitFor(17, scaled, row => row.id === epoch);
+          assert.deepEqual([large.width, large.height, large.offset], [496, 128, Math.ceil(candidate.bottom) + 8]);
+          await inspectCard();
+        }
         input(english.id, true, [], [338, 719]);
         const highlighted = await waitFor(10, scaled, frame => frame.request > 0);
+        assert.equal(card, null);
         assert.equal(highlighted.pixels.seam, 0xfffff0a1);
         const anchor = await lookupContents.executeJavaScript(`({
           suffix: lookupTarget.textContent, x: lookupTarget.getBoundingClientRect().left,
@@ -848,6 +961,17 @@ if (!process.versions.electron) {
         assert.deepEqual([restored.width, restored.height, restored.page_id], [1280, 720, page_id]);
         assert.ok(Math.abs((await panel()).center - 640) < 1);
         assert.equal(await lookupContents.executeJavaScript('lookupTarget.textContent'), '');
+        if (rewriteCards) {
+          track('restored');
+          assert.equal((await waitFor(17, back, row => row.id === epoch)).offset, 70);
+          const collision = records.length;
+          page_id++;
+          start();
+          await waitFor(16, collision);
+          track('restored');
+          await delay(150);
+          assert.ok(!records.slice(collision).some(row => row.kind === 17), 'page change revived a concealed card');
+        }
       }
       const log = readFileSync(logPath, 'utf8');
       assert.doesNotMatch(log, /Literal|Very long line|Stale page/);
@@ -1185,26 +1309,28 @@ if (!process.versions.electron) {
       setImmediate(() => {
         const observeMusic = ost || terminal;
         assert.equal(args.includes('--ost'), observeMusic);
-        assert.equal(args.includes('--overlay-ost-cards'), ost && !rewrite);
-        if (collection || rewrite) assert.equal(Boolean(musicContents), ost && !rewrite);
+        assert.equal(args.includes('--overlay-ost-cards'), ost);
+        if (collection || rewrite) assert.equal(Boolean(musicContents), ost);
         const marker = rewrite ? 'rewrite: OST streaming candidate [bgm] fixture — 試験\n'
           : 'sen3: OST streaming candidate [bgm-read] fixture — 試験\n';
         if (observeMusic) backend.stderr.write(marker);
         if (rewrite) {
           assert.deepEqual(args, ['-m', 'shizuru', '--game', 'rewrite', '--overlay-backend',
-            ...(terminal ? ['--ost'] : []), '--overlay-log',
+            ...(observeMusic ? ['--ost'] : []), ...(ost ? ['--overlay-ost-cards'] : []), '--overlay-log',
             ...(subtitleOnly ? [] : ['--overlay-lookup']),
             ...(noSubs ? [] : ['--overlay-rewrite-english', subtitleOnly ? 'strict' : 'record-candidate'])]);
         }
         backend.send({ type: 'session-start', session_id, pid: view.pid, game: rewrite ? 'rewrite' : 'sen3' });
-        tracker.send({ ...view, epoch, epoch_ns: '100' });
+        if (!rewrite || !ost) tracker.send({ ...view, epoch, epoch_ns: '100' });
         if (!rewrite) backend.send({ type: 'mouse-lookup', session_id, state: 'ready' });
         void (collection ? checkCollection() : rewrite ? checkRewrite() : wheel ? checkWheel() : check()).then(() => {
           const log = readFileSync(logPath, 'utf8').trim().split('\n').map(line => JSON.parse(line));
           assert.equal(log[0].configuration.ost, observeMusic ? true : undefined);
           assert.equal(log[0].configuration.ost_cards, observeMusic ? ost : undefined);
-          if (musicTest && ost) assert.ok(log.some(row => row.type === 'music-frame' && row.art_supplied));
+          if ((musicTest && ost) || rewriteCards) assert.ok(log.some(row => row.type === 'music-frame' && row.art_supplied));
           else assert.ok(!records.some(row => [16, 17, 18].includes(row.kind)));
+          if (oldPresenter && ost) assert.ok(log.some(row => row.source === 'overlay' &&
+            /OST cards unavailable.*npm.cmd --prefix overlay run build:native.*terminal announcements/.test(row.message)));
           assert.equal(log.filter(row => row.type === 'console' && row.source === 'backend' &&
             row.stream === 'stderr' && row.message === marker).length, observeMusic ? 1 : 0);
           clearTimeout(timeout);
@@ -1229,7 +1355,7 @@ if (!process.versions.electron) {
         return window;
       };
     }
-    if (musicTest) {
+    if (musicTest || rewriteCards) {
       const music = require('../overlay/music.cjs');
       const readCover = music.readCover;
       music.readCover = (_root, event) => readCover(profile, event);

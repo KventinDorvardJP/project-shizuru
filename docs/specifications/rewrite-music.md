@@ -1,6 +1,8 @@
-# Rewrite+ terminal BGM identification
+# Rewrite+ BGM identification and OST cards
 
-[Issue #79](https://github.com/KventinDorvardJP/project-shizuru/issues/79) supports the [Japanese PC 1.1.101.0 build](../investigations/rewrite-capture.md) on Windows with the existing x64 Python environment. Detection is off by default. The [launcher](../../README.md#optional-rewrite-bgm-announcements) uses the same overlay, dictionary and subtitle settings as ordinary play. Music appears only in the terminal and its private diagnostic log.
+The [accepted #79 observer](https://github.com/KventinDorvardJP/project-shizuru/issues/79#issuecomment-8049651467) supports the [Japanese PC 1.1.101.0 build](../investigations/rewrite-capture.md) on Windows. [Issue #80](https://github.com/KventinDorvardJP/project-shizuru/issues/80) adds optional visual announcements. The [launcher](../../README.md#optional-rewrite-bgm-announcements) keeps the usual dictionary and subtitle settings. Both music modes are **off by default**.
+
+Use `shizuru -rewrite -ost` for cards and terminal output or `shizuru -rewrite -ost-terminal` for terminal output alone. Focus the game during startup to see the first card. Wait for **`rewrite: ready`** before advancing to a fresh page. Detection can qualify a track already in progress.
 
 ## Prepare the lookup
 
@@ -17,13 +19,52 @@ For **menu titles**, use the following command instead, with the same `$image`. 
 .\.venv\Scripts\python.exe -B -m shizuru.engines.siglus.rewrite.music_files --image $image --labels .local\i77-astra\manual.tsv
 ```
 
-Expect **57 IDs** and either **0 or 56 labels**. `rewrite:BGM051` has no reviewed label. The [preparation command](../../shizuru/engines/siglus/rewrite/music_files.py) checks the executable, the 57 BGM file identities and lengths, and the 189 reviewed single-stream Theora movies. It verifies content hashes against the reviewed sets before replacing `.local/rewrite-ost.json` atomically. It leaves game files unchanged. Keep the lookup, TSV and logs private.
+Expect **57 IDs** and either **0 or 56 menu labels**. The second option supplies 57 named sources through 56 distinct titles. [BGM051 shares a title with BGM055](../investigations/rewrite-ost.md#bgm051) while retaining its own source ID. An existing reviewed #79 lookup needs no conversion. ID-only installations print diagnostics and have no named cards.
+
+The [preparation command](../../shizuru/engines/siglus/rewrite/music_files.py) checks the executable, the 57 BGM file identities and lengths, and the 189 reviewed single-stream Theora movies. It verifies content hashes against the reviewed sets before replacing `.local/rewrite-ost.json` atomically. It leaves game files unchanged. Keep the lookup, TSV and logs private.
 
 Repeat preparation after moving the game or replacing files. Shizuru checks the path and installation stamps on attachment and checks the identity of relevant open files on each scan. This relies on trusted local storage and ordinary file change metadata. It avoids hashing the media during play.
 
+## Prepare offline artwork
+
+Stop Shizuru and use PowerShell 7.2 or later at the repository root. Rebuild the presenter once for #80. An older #79 presenter reports that cards are unavailable, prints the rebuild command and continues with terminal announcements.
+
+```powershell
+npm.cmd --prefix overlay run build:native
+pwsh -NoProfile -File tools/preload-rewrite-art.ps1
+pwsh -NoProfile -File tools/preload-rewrite-art.ps1 -Offline
+```
+
+The last command verifies reuse and should report `rewrite-ost - cached`. To use a verified local copy instead of downloading, run `pwsh -NoProfile -File tools/preload-rewrite-art.ps1 -Offline -LocalArtwork .local/i80/digital` with the folder containing `cover.jpg`. The owner’s reviewed JPEG is 600 × 600 and 66,863 bytes. A different encoding of the same picture will fail the digest check.
+
+The optional private `.local/rewrite-releases.json` maps 56 BGM IDs to the release key. The owner’s setup includes it. A fresh checkout needs the reviewed private map alongside the title lookup for covers. The [adapter](../../shizuru/engines/siglus/rewrite/music_files.py) checks a single digest over the assignments and [public release manifest](../../shizuru/engines/siglus/rewrite/releases.json) at card attachment. This check binds each key to its approved album, URL and image hash. No title matching runs during play. To restore a missing map from the private review copy, with Shizuru stopped, run the following.
+
+```powershell
+if (-not (Test-Path -LiteralPath .local/rewrite-releases.json)) {
+    Copy-Item -LiteralPath .local/i80/reviewed-map.json -Destination .local/rewrite-releases.json
+}
+.\.venv\Scripts\python.exe -B -c "from shizuru.engines.siglus.rewrite.music_files import load_releases; print(len(load_releases()))"
+```
+
+Expect **56**. Zero means the map or manifest is missing, damaged or unreviewed. Restore the reviewed pair or keep using text cards. Keep the private crosswalk, review copies, cache and logs outside Git.
+
+- [Setup](../../tools/preload-rewrite-art.ps1) uses the shared [cover loader](../../tools/preload-ost-art.ps1). It checks the existing file, then optional local copies, then the approved HTTPS image unless `-Offline` is set. It rejects redirects, unexpected content type or encoding, responses over 2 MiB, unpinned bytes, failed image decoding and unsuitable dimensions. The request timeout is 12 seconds.
+- Only a verified image can replace `.local/ost-art/rewrite-ost.img`. The name is reserved for Rewrite+. Use `-Refresh` to recheck the source. Failure returns exit code 1 and preserves the previous image. No album set or network access is required to play.
+- The #79 lookup and Sen3 files remain separate. To roll back, stop Shizuru, restore the previous code and rebuild its presenter. The previous code ignores the new map and cache entry. Save the previous private lookup first if regenerating it.
+
+## Card behavior
+
+The same observer prints to the terminal and sends ordered, session-bound updates to the overlay. Terminal-only mode skips the card stream, release map and renderer. Neither mode requests images during gameplay.
+
+- The [shared state](../../overlay/music.cjs) starts a **five-second** limit at qualification, including transmission, any wait for space and the **final 250 ms fade**. Only fresh evidence can keep it visible. A loop or renewal leaves the original limit unchanged. A clear followed by the same key within 3.5 seconds stays quiet. An intervening track, a confirmed stop or a longer gap permits a return. The [Windows clock tolerance](cs3-music.md#card-behavior) also applies here.
+- Identity follows the BGM ID, including edits with the same title. A title is required. The [release review](../investigations/rewrite-ost.md) supports one cover for 56 sources. BGM051 gets text alone. Missing, corrupt or late artwork also leaves a text card. The image read and decode share a 250 ms budget. An obsolete result cannot replace a later frame.
+- The upper-left card uses a 400 × 108 bitmap at 1280 × 720 and a 496 × 128 bitmap for a [validated 1600 × 900 physical presentation](../investigations/rewrite-dpi.md) of the same logical client. A native 1600 × 900 logical client remains unsupported. Moving within a monitor keeps client offsets. A display change retires the old frame.
+- [Placement](../../overlay/rewrite.cjs) reserves the top diagnostic panel, measured English and already-projected physical dialogue bounds. The card can move down within the upper third or yield when safe placement is unknown. A pending or failed map can withhold it. Shift lookup takes priority, including wheel input. The [presenter](../../overlay/native/MusicCard.cs) checks focus, epoch, frame token and both deadlines. A concealed card cannot reappear merely because a popup closes or focus returns.
+- Conflicting evidence, expiry and detach clear the announcement. A `music-frame` entry records submission. Confirm physical visibility separately. Never share the private log as a public test report.
+
 ## Read the terminal
 
-Run `shizuru -rewrite -ost-terminal` and wait for `rewrite: ready`. A page already visible at attachment needs a fresh advance for dialogue capture. BGM already in progress can qualify without an advance.
+Both launcher modes produce these lines. A page already visible at attachment needs a fresh advance for dialogue capture.
 
 | Terminal output | Meaning |
 | --- | --- |
@@ -32,7 +73,7 @@ Run `shizuru -rewrite -ost-terminal` and wait for `rewrite: ready`. A page alrea
 | `rewrite: OST unknown` mentioning preparation | Check the installation and repeat preparation, then restart Shizuru. |
 | `rewrite: OST unavailable` | A music-only check failed. Verify that the game and Shizuru run as the same ordinary Windows user. Dialogue, lookup and subtitles can continue. |
 
-A repeated sample or an ordinary loop stays quiet. After a clear, fresh progress can announce the same ID again. Press **Ctrl+C** to detach. The visual `-ost` switch is unsupported for Rewrite+.
+A repeated sample or an ordinary loop stays quiet. After a clear, fresh progress can print the same ID again even when the short reacquisition rule suppresses another card. Press **Ctrl+C** to detach.
 
 ## Evidence and lifecycle
 
@@ -47,11 +88,18 @@ A repeated sample or an ordinary loop stays quiet. After a clear, fresh progress
 
 The [paired mid-track run](https://github.com/KventinDorvardJP/project-shizuru/issues/78#issuecomment-8035441690) and [owner-assisted comparison](https://github.com/KventinDorvardJP/project-shizuru/issues/78#issuecomment-8035710327) are research baselines. In the latter, each observed BGM qualified about 0.251 seconds after the first sample of that source. The clock starts at sampled evidence. Polling can miss a short change, and native progress cannot establish audible onset, output volume, movie song identity or a commercial release.
 
-Run the public checks from the repository root. They use synthetic inputs and local test handles. The paired traces, installed files and owner interaction are separate evidence.
+Run the public checks from the repository root. They use synthetic inputs and local test handles. The [layered window check](../../tests/overlay-music-presenter.cs) uses a private Windows desktop and the connected displays. The paired traces, installed files and owner interaction are separate evidence.
 
 ```powershell
 .\.venv\Scripts\python.exe -B -m unittest tests.test_rewrite_music tests.test_rewrite_music_files tests.test_music tests.test_capture tests.test_rewrite_capture tests.test_rewrite_overlay tests.test_sen3_music tests.test_sen3_music_lookup
 node --test tests/rewrite-music.test.cjs tests/rewrite.test.cjs tests/rewrite-positioning.test.cjs tests/rewrite-overlay.test.cjs tests/overlay-music.test.cjs
 pwsh -NoProfile -File tests/shizuru-launcher.test.ps1
+pwsh -NoProfile -File tests/preload-sen3-art.test.ps1
+dotnet run --file tests/rewrite-presenter.cs
+dotnet run --file tests/overlay-music-presenter.cs
+node tests/overlay-subtitle-layers.cjs rewrite --ost
+node tests/overlay-subtitle-layers.cjs rewrite --ost --old-presenter
+node tests/overlay-subtitle-layers.cjs rewrite-no-subs --ost
+node tests/overlay-subtitle-layers.cjs rewrite-only --ost
 node tests/overlay-subtitle-layers.cjs rewrite --ost-terminal
 ```

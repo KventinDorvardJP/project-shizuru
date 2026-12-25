@@ -1,0 +1,40 @@
+# Rewrite+ OST release and presentation review
+
+Kagari and Astra, 2026-12-25. [Issue #80](https://github.com/KventinDorvardJP/project-shizuru/issues/80) began on `cfb7345ae89dfcecfae7c91bb7119256bcfe493e`, following [#79 acceptance](https://github.com/KventinDorvardJP/project-shizuru/issues/79#issuecomment-8049651467). See the [setup and behavior specification](../specifications/rewrite-music.md) for commands and the issue for the integrated revision and test results.
+
+**Result.** The reviewed private lookup names all 57 installed BGM sources using 56 menu titles. One soundtrack cover is supported for 56 sources. BGM051 has title evidence only. No source depends on a remote request during play.
+
+## Evidence and release selection
+
+On the supported Japanese PC build 1.1.101.0, compare the [#77 inventory](https://github.com/KventinDorvardJP/project-shizuru/issues/77#issuecomment-8034827120) with the executable, 57 Ogg files and both sets of 56 music menu images. Join by numeric stem. Compare the transcription against both sets, retaining original punctuation, spaces and credits separately from release spellings. Check final granules at 44,100 frames/s against #79 and the cue, stem and repeat in the three [#78 registration samples](https://github.com/KventinDorvardJP/project-shizuru/issues/78#issuecomment-8035278361). The installed sets agree. None of the Ogg files has a Vorbis user field. Registered rows 058 and 059 have no corresponding installed BGM asset.
+
+The [Key Sounds Label catalogue](https://key.soundslabel.com/dg_all.html) distinguishes the game soundtrack from arrangements and the TV score. Its [2011 three-disc release](https://key.soundslabel.com/ksl_html/ksl0073/ksl0073.html), KSLA-0073 through KSLA-0075, has 22, 23 and 18 tracks. The [licensed Steam listing](https://store.steampowered.com/app/1856580/Rewrite_Original_Soundtrack/?l=japanese) connects this program to Rewrite+ and supplies durations. Compare the ordered listings, version marks, menu credits and game lengths with the [distributor credits](https://linkco.re/FR8NMCQ0?lang=ja). These listings describe the same release.
+
+The private crosswalk assigns **20, 22 and 14 distinct positions** respectively. The unused continuous ordinals are 1, 22, 23, 52 and 53 (full versions), plus 62 and 63 (bonuses). Whole runs agree, including 004–010 at disc 1 tracks 7–13, 022–028 at disc 2 tracks 12–18 and 042–045 at disc 3 tracks 2–5. All eight menu vocal credits agree. The cover identifies the soundtrack carrying that work and version family. Exact mastering and edit parity remain unverified.
+
+### Exceptions by ID
+
+- **031.** The Japanese distributor lists another title in the composer field at ordinal 41. The [English credit](https://linkco.re/FR8NMCQ0?lang=en) agrees with the installed information panel. Title, position and duration also support the match.
+- **040, 042, 047, 056, 057.** Preserve the menu's version labels and instrumental punctuation. Keep related variants distinct.
+- **046, 054, 048, 050, 055**, in that order, fit disc 3 tracks 12–16. Each is within three seconds of its game-size duration. The corresponding full versions run substantially longer.
+- **001, 004, 009, 019, 039.** First-pass lengths differ from release times by over a minute. Loop points and different edits can affect duration. Duration alone cannot identify a version.
+
+### BGM051
+
+Both menu families omit 051. Its registration names the stem only. Its file lasts 253.160 s and has a repeat at frame 236,730 (5.368 s). BGM055 lasts 248.853 s and has a zero repeat. The files have different contents and endings.
+
+1. Astra compared 051 with every other installed cue. Bin encoded packet byte counts by packet end time, discard endpoint bins, subtract totals one second earlier and compare overlapping bins by Pearson correlation at offsets within ±3 s. I reran the comparison. At 250 ms and 100 ms respectively, 055 ranked first at zero lag (0.9656 and 0.9419). The next best scores were 0.1737 and 0.1284.
+2. I independently compared the installed stereo samples in memory with FFmpeg and NumPy. At zero offset over the shorter file, the cosine similarity of the interleaved samples was 0.998701. Of 248 whole seconds, 245 exceeded 0.99 individually. Controls 050, 052 and 053 each had absolute similarity below 0.003. This used the owner's existing files, with no external audio, playback or recording.
+
+This supports the [same title as 055](https://github.com/KventinDorvardJP/project-shizuru/issues/80#issuecomment-8049965765). Use that title only when the reviewed menu label is available. Keep 051's original menu field empty and its ID distinct. The extra 4.307 s, different repeat and lack of a menu credit leave its edition unresolved. Withhold album, credit and artwork.
+
+## Artwork and validation
+
+The label page shows a rectangular promotional jacket. I compared the square [Apple Music album image](https://music.apple.com/us/album/rewrite-original-soundtrack/848264194) against the same release and verified the JPEG at 600 × 600 and 66,863 bytes. The [manifest](../../shizuru/engines/siglus/rewrite/releases.json) pins the image by SHA-256. The private release map, full crosswalk, titles, images, traces and logs stay outside Git. Offline preparation reused the image and preserved both prior lookups and all seven Sen3 cover files.
+
+Tests used Windows x64, project Python 3.12.10, Frida 17.30.1, Node 24.22.2, Electron 44.10.1, .NET SDK 10.0.402 and PowerShell 7.6.9. The local comparison used FFmpeg 9.0.2 and NumPy 2.5.5.
+
+- **Replay.** Feed the retained native and file observations, including their sample durations, through the production poll and announcement paths. All 1,901 decisions matched #78, including 351 movie vetoes. The two traces produced one and three card starts. Neither loop started a duplicate.
+- **Rendering.** Synthetic transitions covered 57 sources and the two unsupported rows. All titles fit at 1280 × 720 and 1600 × 900 in a network-blocked renderer. The [public fixtures](../specifications/rewrite-music.md#validation-limits) cover collision, freshness, timeouts, damage, input priority and cleanup.
+- **Installed presenter.** On an inactive Windows desktop, the first 120-DPI window initially measured 300 × 300. [The correction](https://github.com/KventinDorvardJP/project-shizuru/issues/80#issuecomment-8050119559) checks dimensions before showing and retries once while hidden. With the installed Release assembly and card pixels, the first windows measured 400 × 108 at 96 DPI and 496 × 128 at 120 DPI. A DPI-unaware 1280 × 720 client scaled to 1600 × 900. A native 1600 × 900 client remained unsupported.
+- **Physical limit.** Test windows can establish bounds and styles. Foreground visibility, perceived timing, game input and coexistence with live reading require the owner-assisted check.

@@ -51,10 +51,16 @@ class ConsoleTests(unittest.TestCase):
         with patch("shizuru.overlay_backend.run_rewrite_overlay_backend") as overlay:
             frida, run = self.invoke("--game", "rewrite", "--overlay-backend", "--ost")
             run.assert_not_called()
-            overlay.assert_called_once_with(frida, logging=False, lookup=False, english=None, ost=True)
+            overlay.assert_called_once_with(frida, logging=False, lookup=False, english=None, ost=True, ost_cards=False)
+            frida, run = self.invoke("--game", "rewrite", "--overlay-backend", "--ost", "--overlay-ost-cards",
+                                     "--overlay-lookup", "--overlay-log", "--overlay-rewrite-english", "record-candidate")
+            run.assert_not_called()
+            overlay.assert_called_with(frida, logging=True, lookup=True, english="record-candidate",
+                                       ost=True, ost_cards=True)
 
-    def test_ost_cards_require_the_opted_in_sen3_overlay(self):
-        for options in (("--ost",), ("--overlay-backend",), ("--game", "rewrite", "--overlay-backend", "--ost")):
+    def test_ost_cards_require_the_opted_in_overlay(self):
+        for options in (("--ost",), ("--overlay-backend",), ("--game", "rewrite", "--overlay-backend"),
+                        ("--game", "rewrite", "--ost"), ("--game", "rewrite", "--indices", "--ost")):
             with (self.subTest(options=options), patch.object(sys, "argv", ["shizuru", *options, "--overlay-ost-cards"]),
                   redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as exit_code):
                 cli.main()
@@ -90,7 +96,7 @@ class ConsoleTests(unittest.TestCase):
                   patch("shizuru.overlay_backend.run_rewrite_overlay_backend") as overlay):
                 frida, run = self.invoke("--game", "rewrite", "--overlay-backend", *options)
                 run.assert_not_called()
-                overlay.assert_called_once_with(frida, logging=lookup, lookup=lookup, english=None)
+                overlay.assert_called_once_with(frida, logging=lookup, lookup=lookup, english=None, ost_cards=False)
         for options in (("--indices", "--overlay-backend"), ("--overlay-log",), ("--overlay-lookup",)):
             with (self.subTest(options=options), patch.object(sys, "argv", ["shizuru", "--game", "rewrite", *options]),
                   redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as exit_code):
@@ -107,7 +113,7 @@ class ConsoleTests(unittest.TestCase):
                     frida, run = self.invoke("--game", "rewrite", "--overlay-backend", *options,
                                              "--overlay-rewrite-english", policy)
                     run.assert_not_called()
-                    overlay.assert_called_once_with(frida, logging=False, lookup=lookup, english=policy)
+                    overlay.assert_called_once_with(frida, logging=False, lookup=lookup, english=policy, ost_cards=False)
         for options in (("--overlay-backend", "--overlay-rewrite-english", "strict"),
                         ("--game", "rewrite", "--overlay-rewrite-english", "strict"),
                         ("--game", "rewrite", "--indices", "--overlay-rewrite-english", "strict"),

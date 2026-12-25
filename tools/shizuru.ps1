@@ -10,11 +10,7 @@ for ($i = 1; $valid -and $i -lt $args.Count; $i++) {
     }
 }
 if (-not $valid -or ('-ost' -in $seen -and '-ost-terminal' -in $seen)) {
-    Write-Error 'Usage: shizuru -sen3 [-debug] [-nosubs] [-ost | -ost-terminal] or shizuru -rewrite [-debug] [-nosubs] [-ost-terminal].' -ErrorAction Continue
-    exit 2
-}
-if ($args[0] -eq '-rewrite' -and '-ost' -in $seen) {
-    Write-Error 'Rewrite+ supports terminal music announcements only. Use shizuru -rewrite -ost-terminal.' -ErrorAction Continue
+    Write-Error 'Usage: shizuru (-sen3 | -rewrite) [-debug] [-nosubs] [-ost | -ost-terminal].' -ErrorAction Continue
     exit 2
 }
 

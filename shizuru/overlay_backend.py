@@ -71,7 +71,7 @@ def _transport(logging, viewport, *, acknowledge):
         emit({"type": "overlay-capture-stopped"}, final=True)
 
 
-def run_rewrite_overlay_backend(frida, *, logging=False, lookup=False, english=None, ost=False):
+def run_rewrite_overlay_backend(frida, *, logging=False, lookup=False, english=None, ost=False, ost_cards=False):
     from .engines.siglus.rewrite import rewrite
     from .engines.siglus.rewrite.diagnostics import positioning_source as rewrite_source
     from .engines.siglus.rewrite.overlay import RewriteOverlay
@@ -85,7 +85,8 @@ def run_rewrite_overlay_backend(frida, *, logging=False, lookup=False, english=N
             subtitles = RewriteSubtitles(emit, english)
         try:
             session = partial(overlay.session, emit=emit, subtitles=subtitles)
-            run_capture(frida, rewrite, source=source, overlay=session, stop=stop, ost=ost)
+            options = {"music_updates": partial(_music_updates, emit=emit)} if ost and ost_cards else {}
+            run_capture(frida, rewrite, source=source, overlay=session, stop=stop, ost=ost, **options)
         finally:
             if subtitles:
                 subtitles.close()
@@ -114,6 +115,8 @@ def _music_updates(session_id, *, emit):
         if state == "candidate":
             record.update(track=event.track or event.source, title=event.title, album=event.album,
                           cover=event.cover, hashes=list(event.hashes))
+            if event.variant is not None:
+                record["variant"] = event.variant
         emit(record)
 
     return publish

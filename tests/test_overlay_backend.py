@@ -74,6 +74,27 @@ class OverlayBackendTests(unittest.TestCase):
                 else:
                     self.assertNotIn("ost", capture.call_args.kwargs)
 
+    def test_music_records_keep_same_track_variants_across_renewals(self):
+        rows, lines = [], []
+        publish = overlay_backend._music_updates("session", emit=rows.append)
+        display = _Announcements("generation", lines.append, publish)
+        first = Observation("generation", 1, 10, 11, "candidate", "cue", "reads",
+                            track="work", title="曲", variant="vocal")
+        display.observe(first, 10)
+        display.observe(replace(first, sequence=2, observed_at=10.25, expires_at=11.25), 10.25)
+        # Change only the variant, keeping the track, title and current expiry.
+        changed = replace(first, sequence=3, observed_at=10.5, expires_at=11.25, variant="instrumental")
+        display.observe(changed, 10.5)
+        display.observe(replace(changed, sequence=4, observed_at=10.75, expires_at=11.75), 10.75)
+        self.assertEqual([row["track"] for row in rows], ["work"] * 4)
+        self.assertEqual([row["variant"] for row in rows], ["vocal", "vocal", "instrumental", "instrumental"])
+        self.assertEqual(len(lines), 2)
+        display.observe(replace(changed, sequence=5, observed_at=11, expires_at=12, track=None, variant=None), 11)
+        self.assertEqual(rows[-1]["track"], "cue")
+        self.assertNotIn("variant", rows[-1])
+        display.clear("observer ended")
+        self.assertNotIn("variant", rows[-1])
+
     def test_music_records_preserve_sample_age_and_sequence_across_renewals_and_clears(self):
         protocol = io.StringIO()
         lines = []

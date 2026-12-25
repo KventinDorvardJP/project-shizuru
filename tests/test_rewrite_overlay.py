@@ -126,6 +126,7 @@ class OverlayTests(unittest.TestCase):
     def test_same_pid_reattaches_with_new_revision_and_rejects_stale_viewports(self):
         with self.overlay.session(12, None, emit=self.emit) as old:
             first = self.events[0]["session_id"]
+            self.assertEqual(old.session_id, first)
             self.overlay.viewport(viewport(first))
             self.start(old)
             old.handle(sample())
@@ -133,6 +134,8 @@ class OverlayTests(unittest.TestCase):
         self.clock.return_value = 1_000_000_000
         with self.overlay.session(12, None, emit=self.emit) as host:
             second = self.events[-1]["session_id"]
+            self.assertEqual(host.session_id, second)
+            self.assertEqual(old.session_id, first)
             self.assertNotEqual(first, second)
             for changes in ({"session_id": first}, {"pid": 15}, {"revision": True},
                             {"epoch": 0}, {"hwnd": None}, {"Width": 1280.0}):

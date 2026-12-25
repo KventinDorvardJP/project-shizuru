@@ -136,8 +136,9 @@ class Page:
 class Diagnostics:
     """One capture session and one presenter. Never reuse a retired occurrence."""
 
-    def __init__(self, pid, *, revision=1, publish=None):
+    def __init__(self, pid, *, revision=1, publish=None, session_id=None):
         self.pid = pid
+        self.session_id = session_id
         self.revision = revision
         self.publish = publish
         self.changed = Condition()

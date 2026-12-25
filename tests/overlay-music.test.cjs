@@ -7,8 +7,8 @@ const { test } = require('node:test');
 const { MusicCards, musicOffset, musicSize, readCover } = require('../overlay/music.cjs');
 const { OverlayState } = require('../overlay/state.cjs');
 
-function stream() {
-  const cards = new MusicCards();
+function stream(options) {
+  const cards = new MusicCards(options);
   cards.reset('first');
   let sequence = 0;
   function send(ms, track, overrides = {}, delay = 0) {
@@ -19,6 +19,41 @@ function stream() {
   }
   return { cards, send };
 }
+
+test('short leases preserve the first deadline and distinguish versions and returns', () => {
+  const { cards, send } = stream({ distinctVariants: true });
+  const candidate = (ms, variant, track = 'rewrite:BGM001') =>
+    send(ms, track, { expires_ms: ms + 500, variant });
+  const first = candidate(0, 'vocal');
+  for (let ms = 250; ms < 5000; ms += 250) {
+    assert.equal(candidate(ms, 'vocal'), first);
+    assert.equal(first.until, 5000);
+    assert.equal(first.expires, ms + 500);
+  }
+  assert.equal(cards.current(5000, 5100), null);
+  assert.equal(candidate(5000, 'vocal'), null);
+  const instrumental = candidate(5250, 'instrumental');
+  assert.equal(instrumental.until, 10250);
+  assert.equal(send(5500), null);
+  assert.equal(candidate(5750, 'instrumental'), null);
+  assert.ok(candidate(6000, 'vocal'));
+  assert.ok(candidate(6250, 'vocal', 'rewrite:BGM002'));
+  assert.ok(candidate(6500, 'vocal'));
+  assert.equal(send(6750, 'rewrite:BGM999', { title: null }), null);
+  assert.ok(candidate(7000, 'vocal'));
+  assert.equal(cards.current(7500, 7600), null);
+  assert.equal(candidate(7750, 'vocal'), null);
+  assert.ok(candidate(11751, 'vocal'));
+});
+
+test('unmeasured or degenerate obstructions never grant clearance', () => {
+  for (const width of [1280, 1600, 1920]) {
+    for (const invalid of [{ left: NaN }, { right: Infinity }, { top: undefined }, { bottom: 30 }, { right: 22 }]) {
+      assert.equal(musicOffset(width, [{ left: 22, right: 90, top: 30, bottom: 70, ...invalid }]), null);
+    }
+  }
+  assert.equal(musicOffset(1440, []), null);
+});
 
 test('loops and streaming renewals never restart the 5 s display, even after an hour', () => {
   const { cards, send } = stream();

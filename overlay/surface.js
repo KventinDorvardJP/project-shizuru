@@ -208,14 +208,13 @@ function drawScene() {
   }
   if (status) {
     context.font = '11px Consolas, monospace';
-    const panelWidth = Math.min(width - 16, Math.ceil(Math.max(...status.map(line => context.measureText(line).width))) + 16);
+    const { left, right, top, bottom } = statusPanel(status.length, statusTop, width, height);
+    const panelWidth = Math.min(right - left, Math.ceil(Math.max(...status.map(line => context.measureText(line).width))) + 16);
     if (panelWidth > 0) {
-      const panelHeight = 12 + status.length * 14;
-      const y = statusTop ? 8 : Math.max(2, height - panelHeight - 8);
       context.fillStyle = 'rgba(5, 23, 26, 0.83)';
-      context.fillRect(8, y, panelWidth, panelHeight);
+      context.fillRect(left, top, panelWidth, bottom - top);
       context.fillStyle = '#b4fff4';
-      status.forEach((line, index) => context.fillText(line, 16, y + 6 + index * 14, Math.max(1, panelWidth - 16)));
+      status.forEach((line, index) => context.fillText(line, left + 8, top + 6 + index * 14, Math.max(1, panelWidth - 16)));
     }
   }
   if (notice) {

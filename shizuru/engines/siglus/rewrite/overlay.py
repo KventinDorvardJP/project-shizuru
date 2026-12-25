@@ -72,7 +72,7 @@ class RewriteOverlay:
             if not self.logging:
                 status(summary)
 
-        diagnostic = Diagnostics(pid, revision=None, publish=publish)
+        diagnostic = Diagnostics(pid, revision=None, publish=publish, session_id=session_id)
         monitor = Thread(target=diagnostic.monitor_expiry, name="rewrite-expiry", daemon=True)
         monitor.start()
         self.current = session_id, diagnostic

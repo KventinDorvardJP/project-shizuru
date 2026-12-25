@@ -1,5 +1,6 @@
 const { OverlayState } = require('./state.cjs');
 const { LookupState } = require('./lookup-state.cjs');
+const { statusPanel } = require('./subtitle-placement.js');
 
 // Match the Rewrite+ host. Transit time consumes the lease. Never buy
 // additional time from a small Windows clock skew or a wall clock adjustment.
@@ -149,6 +150,30 @@ class RewriteState extends OverlayState {
   lookupPage() {
     const page = this.map;
     return this.options.lookup && page ? { key: page.key, text: page.lookup_text, cells: page.cells } : null;
+  }
+
+  musicObstacles({ reopening = false } = {}) {
+    // The host has projected the validated half-open edges to physical
+    // client pixels already. Never run these through the CS3 transform.
+    if (reopening || this.view?.musicLayer !== true || this.presentation()) return null;
+    const { page, map, view } = this;
+    if (page && !map && page.reason !== 'native invalidation') return null;
+    const obstacles = [];
+    if (this.options.status) {
+      // The panel always starts inside the card column. Reserve its full
+      // row span even when the canvas hasn't measured the text width yet.
+      obstacles.push(statusPanel(this.scene().status.length, true, view.Width, view.Height));
+    }
+    if (map) {
+      const { cells } = map;
+      obstacles.push({
+        left: Math.min(...cells.map(cell => cell.x)),
+        top: Math.min(...cells.map(cell => cell.y)),
+        right: Math.max(...cells.map(cell => cell.x + cell.width)),
+        bottom: Math.max(...cells.map(cell => cell.y + cell.height)),
+      });
+    }
+    return obstacles;
   }
 
   scene(selection) {

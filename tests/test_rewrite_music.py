@@ -9,7 +9,7 @@ from threading import Event, Timer
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from shizuru import capture
+from shizuru import capture, overlay_backend
 from shizuru.engines.siglus.rewrite import music, music_files, rewrite
 from shizuru.music import MusicContext, _Announcements
 
@@ -142,6 +142,30 @@ class BgmTrackerTests(unittest.TestCase):
             state["loop"] = state["slots"][0]["loop"] = 0
             self.assertIsNone(self.poll(state, ()))
 
+    def test_same_title_edits_keep_distinct_card_keys_and_original_menu_evidence(self):
+        # Row 0 now represents the reviewed version with a menu panel.
+        table = [["BGM055", "bgm055", 0, -1, 0], TABLE[1]]
+        frames = {"BGM055": FRAMES["BGM001"], "BGM051": FRAMES["BGM051"]}
+        titles = {"BGM055": "例（演奏）"}
+        releases = {"BGM055": dict(album="Fixture", cover="rewrite-fixture", hashes=("a" * 64,))}
+        for labels in (titles, {}):
+            tracker = music.BgmTracker(table, frames)
+            rows, lines = [], []
+            display = _Announcements("fresh", lines.append, overlay_backend._music_updates("fixture", emit=rows.append))
+            for i, row in enumerate((0, 0, 1, 1, 0, 0)):
+                at = 0.25 * i
+                event = tracker.observation("fresh", i, reading(i * STEP, row=row), (), at, 0.001, labels, releases)
+                display.observe(event, at)
+            changes = [r for r in rows if r["state"] == "candidate"]
+            self.assertEqual([r["track"] for r in changes], ["rewrite:BGM055", "rewrite:BGM051", "rewrite:BGM055"])
+            self.assertEqual([r["title"] for r in changes], [labels.get("BGM055")] * 3)
+            cover = "rewrite-fixture" if labels else None
+            self.assertEqual([r["cover"] for r in changes], [cover, None, cover])
+            self.assertEqual((changes[1]["album"], changes[1]["hashes"]), (None, []))
+            self.assertIn("streaming candidate [native-position] rewrite:BGM051" + (" — 例（演奏）" if labels else ""),
+                          lines)
+            self.assertNotIn("BGM051", labels)
+
 
 class ProviderTests(unittest.TestCase):
     def setUp(self):
@@ -171,7 +195,7 @@ class ProviderTests(unittest.TestCase):
                                     create_script=Mock(return_value=self.script))
 
     def test_cancel_wrong_session_and_stale_lookup_do_not_load_native_reader(self):
-        for changes in (dict(game="sen3"), dict(build="other"), dict(cards=True), dict(create_script=None)):
+        for changes in (dict(game="sen3"), dict(build="other"), dict(create_script=None)):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 list(rewrite.observe_music(replace(self.context, **changes), self.cancel))
         self.open.assert_not_called()
@@ -188,18 +212,68 @@ class ProviderTests(unittest.TestCase):
         self.rpc.poll.side_effect = [None, dict(table=TABLE, state=reading(0)), dict(state=reading(STEP)),
                                      dict(state=reading(2 * STEP))]
         clock = [0.25 * i + elapsed for i in range(4) for elapsed in (0, 0.001, 0.002)]
-        with patch.object(self.cancel, "wait", return_value=False), patch.object(music, "monotonic", side_effect=clock):
+        with (patch.object(self.cancel, "wait", return_value=False), patch.object(music, "monotonic", side_effect=clock),
+              patch.object(music_files, "load_releases") as releases):
             events = rewrite.observe_music(self.context, self.cancel)
             self.assertEqual(next(events).state, "unknown")
             self.assertEqual(next(events).state, "unknown")
             self.assertEqual(next(events).source, "rewrite:BGM001")
             self.sources.scan.side_effect = lambda cancel: cancel.set()
             self.assertEqual(list(events), [])
+            releases.assert_not_called()
         self.assertTrue(self.closed.is_set())
         self.script.load.assert_called_once()
         self.rpc.verify.assert_called_once_with(10)
         self.script.unload.assert_called_once()
         self.assertEqual(self.sources.scan.call_count, 3)
+
+    def test_overlay_cards_and_terminal_share_one_ready_gated_observer_and_movie_clear(self):
+        session = self.device.attach.return_value
+        dialogue = Mock()
+        session.create_script.side_effect = [dialogue, self.script]
+        dialogue.load.side_effect = lambda: dialogue.on.call_args.args[1](
+            {"type": "send", "payload": {"type": "ready"}}, None)
+        self.rpc.poll.side_effect = [dict(table=TABLE, state=reading(0)), dict(state=reading(STEP)),
+                                     dict(state=reading(2 * STEP)), dict(state=dict(reading(3 * STEP),
+                                                                                 movie=[True, "movie"]))]
+        releases = {"BGM001": dict(album="Fixture", cover="rewrite-fixture", hashes=("a" * 64,))}
+        lines, rows, stop = [], [], Event()
+
+        @contextmanager
+        def transport(*args, **kwargs):
+            def emit(row, **kwargs):
+                rows.append(row)
+                if row.get("state") == "unknown" and row.get("sequence") == 4:
+                    stop.set()
+            yield emit, stop
+
+        self.script.load.side_effect = lambda: lines.append("music script loaded")
+        timeout = Timer(5, stop.set)
+        self.addCleanup(timeout.cancel)
+        timeout.start()
+        with (patch.object(capture, "verify_image"), patch.object(capture, "status", lines.append),
+              patch.object(overlay_backend, "_transport", transport),
+              patch.object(music_files, "load_releases", return_value=releases) as load):
+            overlay_backend.run_rewrite_overlay_backend(self.frida, ost=True, ost_cards=True)
+        self.device.attach.assert_called_once_with(10)
+        self.assertTrue(any("rewrite: ready" in line for line in lines[:lines.index("music script loaded")]))
+        self.open.assert_called_once()
+        self.assertTrue(self.open.call_args.args[0].cards)
+        load.assert_called_once()
+        self.assertEqual(session.create_script.call_count, 2)
+        self.assertEqual(sum("candidate" in line for line in lines), 1)
+        self.assertEqual([r["type"] for r in rows], ["session-start", *(["music"] * 4), "session-end"])
+        self.assertTrue(all(r["session_id"] == rows[0]["session_id"] for r in rows))
+        self.assertEqual([r["state"] for r in rows[1:-1]], ["unknown", "candidate", "candidate", "unknown"])
+        self.assertEqual([r["sequence"] for r in rows[1:-1]], [1, 2, 3, 4])
+        self.assertEqual(rows[2]["track"], "rewrite:BGM001")
+        self.assertEqual(rows[2]["title"], TITLES["BGM001"])
+        self.assertEqual(rows[2]["cover"], "rewrite-fixture")
+        self.assertEqual(rows[2]["hashes"], ["a" * 64])
+        self.assertTrue(self.closed.is_set())
+        self.script.unload.assert_called_once()
+        dialogue.unload.assert_called_once()
+        session.detach.assert_called_once()
 
     def test_disabled_and_detach_before_ready_open_no_music_resources(self):
         for enabled in (False, True):

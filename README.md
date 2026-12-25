@@ -10,7 +10,7 @@ Shizuru captures Japanese dialogue from **Trails of Cold Steel III** and support
 
 CS3 support varies by text surface. Active Voice has official English only. [In-battle monster descriptions](#in-battle-monster-descriptions) support lookup and English. Japanese lookup is available without English subtitles in the [Battle Notebook](#battle-notebook-monster-descriptions) and on [book and character profile pages](#books-and-character-profiles). Scene captions and title cards are outside the current scope. [Qualification evidence and limitations](STATUS.md)
 
-For **Rewrite+**, [`shizuru -rewrite`](#everyday-powershell-launcher) combines [Shift-hover lookup](#rewrite-yomitan-lookup) with [official English subtitles](#rewrite-english-subtitles), including labelled candidates for evaluation. Use `shizuru -rewrite -nosubs` for dictionary lookup alone. Add `-ost-terminal` for [BGM announcements](#optional-rewrite-bgm-announcements). [Console capture](#rewrite-console-capture) and [native character borders](#rewrite-character-borders) also work independently.
+For **Rewrite+**, [`shizuru -rewrite`](#everyday-powershell-launcher) combines [Shift-hover lookup](#rewrite-yomitan-lookup) with [official English subtitles](#rewrite-english-subtitles), including labelled candidates for evaluation. Use `shizuru -rewrite -nosubs` for dictionary lookup alone. Add `-ost` for [BGM cards and terminal announcements](#optional-rewrite-bgm-announcements) or `-ost-terminal` for terminal output alone. [Console capture](#rewrite-console-capture) and [native character borders](#rewrite-character-borders) also work independently.
 
 ## Planned features
 
@@ -469,6 +469,7 @@ shizuru -rewrite
 shizuru -rewrite -debug
 shizuru -rewrite -nosubs
 shizuru -rewrite -debug -nosubs
+shizuru -rewrite -ost
 shizuru -rewrite -ost-terminal
 shizuru -sen3
 shizuru -sen3 -debug
@@ -482,7 +483,7 @@ Choose one game first. The optional switches can follow in any order, once each.
 
 - Both games enable English by default. **`-nosubs`** disables all Shizuru subtitles, including CS3 dialogue, Active Voice and in-battle English. It skips the CS3 English index or the Rewrite+ reader, index, corrections, archives and English identity checks. Capture and dictionary controls stay enabled.
 - **`-debug`** replaces `--gameplay` with `--indices` to show character borders, indices and the persistent status panel, independently of subtitles.
-- **`-ost-terminal`** prints music candidates for [Rewrite+](#optional-rewrite-bgm-announcements) or [CS3](#optional-sen3-music-detection) after local preparation. Only CS3 supports **`-ost`** for cards and terminal output. Choose one music switch or omit both to leave music detection off.
+- **`-ost`** shows brief music cards and prints candidates for [Rewrite+](#optional-rewrite-bgm-announcements) or [CS3](#optional-sen3-music-detection) after local preparation. **`-ost-terminal`** prints candidates alone. Choose one music switch or omit both to leave detection off.
 
 All presets run from the repository root and save [full logs](#automatic-overlay-diagnostic-logs) in `.local/logs/`. Keep these logs private. Press **Ctrl+C** in the terminal to detach. When npm exits, the launcher restores your directory and environment.
 
@@ -526,15 +527,26 @@ Open a new PowerShell 7 window and check `Get-Command shizuru`. To unregister, r
 
 ### Optional Rewrite+ BGM announcements
 
-For Japanese Rewrite+ 1.1.101.0, [prepare the private lookup](docs/specifications/rewrite-music.md#prepare-the-lookup) once from the repository root. It supports 57 BGM IDs. The optional reviewed menu list adds 56 titles. No new dependencies or presenter rebuild are needed for music.
+For Japanese Rewrite+ 1.1.101.0, [prepare the private lookup with titles](docs/specifications/rewrite-music.md#prepare-the-lookup). An existing #79 lookup with 56 menu labels works unchanged. Those labels now supply titles for all 57 sources. An ID-only lookup supports terminal diagnostics alone.
+
+For cards, stop Shizuru and rebuild the presenter once from the repository root. The second command is optional. It [preloads the album cover](docs/specifications/rewrite-music.md#prepare-offline-artwork) for the reviewed private release map.
 
 ```powershell
-shizuru -rewrite -ost-terminal
+npm.cmd --prefix overlay run build:native
+pwsh -NoProfile -File tools/preload-rewrite-art.ps1
 ```
 
-Without the alias, run `.\tools\shizuru.ps1 -rewrite -ost-terminal` from the repository root. You can combine the switch with `-debug` and `-nosubs`. For dialogue and announcements without the overlay, run `.\.venv\Scripts\python.exe -m shizuru --game rewrite --ost`.
+| PowerShell command | Result |
+| --- | --- |
+| `shizuru -rewrite -ost` | Terminal updates and a click-through card for up to five seconds, including the fade. |
+| `shizuru -rewrite -ost-terminal` | Terminal updates alone. No card surface or artwork needed. |
+| `shizuru -rewrite -debug -nosubs -ost` | Cards, diagnostic borders, indices and status, with English disabled. |
 
-Wait for `rewrite: ready`. Shizuru can identify music already in progress. A line containing `[native-position] rewrite:BGM016` means the engine advanced that source. `OST unknown` clears the previous candidate, including during fades and audio-capable movies. It makes no claim about silence. [Evidence, limits and troubleshooting](docs/specifications/rewrite-music.md)
+Without the alias, use `.\tools\shizuru.ps1 -rewrite -ost` from the repository root. Either music switch works with `-debug` and `-nosubs`. For dialogue and announcements without the overlay, run `.\.venv\Scripts\python.exe -m shizuru --game rewrite --ost`.
+
+Keep the game in front during startup to see a track already in progress. Wait for **`rewrite: ready`** before advancing dialogue. The card shares the [supported display sizes](#rewrite-display-scaling) and yields to reading and Shift lookup. Missing artwork leaves a text card. No cover requests run during play.
+
+A line containing `[native-position] rewrite:BGM016` means the engine advanced that source. `OST unknown` clears the previous candidate, including during fades and audio-capable movies. It makes no claim about silence. [Evidence, limits and troubleshooting](docs/specifications/rewrite-music.md)
 
 ### Optional Sen3 music detection
 

@@ -4,6 +4,7 @@ const { parseOptions } = require('../overlay/options.cjs');
 const { RewriteState, RewriteLookup } = require('../overlay/rewrite.cjs');
 const { popupRect } = require('../overlay/lookup-state.cjs');
 const { viewportStatus } = require('../overlay/state.cjs');
+const { musicOffset, musicSize } = require('../overlay/music.cjs');
 
 const session = { type: 'session-start', game: 'rewrite', session_id: 'a'.repeat(32), pid: 17 };
 const view = { pid: 17, revision: 1, epoch: 7, State: 'windowed', Width: 1280, Height: 720,
@@ -49,6 +50,48 @@ function controls(state) {
   };
   return control;
 }
+
+test('music uses physical half-open edges, the upper status and measured subtitle across supported clients', () => {
+  for (const [snapshot, x, y, size] of [[view, 240, 30, 30], [scaledView, 300, 38, 37]]) {
+    const { Width, Height } = snapshot;
+    const capable = { ...snapshot, musicLayer: true };
+    const box = { left: x, right: x + size, top: y, bottom: y + size };
+    for (const gameplay of [true, false]) {
+      const state = open({ gameplay, snapshot: capable, rewritePolicy: 'strict' });
+      assert.equal(state.musicObstacles(), null, 'pending page needs a map');
+      state.backend({ ...sampled, lookup_text: '一', cells: [{ index: 0, x, y, width: size, height: size }] }, 2010, 1010);
+      const obstacles = state.musicObstacles();
+      assert.equal(obstacles.length, gameplay ? 1 : 2);
+      assert.deepEqual(obstacles.at(-1), box);
+      assert.equal(musicOffset(Width, obstacles), y + size + 8);
+      state.viewport({ ...capable, X: -1500, Y: -200 });
+      assert.deepEqual(state.musicObstacles(), obstacles);
+      state.backend(english, 2020, 1020);
+      const reserved = state.musicObstacles();
+      if (!gameplay) assert.equal(reserved[0].bottom, 62);
+      assert.ok(reserved.every(bounds => Object.values(bounds).every(Number.isFinite)));
+      const limit = Height / 3 - musicSize(Width).height;
+      const subtitle = { left: 140, top: 72, right: Width - 140, bottom: limit - 8 };
+      assert.equal(musicOffset(Width, [...reserved, subtitle]), limit);
+      assert.equal(musicOffset(Width, [...reserved, { ...subtitle, bottom: subtitle.bottom + .1 }]), null);
+      assert.equal(state.musicObstacles({ reopening: true }), null);
+      state.viewport({ ...capable, State: 'background', epoch: 8 });
+      assert.equal(state.musicObstacles(), null);
+    }
+  }
+});
+
+test('music withholds unqualified clients, failed maps and older presenters', () => {
+  for (const snapshot of [view, { ...view, musicLayer: false }, { ...scaledView, musicLayer: true, Dpi: 120 },
+    { ...scaledView, musicLayer: true, rewriteClient: undefined }, { ...view, musicLayer: true, State: 'geometry-unavailable' }]) {
+    const state = open({ snapshot });
+    state.backend(sampled, 2010, 1010);
+    assert.equal(state.musicObstacles(), null);
+  }
+  const state = open({ snapshot: { ...view, musicLayer: true } });
+  state.backend({ ...sampled, cells: [{ ...cells[0], x: NaN }] }, 2010, 1010);
+  assert.equal(state.musicObstacles(), null);
+});
 
 test('the Rewrite+ launcher selects normal pointer lookup and excludes CS3-only modes', () => {
   const base = ['--game', 'rewrite', '--full-client', '--yomitan'];

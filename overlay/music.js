@@ -4,7 +4,7 @@ const labels = document.querySelector('#labels');
 const title = document.querySelector('#title');
 const album = document.querySelector('#album');
 const marker = document.querySelector('#marker').getContext('2d');
-let pending;
+let pending, decodeTimer;
 
 function draw() {
   if (!pending || !pending.ready || innerWidth !== pending.width || innerHeight !== pending.height) return;
@@ -41,19 +41,28 @@ function artSize() { return innerWidth === 400 ? 92 : 108; }
 
 window.addEventListener('resize', draw);
 window.shizuru.onScene(async scene => {
+  clearTimeout(decodeTimer);
   pending?.image?.close();
   pending = scene;
   card.hidden = true;
   marker.clearRect(0, 0, 1, 1);
   if (!scene) return;
-  if (scene.music.art) {
+  function ready() {
+    if (pending !== scene || scene.ready) return;
+    clearTimeout(decodeTimer);
+    scene.ready = true;
+    draw();
+  }
+  const remaining = scene.music.artUntil - Date.now();
+  if (scene.music.art && remaining > 0) {
+    // Storage and decode share one budget. Never let a stalled decoder
+    // withhold the labels or replace text already submitted for this token.
+    decodeTimer = setTimeout(ready, remaining);
     try {
       const image = await createImageBitmap(new Blob([scene.music.art]));
-      if (pending !== scene) image.close();
+      if (pending !== scene || scene.ready || Date.now() >= scene.music.artUntil) image.close();
       else scene.image = image;
     } catch { /* Corrupt image. The verified labels remain useful. */ }
   }
-  if (pending !== scene) return;
-  scene.ready = true;
-  draw();
+  ready();
 });

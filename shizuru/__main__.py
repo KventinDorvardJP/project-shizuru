@@ -36,7 +36,7 @@ def main():
         if args.indices and args.overlay_backend:
             parser.error("--indices and --overlay-backend use separate presenters.")
         supported = {"game", "indices", "overlay_backend", "overlay_log", "overlay_lookup",
-                     "overlay_rewrite_english", "ost"}
+                     "overlay_rewrite_english", "ost", "overlay_ost_cards"}
         for name, value in vars(args).items():
             if name not in supported and value is not None and value is not False:
                 option = "--" + name.replace("_", "-")
@@ -100,7 +100,8 @@ def main():
         elif args.overlay_backend and args.game == "rewrite":
             from .overlay_backend import run_rewrite_overlay_backend
             run_rewrite_overlay_backend(frida, logging=args.overlay_log, lookup=args.overlay_lookup,
-                                        english=args.overlay_rewrite_english, **music_options)
+                                        english=args.overlay_rewrite_english, ost_cards=args.overlay_ost_cards,
+                                        **music_options)
         elif args.overlay_backend:
             from .overlay_backend import run_overlay_backend
             run_overlay_backend(frida, logging=args.overlay_log, lookup=args.overlay_lookup, shadow=args.shadow_native,

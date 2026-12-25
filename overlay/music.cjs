@@ -18,6 +18,10 @@ function label(text) {
 // after the short notification has disappeared. Renewals extend the evidence
 // deadline only, never restart a card or initiate another artwork read.
 class MusicCards {
+  constructor({ distinctVariants = false } = {}) {
+    this.distinctVariants = distinctVariants;
+  }
+
   reset(session) {
     this.session = session;
     this.sequence = -1;
@@ -45,8 +49,12 @@ class MusicCards {
     const lead = Math.max(0, observed - wall);
     const start = observed - lead;
     const end = expires - lead;
-    const continuous = track === this.last?.track && start - this.last.end <= REACQUIRE_MS;
-    this.last = { track, end };
+    // Sen3 deliberately groups edits by track. Other providers can
+    // distinguish versions by source key, or an additional variant.
+    const variant = this.distinctVariants ? label(event.variant) : null;
+    const continuous = track === this.last?.track && variant === this.last.variant &&
+      start - this.last.end <= REACQUIRE_MS;
+    this.last = { track, variant, end };
     const title = label(event.title);
     const album = label(event.album);
     const current = this.current(wall, clock);
@@ -109,10 +117,16 @@ function musicSize(clientWidth) {
 // Reserve the top-left third. The right-side tracker and notices, centre
 // test banner and bottom status never enter this column of the upper third.
 function musicOffset(clientWidth, obstacles) {
+  if (![1280, 1600, 1920].includes(clientWidth)) return null;
   const { width, height } = musicSize(clientWidth);
   const inset = clientWidth === 1280 ? 12 : 18;
   let y = inset;
-  for (const box of obstacles.filter(Boolean).sort((a, b) => a.top - b.top)) {
+  const boxes = obstacles.filter(box => box != null);
+  if (boxes.some(box => ![box.left, box.top, box.bottom].every(Number.isFinite) ||
+      box.bottom <= box.top || (box.right !== undefined && (!Number.isFinite(box.right) || box.right <= box.left)))) {
+    return null;
+  }
+  for (const box of boxes.sort((a, b) => a.top - b.top)) {
     if (box.left < inset + width + 8 && box.bottom > y - 8 && box.top < y + height + 8) {
       y = Math.ceil(box.bottom) + 8;
     }

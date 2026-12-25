@@ -85,10 +85,10 @@ internal static class Program
                     case 15 when !tracker.Rewrite:
                         window.Invoke(() => tracker.MoveCollection(argument, width));
                         break;
-                    case 16 when !tracker.Rewrite:
+                    case 16:
                         window.Invoke(tracker.ClearMusic);
                         break;
-                    case 17 when !tracker.Rewrite && (width, height) is (400, 108) or (496, 128):
+                    case 17 when (width, height) is (400, 108) or (496, 128):
                         int token = reader.ReadInt32(), top = reader.ReadInt32();
                         var limit = new MusicDeadline(reader.ReadInt64());
                         var evidence = new MusicDeadline(reader.ReadInt64());
@@ -96,7 +96,7 @@ internal static class Program
                         stream.ReadExactly(card);
                         window.Invoke(() => tracker.SetMusic(argument, token, top, width, height, limit, evidence, card));
                         break;
-                    case 18 when !tracker.Rewrite:
+                    case 18:
                         var renewal = new MusicDeadline(reader.ReadInt64());
                         window.Invoke(() => tracker.RenewMusic(argument, width, height, renewal));
                         break;
@@ -280,7 +280,7 @@ internal sealed partial class Tracker : IDisposable
                 snapshot.Width, snapshot.Height, snapshot.Dpi,
                 rewriteClient = snapshot.Client,
                 hwnd = snapshot.Target.ToInt64().ToString(),
-                subtitleLayer = true, collectionLayer = !Rewrite, musicLayer = !Rewrite, rewriteInput = Rewrite, rewriteSubtitles = Rewrite,
+                subtitleLayer = true, collectionLayer = !Rewrite, musicLayer = true, rewriteInput = Rewrite, rewriteSubtitles = Rewrite,
             }));
             last = snapshot;
         }

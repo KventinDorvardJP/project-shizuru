@@ -33,7 +33,7 @@ try {
 const logMode = collection?.logMode ?? values.log;
 const rewrite = values.game === 'rewrite';
 const observeMusic = values.ost || values['ost-terminal'];
-let music = values.ost && !rewrite ? new MusicCards() : null;
+let music = values.ost ? new MusicCards({ distinctVariants: rewrite }) : null;
 const State = rewrite ? RewriteState : OverlayState;
 const state = new State({
   ...(rewrite ? { game: 'rewrite' } : {}),
@@ -75,6 +75,7 @@ let mapExpiry;
 let mapTimeout;
 let noticeTimeout;
 let musicTimeout;
+let awaitingMusicTarget;
 let lastViewport;
 let lastSuppression;
 let log;
@@ -256,25 +257,36 @@ function disableMusic(reason) {
   clearTimeout(musicLayer.timeout);
   if (!music || stopping) return;
   music = null;
-  conceal(musicLayer);
+  if (state.view?.musicLayer === true) conceal(musicLayer);
   musicLayer.scene = null;
   musicLayer.waiting = false;
   overlayMessage(`OST cards unavailable. ${reason} Continuing with terminal announcements.`);
+}
+
+function mutedRewriteViewport() {
+  // SetTarget can report no window before a first foreground measurement.
+  // Keep the original deadlines while waiting, never across a later loss.
+  return state.view && !(awaitingMusicTarget && state.view.State === 'no-target') && state.presentation();
 }
 
 function observeCard(event) {
   if (!music || stopping) return;
   const previous = music.card;
   music.observe(event);
+  // Retain the track identity, but never queue an announcement for the
+  // next focus or the end of a lookup. The first snapshot may still be due.
+  if (rewrite && (targetLookupHeld || mutedRewriteViewport())) music.card = null;
   const card = music.current();
   if (card && card !== previous) {
     // Do not wait on storage for dialogue or for more than one observation
     // interval for a card. A late image can never replace another track.
+    const artDeadline = performance.now() + 250;
     const fallback = setTimeout(() => ready(null), 250);
     function ready(art) {
       clearTimeout(fallback);
       if (stopping || music?.current() !== card || card.art !== undefined) return;
-      card.art = art;
+      card.decodeBudget = artDeadline - performance.now();
+      card.art = card.decodeBudget > 0 ? art : null;
       updateMusic();
     }
     readCover(root, event).then(ready, () => ready(null));
@@ -318,7 +330,10 @@ function updateMusic() {
   const key = `${view.epoch}:${card.id}`;
   if (key !== scene?.key) {
     const { title, album, art } = card;
-    renderLayer(musicLayer, { music: { title, album, art }, epoch: view.epoch,
+    // Waiting for a safe corner or resizing a submitted card doesn't
+    // make verified bytes late. It still consumes the five-second limit.
+    const artUntil = Date.now() + card.decodeBudget;
+    renderLayer(musicLayer, { music: { title, album, art, artUntil }, epoch: view.epoch,
       offset, ...musicSize(view.Width) }, key);
   } else if (scene.offset !== offset || scene.expires !== card.expires) {
     scene.offset = offset;
@@ -377,6 +392,7 @@ function update() {
   const candidate = state.lookupPage();
   const changed = lookup.setPage(candidate?.key === lookupBlocked ? null : candidate, state.map?.key);
   if (rewrite) {
+    if (changed) targetLookupHeld = false;
     syncMap(changed);
   } else if (changed) {
     command(3, lookup.page ? lookup.gate : 0, state.view?.epoch ?? 0);
@@ -777,7 +793,7 @@ async function start() {
       }
       // Physical Shift belongs to the viewport. A release can arrive on the
       // previous gate while the presenter is switching to a fresh page.
-      const targetHoldChanged = values['test-target'] && targetLookupHeld !== snapshot.shift;
+      const targetHoldChanged = (values['test-target'] || (rewrite && music)) && targetLookupHeld !== snapshot.shift;
       if (targetHoldChanged) targetLookupHeld = snapshot.shift;
       if (values.ocr && ocrHeld !== snapshot.shift) {
         ocrHeld = snapshot.shift;
@@ -829,10 +845,14 @@ async function start() {
       ocrHeld = false;
       pendingShift = undefined;
     }
+    const previousView = state.view;
     state.viewport(snapshot);
     if (music && state.view === snapshot) {
-      if (snapshot.musicLayer !== true) disableMusic('Rebuild the native presenter with npm --prefix overlay run build:native.');
-      else if (!['windowed', 'fullscreen-window'].includes(snapshot.State)) music.card = null;
+      if (snapshot.musicLayer !== true) disableMusic('Rebuild the native presenter with npm.cmd --prefix overlay run build:native.');
+      else if (rewrite) {
+        if (mutedRewriteViewport() || (!awaitingMusicTarget && previousView?.epoch !== snapshot.epoch)) music.card = null;
+        if (snapshot.State !== 'no-target') awaitingMusicTarget = false;
+      } else if (!['windowed', 'fullscreen-window'].includes(snapshot.State)) music.card = null;
     }
     if (collection && state.view === snapshot && snapshot.collectionLayer !== true) {
       fail(new Error('Rebuild the native presenter for the Left Ctrl collection panel with npm --prefix overlay run build:native.'));
@@ -1009,6 +1029,7 @@ async function start() {
     const previous = state.revision;
     state.backend(event);
     if (state.revision !== previous) {
+      awaitingMusicTarget = true;
       music?.reset(state.session?.session_id);
       updateMusic();
       mouseReady = false;
