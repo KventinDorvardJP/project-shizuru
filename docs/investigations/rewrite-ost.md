@@ -73,4 +73,17 @@ I [replayed the verified English result](https://github.com/KventinDorvardJP/pro
 
 The slower poll included 250 ms in the file check. Three-lookup batches took 2.219–2.234 s at 5 ms and 2.312–2.672 s at 1 ms. More frequent switching can cost lookup time. The dedicated Rewrite+ backend caps the interval at 1 ms only for cards with English. It restores the original setting when capture ends. The 250 ms observation budget, file checks and 500 ms evidence lifetime are unchanged.
 
-In a separate check of the updated backend, nine cold lookups overlapped 28 polls with zero expiries. The backend restored 5 ms, detached normally and left no music or map expiry threads. This is a bounded scheduling result. Foreground appearance and timing with the new stacking order still require the owner.
+In a separate check of the updated backend, nine cold lookups overlapped 28 polls with zero expiries. The backend restored 5 ms, detached normally and left no music or map expiry threads. A [repeat on the published build](https://github.com/KventinDorvardJP/project-shizuru/issues/80#issuecomment-8051204282) had 27 overlapping polls of 31–78 ms and no expiries. These bounded runs cannot rule out timeouts under other loads.
+
+## Foreground retest
+
+On 2026-12-25 I ran [`6035819`](https://github.com/KventinDorvardJP/project-shizuru/commit/6035819e457ddb805fc0af80e4d8fff92ae711de) through the production launcher with the `shizuru -rewrite -ost` options and private logging. The owner operated the Japanese game in a 1280 × 720 window. The terminal reported `rewrite: ready` 12.068 seconds after log open. BGM016 qualified in the background. In the foreground the presenter received three 400 × 108 cards with artwork supplied, for 010, 034 and 014 in order.
+
+| After the opening | Time left when the Japanese map became available | Official English |
+| --- | --- | --- |
+| 034, page 1 | 2.637 s | Withheld because the page boundary was unsupported |
+| 014, page 2 | 2.479 s | Available after an 847 ms lookup, with 1.632 s left before the card deadline |
+
+Both cards resumed with their original sequence, offset and deadline. There was no music expiry or duplicate announcement during the second lookup. The owner reported that the overlap looked fine. These timings measure submissions and deadlines. The card can still disappear briefly while Japanese text positions are unknown. The run ended 82 seconds after readiness with two pages, one paired attachment and detachment and exit code 0. The game stayed open.
+
+The first owner run on `556a77d` logged two visible dictionary popups with bounds. The final run had no Shift lookup or wheel events. I separately combined the [Electron fixture’s](../../tests/overlay-subtitle-layers.cjs) local scrollable extension with its Rewrite+ OST case in a private test copy. With Shift held, a synthetic track change and English on screen, six wheel inputs through the production popup handler produced scroll positions of 48, 96, 96, 48, 0 and 0 pixels. The subtitle stayed in place and the card yielded to lookup. Physical scrolling remains unconfirmed.
