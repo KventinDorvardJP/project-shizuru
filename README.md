@@ -544,7 +544,7 @@ pwsh -NoProfile -File tools/preload-rewrite-art.ps1
 
 Without the alias, use `.\tools\shizuru.ps1 -rewrite -ost` from the repository root. Either music switch works with `-debug` and `-nosubs`. For dialogue and announcements without the overlay, run `.\.venv\Scripts\python.exe -m shizuru --game rewrite --ost`.
 
-Keep the game in front during startup to see a track already in progress. Wait for **`rewrite: ready`** before advancing dialogue. The card shares the [supported display sizes](#rewrite-display-scaling) and yields to reading and Shift lookup. Missing artwork leaves a text card. No cover requests run during play.
+Keep the game in front during startup to see a track already in progress. Wait for **`rewrite: ready`** before advancing dialogue. The card uses a separate layer from English at both [supported display sizes](#rewrite-display-scaling). It can move below subtitles and briefly hide while Shizuru locates new Japanese text. The original five-second limit still applies. Reading and Shift lookup have priority. Missing artwork leaves a text card. No cover requests run during play.
 
 A line containing `[native-position] rewrite:BGM016` means the engine advanced that source. `OST unknown` clears the previous candidate, including during fades and audio-capable movies. It makes no claim about silence. [Evidence, limits and troubleshooting](docs/specifications/rewrite-music.md)
 

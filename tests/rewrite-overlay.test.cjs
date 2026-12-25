@@ -4,7 +4,8 @@ const { parseOptions } = require('../overlay/options.cjs');
 const { RewriteState, RewriteLookup } = require('../overlay/rewrite.cjs');
 const { popupRect } = require('../overlay/lookup-state.cjs');
 const { viewportStatus } = require('../overlay/state.cjs');
-const { musicOffset, musicSize } = require('../overlay/music.cjs');
+const { MusicCards, musicOffset, musicSize } = require('../overlay/music.cjs');
+const { subtitlePixelBounds } = require('../overlay/subtitle-placement.js');
 
 const session = { type: 'session-start', game: 'rewrite', session_id: 'a'.repeat(32), pid: 17 };
 const view = { pid: 17, revision: 1, epoch: 7, State: 'windowed', Width: 1280, Height: 720,
@@ -91,6 +92,102 @@ test('music withholds unqualified clients, failed maps and older presenters', ()
   const state = open({ snapshot: { ...view, musicLayer: true } });
   state.backend({ ...sampled, cells: [{ ...cells[0], x: NaN }] }, 2010, 1010);
   assert.equal(state.musicObstacles(), null);
+});
+
+test('Rewrite+ preserves the qualified deadline through either measured ordering', () => {
+  for (const snapshot of [view, scaledView]) {
+    for (const beforePage of [true, false]) {
+      const music = new MusicCards({ distinctVariants: true });
+      music.reset(session.session_id);
+      const state = new RewriteState({ fullClient: true, rewritePolicy: 'strict' });
+      state.backend(session);
+      state.viewport({ ...snapshot, musicLayer: true, rewriteMusicPlacement: true });
+      const observe = at => music.observe({ session_id: session.session_id, sequence: at, observed_ms: at,
+        expires_ms: at + 500, state: 'candidate', track: 'test', title: 'Test' }, at, at);
+      if (!beforePage) state.backend({ ...pending, at: 0 }, 0, 0);
+      observe(0);
+      const original = music.current(61, 61);
+      assert.ok(state.bindMusicPage(original));
+      if (beforePage) {
+        assert.ok(state.musicObstacles());
+        original.submitted = true;
+        for (let at = 250; at <= 750; at += 250) observe(at);
+        state.backend({ ...pending, at: 823 }, 823, 823);
+      }
+      assert.ok(state.bindMusicPage(original));
+      assert.equal(state.musicObstacles(), null);
+      const sample = beforePage ? 2345 : 2347;
+      for (let at = beforePage ? 1000 : 250; at < sample; at += 250) observe(at);
+      state.backend({ ...sampled, at: sample, cells: snapshot === view ? cells : scaledCells }, sample, sample);
+      assert.ok(state.bindMusicPage(original));
+      assert.equal(music.current(sample, sample), original);
+      assert.equal(original.until - sample, beforePage ? 2655 : 2653);
+      const position = box => state.musicOffset(state.musicObstacles(), box);
+      assert.equal(position(), snapshot === view ? 12 : 18);
+      original.submitted = true;
+      for (let at = 2500; at < 5000; at += 250) {
+        observe(at);
+        state.backend({ ...renewed, at }, at, at);
+        if (!beforePage && at === 3000) {
+          const arrival = sample + 783;
+          state.backend(english, arrival, arrival);
+          assert.ok(state.scene().subtitle);
+          assert.equal(position(), snapshot === view ? 12 : 18);
+          const panel = { left: 140, top: 40, right: 1100, bottom: 220.5 };
+          assert.equal(position(panel), 229);
+          assert.equal(music.current(arrival, arrival), original);
+        }
+      }
+      assert.equal(music.current(4999, 4999), original);
+      assert.equal(music.current(5000, 5000), null);
+    }
+  }
+});
+
+test('English only moves a conflicting card and cannot push it through Japanese dialogue', () => {
+  for (const snapshot of [view, scaledView]) {
+    const width = snapshot.Width;
+    const inset = width === 1280 ? 12 : 18;
+    const height = musicSize(width).height;
+    const panel = { left: 200, top: 40, right: 730, bottom: 190 };
+    const place = (x, y, box, rewriteMusicPlacement = true) => {
+      const state = open({ gameplay: true, snapshot: { ...snapshot, musicLayer: true, rewriteMusicPlacement } });
+      state.backend({ ...sampled, lookup_text: '日', cells: [{ x, y, width: 30, height: 30, index: 0 }] }, 2010, 1010);
+      return state.musicOffset(state.musicObstacles(), box);
+    };
+    for (const x of [240, 900]) {
+      const original = x === 240 ? 68 : inset;
+      assert.equal(place(x, 30), original);
+      assert.equal(place(x, 30, { ...panel, left: 550, bottom: 88 }), original);
+      assert.equal(place(x, 30, panel), null, 'cannot move into the dialogue area');
+      assert.equal(place(x, 198 + height + 8, panel), 198);
+      assert.equal(place(x, 198 + height + 7, panel), null);
+      assert.equal(place(x, 560, panel, false), null, 'old presenter is limited to the top third');
+      assert.equal(place(x, 560, { ...panel, bottom: 88 }, false), 96);
+    }
+  }
+});
+
+test('a retired or replaced map cannot resume an earlier card', () => {
+  for (const bad of [{ ...sampled, cells: [] }, { ...sampled, at: 1001 }, { ...pending, state: 'invalidated' },
+    { ...pending, page_id: 2, at: 2000 }, sampled]) {
+    const state = open();
+    const card = { submitted: true };
+    assert.ok(state.bindMusicPage(card));
+    state.backend(bad, 2010, 1010);
+    if (bad === sampled) assert.ok(state.expire(2300, 1300));
+    assert.ok(!state.bindMusicPage(card));
+    state.backend({ ...sampled, page_id: 2, at: 2400 }, 2410, 1410);
+    assert.ok(!state.bindMusicPage(card));
+  }
+});
+
+test('a subtitle painted before its IPC reserves half-open visible pixel bounds', () => {
+  const bitmap = Buffer.alloc(8 * 6 * 4);
+  assert.equal(subtitlePixelBounds(bitmap, 8, 6), null);
+  bitmap[(1 * 8 + 5) * 4 + 3] = 1;
+  bitmap[(5 * 8 + 3) * 4 + 3] = 255;
+  assert.deepEqual(subtitlePixelBounds(bitmap, 8, 6), { left: 3, right: 6, top: 1, bottom: 6 });
 });
 
 test('the Rewrite+ launcher selects normal pointer lookup and excludes CS3-only modes', () => {

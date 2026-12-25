@@ -27,7 +27,7 @@ Repeat preparation after moving the game or replacing files. Shizuru checks the 
 
 ## Prepare offline artwork
 
-Stop Shizuru and use PowerShell 7.2 or later at the repository root. Rebuild the presenter once for #80. An older #79 presenter reports that cards are unavailable, prints the rebuild command and continues with terminal announcements.
+Stop Shizuru and use PowerShell 7.2 or later at the repository root. Rebuild the presenter after updating, including from the first #80 build. That build limits movement to the upper third of the client. An older #79 presenter reports that cards are unavailable, prints the rebuild command and continues with terminal announcements.
 
 ```powershell
 npm.cmd --prefix overlay run build:native
@@ -59,8 +59,10 @@ The same observer prints to the terminal and sends ordered, session-bound update
 - The [shared state](../../overlay/music.cjs) starts a **five-second** limit at qualification, including transmission, any wait for space and the **final 250 ms fade**. Only fresh evidence can keep it visible. A loop or renewal leaves the original limit unchanged. A clear followed by the same key within 3.5 seconds stays quiet. An intervening track, a confirmed stop or a longer gap permits a return. The [Windows clock tolerance](cs3-music.md#card-behavior) also applies here.
 - Identity follows the BGM ID, including edits with the same title. A title is required. The [release review](../investigations/rewrite-ost.md) supports one cover for 56 sources. BGM051 gets text alone. Missing, corrupt or late artwork also leaves a text card. The image read and decode share a 250 ms budget. An obsolete result cannot replace a later frame.
 - The upper-left card uses a 400 × 108 bitmap at 1280 × 720 and a 496 × 128 bitmap for a [validated 1600 × 900 physical presentation](../investigations/rewrite-dpi.md) of the same logical client. A native 1600 × 900 logical client remains unsupported. Moving within a monitor keeps client offsets. A display change retires the old frame.
-- [Placement](../../overlay/rewrite.cjs) reserves the top diagnostic panel, measured English and already-projected physical dialogue bounds. The card can move down within the upper third or yield when safe placement is unknown. A pending or failed map can withhold it. Shift lookup takes priority, including wheel input. The [presenter](../../overlay/native/MusicCard.cs) checks focus, epoch, frame token and both deadlines. A concealed card cannot reappear merely because a popup closes or focus returns.
-- Conflicting evidence, expiry and detach clear the announcement. A `music-frame` entry records submission. Confirm physical visibility separately. Never share the private log as a public test report.
+- English and music use [independent offscreen surfaces](../../overlay/main.cjs) and native windows. A subtitle waiting for measurement leaves the visible card in place. Before submitting English pixels, Shizuru checks the measured panel or, if those bounds have yet to arrive, the nontransparent pixels of that frame. It moves the existing card down only as needed, without restarting it.
+- [Placement](../../overlay/rewrite.cjs) protects the diagnostic panel and Japanese text in physical coordinates. With `rewriteMusicPlacement` support and a measured English panel, the card can move beyond the upper third while staying above the first Japanese row. If it cannot fit, reading wins. The [presenter](../../overlay/native/MusicCard.cs) checks client bounds, focus, epoch, frame token and both deadlines.
+- A fresh Japanese page can temporarily hide the card until the first valid map for that page. The same card can resume with its existing artwork and remaining time. An invalidated or replaced map, Shift lookup, focus loss, conflicting evidence, expiry or detach can end it early. Closing a popup or returning focus does not restart it.
+- A private `music-frame` entry records initial submission. `music-resume` records the same sequence after a temporary interruption. Confirm [physical visibility](../investigations/rewrite-ost.md#dialogue-and-english-coexistence) separately. Never share the private log as a public test report.
 
 ## Read the terminal
 

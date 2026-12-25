@@ -37,4 +37,21 @@ Tests used Windows x64, project Python 3.12.10, Frida 17.30.1, Node 24.22.2, Ele
 - **Replay.** Feed the retained native and file observations, including their sample durations, through the production poll and announcement paths. All 1,901 decisions matched #78, including 351 movie vetoes. The two traces produced one and three card starts. Neither loop started a duplicate.
 - **Rendering.** Synthetic transitions covered 57 sources and the two unsupported rows. All titles fit at 1280 × 720 and 1600 × 900 in a network-blocked renderer. The [public fixtures](../specifications/rewrite-music.md#validation-limits) cover collision, freshness, timeouts, damage, input priority and cleanup.
 - **Installed presenter.** On an inactive Windows desktop, the first 120-DPI window initially measured 300 × 300. [The correction](https://github.com/KventinDorvardJP/project-shizuru/issues/80#issuecomment-8050119559) checks dimensions before showing and retries once while hidden. With the installed Release assembly and card pixels, the first windows measured 400 × 108 at 96 DPI and 496 × 128 at 120 DPI. A DPI-unaware 1280 × 720 client scaled to 1600 × 900. A native 1600 × 900 client remained unsupported.
-- **Physical limit.** Test windows can establish bounds and styles. Foreground visibility, perceived timing, game input and coexistence with live reading require the owner-assisted check.
+- **Physical limit.** Test windows can establish bounds and styles. Only an owner-assisted foreground check can establish perceived timing and input behavior in the game.
+
+## Dialogue and English coexistence
+
+In the [initial foreground check](https://github.com/KventinDorvardJP/project-shizuru/issues/80#issuecomment-8050543551) at [`556a77d`](https://github.com/KventinDorvardJP/project-shizuru/commit/556a77d4db13f39e25f88b12ea7ea3afaab3bb14), Shizuru submitted one 400 × 108 card with artwork per source for 016, 010, 034 and 014. The owner reported a short card after the opening. Two fresh pages produced two visible lookup results on the first and an English match on the second. The session detached normally. The log did not establish physical artwork visibility, popup scrolling or exact screen duration.
+
+| Sequence | Timing from the private log | Placement consequence in the initial build |
+| --- | --- | --- |
+| 034 followed by a Japanese page | The new page began 762 ms after card submission. The qualified map followed 1,522 ms later. | The card yielded to unknown text bounds. It stayed hidden even after safe placement became possible. The English provider withheld this page for an unsupported boundary. |
+| 014 followed by English | The first submission had 2,653 ms left. English became available 783 ms later. | Requesting a new subtitle measurement could dismiss the existing card before English pixels arrived. |
+
+Both windows already existed separately. The shared placement check treated temporary missing geometry like a final dismissal. I reproduced both event orders in isolated Electron with synthetic text, continuing 500 ms evidence leases and the usual gameplay settings. The first case left the card hidden after measurement. The second sent a clear before the English frame.
+
+The [correction](../specifications/rewrite-music.md#card-behavior) distinguishes those cases. A waiting Japanese page temporarily hides the card until a safe map arrives. English layout leaves the card in place and resolves movement before its own pixels reach the presenter. The original deadline still includes the wait. A real conflict gives priority to reading.
+
+I repeated the two event orders at both display scales. The first reused the same token and artwork after the map became valid. In the second, short and wrapped subtitles reached the presenter after the card moved, without a card clear or a second submission. Delaying the bounds message by 350 ms forced placement from the actual subtitle pixels. Both variants kept the original five-second deadline.
+
+For a separate Windows check, I passed the offscreen bitmaps through two real layered windows from the installed Release assembly on an inactive desktop. The wrapped English fixture ended at pixel row 134 at 1280 × 720 and 167 at 1600 × 900. The card began at rows 143 and 176 respectively. No nontransparent subtitle pixel fell inside the card. Its opacity changes and concealment left the English window visible at the same bounds. Confirmation of the corrected behavior during foreground gameplay remains open.

@@ -13,7 +13,7 @@ const { OverlayState } = require('./state.cjs');
 const { configureSurface, createSurface } = require('./surface.cjs');
 const { LookupState, popupRect } = require('./lookup-state.cjs');
 const { RewriteState, RewriteLookup } = require('./rewrite.cjs');
-const { sameVisibleSubtitle } = require('./subtitle-placement.js');
+const { sameVisibleSubtitle, subtitlePixelBounds } = require('./subtitle-placement.js');
 const { MusicCards, readCover, musicSize, musicOffset } = require('./music.cjs');
 const { collectionSize, collectionOffset, collectionSettings, collectionEnvironment,
   finalizeCollection, PlacementRecorder } = require('./collection.cjs');
@@ -310,20 +310,30 @@ function updateMusic() {
   if (!music || stopping) return;
   clearTimeout(musicTimeout);
   const scene = musicLayer.scene;
-  const card = music.current();
+  let card = music.current();
+  if (rewrite && card && !state.bindMusicPage(card)) card = music.card = null;
   if (card) {
     const remaining = Math.min(Math.min(card.expires, card.until) - Date.now(),
       Math.min(card.deadline, card.limit) - performance.now());
     musicTimeout = setTimeout(updateMusic, Math.max(1, Math.ceil(remaining)));
   }
+  if (rewrite && card?.submitted && scene && state.page?.state === 'pending') {
+    // The Japanese body is unmeasured. Keep the original offscreen scene
+    // and token, but never leave its native window over unverified text.
+    conceal(musicLayer);
+    return;
+  }
   const obstacles = card && card.art !== undefined && !ocrHeld && !lookup.selection() &&
     state.musicObstacles({ reopening: card.submitted && !scene });
   const subtitle = subtitleLayer.scene;
   const view = state.view;
-  // Never guess at the height of a wrapped subtitle awaiting measurement.
-  const offset = obstacles && (!subtitle || subtitle.visibleBox !== undefined)
-    ? musicOffset(view.Width, [...obstacles, subtitle?.visibleBox]) : null;
+  // Rewrite+ resolves placement before delivering English pixels. Until
+  // then only the already visible layers need clearance.
+  const box = subtitle?.visibleBox;
+  const offset = !obstacles ? null : rewrite ? state.musicOffset(obstacles, box)
+    : !subtitle || box !== undefined ? musicOffset(view.Width, [...obstacles, box]) : null;
   if (offset === null) {
+    if (rewrite && obstacles) music.card = null; // A measured conflict is final.
     if (scene) renderLayer(musicLayer, null, null);
     return;
   }
@@ -335,6 +345,14 @@ function updateMusic() {
     const artUntil = Date.now() + card.decodeBudget;
     renderLayer(musicLayer, { music: { title, album, art, artUntil }, epoch: view.epoch,
       offset, ...musicSize(view.Width) }, key);
+  } else if (rewrite && musicLayer.concealed && !musicLayer.waiting) {
+    // Same card, epoch and now-validated page. Repaint the existing bitmap
+    // without another scene, decode, artwork read or qualification.
+    scene.offset = offset;
+    scene.requestedAt = performance.now();
+    musicLayer.waiting = true;
+    musicLayer.surface.webContents.startPainting();
+    musicLayer.surface.webContents.invalidate();
   } else if (scene.offset !== offset || scene.expires !== card.expires) {
     scene.offset = offset;
     if (musicLayer.presented === scene) {
@@ -484,6 +502,13 @@ function paint(layer, image) {
     return;
   }
   bitmap.fill(0, 0, 4);
+  if (rewriteSubtitle && music && scene.visibleBox === undefined) {
+    // Offscreen paint and renderer IPC are independently scheduled. When
+    // paint wins, place against the actual pixels and queue any move/clear
+    // ahead of command 12. A late measurement cannot override this frame.
+    scene.visibleBox = subtitlePixelBounds(bitmap, width, height);
+    updateMusic();
+  }
   if (layer === collectionLayer) {
     // Keep the measured bottom edge for collision checks. This runs only on
     // changes to the small panel, never on pointer or Shift transitions.
@@ -514,8 +539,9 @@ function paint(layer, image) {
   command(kind, rewriteSubtitle || scene.mapped || scene.selection ? scene.lookupGate : epoch, width, scene.pixelHeight ?? height);
   if (layer === musicLayer) {
     musicGuard(scene, music.card, true);
+    const resumed = rewrite && music.card.submitted;
     music.card.submitted = true;
-    log?.record('music-frame', { session_id: music.session, sequence: music.card.id, viewport_epoch: epoch,
+    log?.record(resumed ? 'music-resume' : 'music-frame', { session_id: music.session, sequence: music.card.id, viewport_epoch: epoch,
       width, height, offset: scene.offset, art_supplied: Boolean(scene.music.art),
       expires_ms: scene.expires, until_ms: music.card.until });
   } else if (layer === collectionLayer) {
@@ -732,6 +758,9 @@ async function start() {
     const renderer = layer.surface.webContents;
     if (layer === subtitleLayer) renderer.ipc.on('subtitle-bounds', (event, id, bounds, decision, visibleBox) => {
       if (!stopping && event.senderFrame === renderer.mainFrame && layer.scene?.token === id) {
+        if (rewrite && (layer.scene.visibleBox !== undefined || !visibleBox ||
+            ![visibleBox.left, visibleBox.right, visibleBox.top, visibleBox.bottom].every(Number.isFinite) ||
+            visibleBox.right <= visibleBox.left || visibleBox.bottom <= visibleBox.top)) return;
         layer.scene.subtitleBounds = bounds;
         layer.scene.visibleBox = visibleBox;
         updateMusic();

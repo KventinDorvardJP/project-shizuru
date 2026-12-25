@@ -23,6 +23,11 @@ internal sealed partial class Tracker
     private MusicFrame? musicFrame;
     private byte musicOpacity;
 
+    // Rewrite+ measures the space between the English panel and Japanese
+    // dialogue. Sen3 keeps the original upper-third placement constraint.
+    private bool MusicFits(Snapshot view, int top, int height) =>
+        top >= 0 && top <= (Rewrite ? view.Height : view.Height / 3) - height;
+
     public void ClearMusic()
     {
         musicFrame = null;
@@ -39,7 +44,7 @@ internal sealed partial class Tracker
         if (identity != epoch || view.State is not ("windowed" or "fullscreen-window") ||
             !IsSupportedSize(view.Width, view.Height) ||
             (width, height) != (view.Width == 1280 ? (400, 108) : (496, 128)) ||
-            top < 0 || top > view.Height / 3 - height) return;
+            !MusicFits(view, top, height)) return;
         ClearMusic();
         musicFrame = new(identity, token, top, width, height, limit, evidence, pixels);
         UpdateMusic(view);
@@ -49,7 +54,7 @@ internal sealed partial class Tracker
     {
         var view = Refresh();
         if (musicFrame is not { } frame || frame.Token != token || frame.Epoch != identity) return;
-        if (!frame.Fresh || evidence.Remaining <= 0 || top < 0 || top > view.Height / 3 - frame.Height)
+        if (!frame.Fresh || evidence.Remaining <= 0 || !MusicFits(view, top, frame.Height))
         {
             ClearMusic();
             return;

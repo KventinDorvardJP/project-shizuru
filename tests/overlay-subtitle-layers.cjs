@@ -180,7 +180,8 @@ if (!process.versions.electron) {
   let hold = 0;
   let session_id = rewrite ? '0123456789abcdef'.repeat(2) : 'subtitle-fixture';
   const view = rewrite ? { pid: 123, revision, State: 'windowed', subtitleLayer: true, rewriteInput: true,
-    rewriteSubtitles: true, musicLayer: !oldPresenter, hwnd: '100', X: 0, Y: 0, Width: 1280, Height: 720, Dpi: 96 }
+    rewriteSubtitles: true, musicLayer: !oldPresenter, rewriteMusicPlacement: !oldPresenter,
+    hwnd: '100', X: 0, Y: 0, Width: 1280, Height: 720, Dpi: 96 }
     : { pid: 123, revision, State: 'fullscreen-window', subtitleLayer: true, collectionLayer: true, musicLayer: true,
     X: 0, Y: 0, Width: 1920, Height: 1080, Dpi: 96 };
   const bounds = (left, top) => ({ left, top, right: left + 40, bottom: top + 40 });
@@ -291,7 +292,7 @@ if (!process.versions.electron) {
     writeFileSync(join(directory, `${height}p-${name}.png`), image.toPNG());
   }
 
-  let sequence = 0;
+  let sequence = 0, coverReads = 0;
   const title = '星の見える丘で ～風に舞う花びら～';
   const album = '閃の軌跡III オリジナルサウンドトラック 上巻';
   const hashes = {};
@@ -783,15 +784,136 @@ if (!process.versions.electron) {
     await waitFor(16, fresh);
   }
 
+  async function checkIndependentLayers(active, result, panel) {
+    // Replay both event orderings with real offscreen surfaces. Preserve
+    // each 500 ms lease without making this test depend on wall-clock sleeps.
+    for (const scaled of [false, true]) {
+      backend.send({ type: 'session-end', session_id, game: 'rewrite' });
+      session_id = (scaled ? 'd' : 'c').repeat(32);
+      view.revision += 2;
+      backend.send({ type: 'session-start', session_id, pid: view.pid, game: 'rewrite' });
+      tracker.send({ ...view, epoch: ++epoch, epoch_ns: '500', ...(scaled ? {
+        X: -1750, Width: 1600, Height: 900, rewriteClient: { width: 1280, height: 720, awareness: 0, monitorDpi: 120 },
+      } : {}) });
+      let y = scaled ? 700 : 560;
+      const sample = () => active('sampled', { position_revision: 1, position_source: 'native', dismissal_bound: true,
+        lookup_text: subtitleOnly ? undefined : '日', cells: [{ index: 0, x: 400, y, width: 30, height: 30 }] });
+      let key = 'before-page';
+      const reads = coverReads;
+      const start = records.length;
+      const qualified = track(key);
+      const renew = setInterval(() => track(key), 180);
+      let map;
+      try {
+        const initial = await waitFor(17, start);
+        const firstPixels = card.bytes;
+        const pending = records.length;
+        page_id++;
+        active('pending');
+        await waitFor(16, pending);
+        track(key);
+        assert.equal(card, null);
+        sample();
+        map = setInterval(() => active('renewed', { position_revision: 1 }), 70);
+        const resumed = await waitFor(17, pending);
+        assert.equal(resumed.token, initial.token);
+        assert.equal(resumed.until, qualified + 5000);
+        assert.equal(coverReads, reads + 1);
+        assert.ok(resumed.pixels.body && card.bytes.equals(firstPixels));
+        const log = readFileSync(logPath, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+        const frames = log.filter(row => row.session_id === session_id && ['music-frame', 'music-resume'].includes(row.type));
+        assert.deepEqual(frames.map(row => row.type), ['music-frame', 'music-resume']);
+        assert.equal(frames[0].sequence, frames[1].sequence);
+
+        // A new track qualifies on an existing map. English arrives later.
+        // Force paint to beat the measurement on the second pass.
+        const text = 'A longer translation wrapping across the upper left quarter. '.repeat(5);
+        for (const late of [false, true]) {
+          if (late) {
+            active('invalidated');
+            page_id++;
+            active('pending');
+            sample();
+          }
+          const changed = records.length;
+          key = late ? 'paint-first' : 'bounds-first';
+          const observed = track(key);
+          const submitted = await waitFor(17, changed);
+          const ipc = subtitleContents.ipc;
+          const [deliver] = ipc.listeners('subtitle-bounds');
+          let held;
+          const holdBounds = (...args) => { held = args; };
+          if (late) {
+            ipc.off('subtitle-bounds', deliver);
+            ipc.on('subtitle-bounds', holdBounds);
+          }
+          const english = records.length;
+          try {
+            result({ text });
+            const shown = await waitFor(12, english);
+            const measured = await panel();
+            assert.ok(measured.overflow <= 1 && measured.notice === 'none' && measured.lineCount >= 3);
+            const moved = records.slice(english, records.indexOf(shown)).filter(row => row.kind === 18).at(-1);
+            assert.ok(moved && moved.width === submitted.token && moved.height === card.offset);
+            assert.ok(card.offset >= Math.floor(measured.bottom) + 8 && card.offset <= Math.ceil(measured.bottom) + 8);
+            assert.ok(card.offset + card.height > shown.height / 3 && card.offset + card.height <= y - 8);
+            if (late) {
+              assert.ok(held);
+              // A delayed result for that token cannot replace pixel bounds.
+              deliver(...held.slice(0, 4), { left: 0, top: 0, right: 1200, bottom: y });
+              y = Math.ceil(measured.bottom) + 20;
+            }
+            track(key);
+            assert.equal(card.until, observed + 5000);
+            assert.equal(card.token, submitted.token);
+            assert.ok(!records.slice(english).some(row => row.kind === 16 || row.kind === 17));
+          } finally {
+            if (late) {
+              ipc.off('subtitle-bounds', holdBounds);
+              ipc.on('subtitle-bounds', deliver);
+            }
+          }
+        }
+
+        // The same text leaves no room between English and the new map.
+        // Yield before presenting English and never revive upon withdrawal.
+        active('invalidated');
+        page_id++;
+        active('pending');
+        sample();
+        const changed = records.length;
+        key = 'conflict';
+        track(key);
+        await waitFor(17, changed);
+        const conflict = records.length;
+        result({ text });
+        const english = await waitFor(12, conflict);
+        assert.ok(records.slice(conflict, records.indexOf(english)).some(row => row.kind === 16));
+        assert.equal(card, null);
+        const end = records.length;
+        result({ state: 'unavailable', reason: 'storage-changed' });
+        await waitFor(7, end);
+        track(key);
+        await waitFor(11, records.length);
+        assert.ok(!records.slice(conflict).some(row => row.kind === 17));
+      } finally {
+        clearInterval(map);
+        clearInterval(renew);
+      }
+      track(null);
+      active('invalidated');
+    }
+  }
+
   async function checkRewrite() {
     if (ost) await checkRewriteCards();
     const active = (state, fields) => backend.send({ type: 'active-page', session_id, page_id, state,
       viewport_epoch: epoch, at: Date.now(), ...fields });
-    const start = () => {
+    const start = (y = 560) => {
       active('pending');
       active('sampled', { position_revision: 1, position_source: 'native', dismissal_bound: true,
         lookup_text: subtitleOnly ? undefined : '日本',
-        cells: [240, 270].map((x, index) => ({ x, y: 560, width: 30, height: 30, index })) });
+        cells: [240, 270].map((x, index) => ({ x, y, width: 30, height: 30, index })) });
     };
     const result = fields => backend.send({ type: 'translation-page', session_id, page_id, viewport_epoch: epoch,
       provider: 'rewrite-local', output: 'official-en', state: 'available', source: { storage_generation: 2 },
@@ -892,7 +1014,7 @@ if (!process.versions.electron) {
       result({ text: 'Retired before paint' });
       active('invalidated');
       page_id++;
-      start();
+      start(375);
       result({ page_id: 2, text: 'Stale page' });
       result({ text: 'Very long line extending across the card column on a small viewport.\n'.repeat(200) });
       const next = await waitFor(12, withdrawn);
@@ -979,6 +1101,7 @@ if (!process.versions.electron) {
     } finally {
       clearInterval(renew);
     }
+    if (rewriteCards) await checkIndependentLayers(active, result, panel);
   }
 
   async function check() {
@@ -1358,7 +1481,10 @@ if (!process.versions.electron) {
     if (musicTest || rewriteCards) {
       const music = require('../overlay/music.cjs');
       const readCover = music.readCover;
-      music.readCover = (_root, event) => readCover(profile, event);
+      music.readCover = (_root, event) => {
+        coverReads++;
+        return readCover(profile, event);
+      };
     }
     const flags = collection ? ['--specimens', '--yomitan', ...(gameplay ? ['--gameplay', '--mouse-lookup'] : ['--indices'])]
       : rewrite ? ['--game', 'rewrite', ...(noSubs ? ['--gameplay', '--yomitan'] : subtitleOnly ? ['--gameplay']

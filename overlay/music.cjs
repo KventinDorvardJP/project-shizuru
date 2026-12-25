@@ -116,7 +116,7 @@ function musicSize(clientWidth) {
 
 // Reserve the top-left third. The right-side tracker and notices, centre
 // test banner and bottom status never enter this column of the upper third.
-function musicOffset(clientWidth, obstacles) {
+function musicOffset(clientWidth, obstacles, bottom = clientWidth * 9 / 16 / 3) {
   if (![1280, 1600, 1920].includes(clientWidth)) return null;
   const { width, height } = musicSize(clientWidth);
   const inset = clientWidth === 1280 ? 12 : 18;
@@ -131,7 +131,7 @@ function musicOffset(clientWidth, obstacles) {
       y = Math.ceil(box.bottom) + 8;
     }
   }
-  return y + height <= clientWidth * 9 / 16 / 3 ? y : null;
+  return y + height <= bottom ? y : null;
 }
 
 module.exports = { MusicCards, readCover, musicSize, musicOffset };

@@ -1,6 +1,7 @@
 const { OverlayState } = require('./state.cjs');
 const { LookupState } = require('./lookup-state.cjs');
 const { statusPanel } = require('./subtitle-placement.js');
+const { musicOffset, musicSize } = require('./music.cjs');
 
 // Match the Rewrite+ host. Transit time consumes the lease. Never buy
 // additional time from a small Windows clock skew or a wall clock adjustment.
@@ -150,6 +151,30 @@ class RewriteState extends OverlayState {
   lookupPage() {
     const page = this.map;
     return this.options.lookup && page ? { key: page.key, text: page.lookup_text, cells: page.cells } : null;
+  }
+
+  // Bind both a waiting announcement and an already submitted frame to
+  // the first fresh page they encounter. A different or failed page cannot
+  // inherit the right to resume a hidden card.
+  bindMusicPage(card) {
+    const { page } = this;
+    if (!page || page.state === 'invalidated') {
+      return card.pageId === undefined && (!page || page.reason === 'native invalidation');
+    }
+    card.pageId ??= page.page_id;
+    return card.pageId === page.page_id;
+  }
+
+  musicOffset(obstacles, subtitle) {
+    const { Width, Height, rewriteMusicPlacement } = this.view;
+    const original = musicOffset(Width, obstacles);
+    if (!subtitle || !this.map) return original;
+    const offset = musicOffset(Width, [...obstacles, subtitle], rewriteMusicPlacement === true ? Height : undefined);
+    if (offset === null || offset === original) return offset;
+    // Only a move for English needs additional space above the dialogue.
+    // Never jump past the first line into the Japanese text box, even
+    // when the visible characters start to the right of the card.
+    return offset + musicSize(Width).height <= this.map.cells[0].y - 8 ? offset : null;
   }
 
   musicObstacles({ reopening = false } = {}) {

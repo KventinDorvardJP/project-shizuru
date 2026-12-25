@@ -236,6 +236,7 @@ internal static class Fixture
         events.GetStringBuilder().Clear();
         tracker.SetTarget(42, 1);
         Check(events.ToString().Contains("\"musicLayer\":true"), "missing card capability");
+        Check(events.ToString().Contains($"\"rewriteMusicPlacement\":{(rewrite ? "true" : "false")}"), "incorrect placement capability");
 
         void Send(int kind = 17, int epoch = 1, int token = 1, int top = 12,
             int limit = 5000, int evidence = 2500, bool large = false, Action? duringRead = null)
@@ -262,7 +263,7 @@ internal static class Fixture
         Send(epoch: 0);
         Send(large: true);
         Send(top: -1);
-        Send(top: 133);
+        Send(top: rewrite ? 613 : 133);
         Send(limit: -1);
         Send(evidence: 50, duringRead: () => Thread.Sleep(80));
         Check(LayeredOverlay.Latest is null, "stale or wrong-size card reached the window");
@@ -280,6 +281,13 @@ internal static class Fixture
         Send(16);
         Send(18);
         Check(!card.Shown, "renewal revived cleared card");
+        if (rewrite)
+        {
+            Send(top: 202);
+            Check(card.Shown && card.Origin == new Point(56, 243), "missing card below wrapped English");
+            Send(18, top: 613);
+            Check(!card.Shown, "720p card clipped by client");
+        }
         Send(limit: 190);
         Check(card.Shown && card.Opacity is > 0 and < 255, "card did not fade");
         Send(18);
@@ -327,8 +335,10 @@ internal static class Fixture
             Win32.Origin = new(50, 20);
             Send(18, epoch: 4, top: 172);
             Check(card.Origin == new Point(68, 192), "double-scaled card inset or movement");
-            Send(18, epoch: 4, top: 173);
-            Check(!card.Shown, "card left upper third");
+            Send(18, epoch: 4, top: 244);
+            Check(card.Shown && card.Origin == new Point(68, 264), "scaled move below wrapped English");
+            Send(18, epoch: 4, top: 773);
+            Check(!card.Shown, "scaled card clipped by client");
             Send(epoch: 4, large: true);
             Check(card.Shown, "missing scaled card");
         }
